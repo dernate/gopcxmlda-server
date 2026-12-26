@@ -75,9 +75,11 @@ type RefreshResult struct {
 
 // PolledRefresh implements SubscriptionPolledRefresh (§3.6). It blocks
 // according to req.HoldTime/WaitTime/ReturnAllItems
-// (docs/architecture/subscription-model.md), and unblocks immediately if
-// any requested subscription is cancelled or the server shuts down mid-hold
-// (REQ-SUBSCRIPTION-010), or if ctx is done.
+// (docs/architecture/subscription-model.md), and unblocks immediately once
+// the last of the requested subscriptions has been cancelled or the server
+// shuts down (REQ-SUBSCRIPTION-010), or if ctx is done. As long as one of
+// them is still active, cancelling others does not cut the call short
+// (§3.7.1); they are reported in InvalidHandles.
 func (m *Manager) PolledRefresh(ctx context.Context, req RefreshRequest) (RefreshResult, error) {
 	if len(req.Handles) == 0 {
 		return RefreshResult{}, ErrNoSubscription
@@ -145,7 +147,7 @@ func (m *Manager) PolledRefresh(ctx context.Context, req RefreshRequest) (Refres
 
 	if req.HoldTime != nil {
 		holdDur := max(req.HoldTime.Sub(now), 0)
-		cancelled := fanIn(callCtx, cancelChans(subs))
+		cancelled := allClosed(callCtx, cancelChans(subs))
 
 		// Phase 1: hold unconditionally — no early return on change here.
 		select {
@@ -260,6 +262,28 @@ func fanIn(callCtx context.Context, chans []<-chan struct{}) <-chan struct{} {
 			}
 		}(ch)
 	}
+	return out
+}
+
+// allClosed returns a channel that closes once every one of chans is
+// closed. Like fanIn, it spawns nothing for a single channel, and what it
+// spawns otherwise — one goroutine, however many channels — ends with
+// callCtx.
+func allClosed(callCtx context.Context, chans []<-chan struct{}) <-chan struct{} {
+	if len(chans) == 1 {
+		return chans[0]
+	}
+	out := make(chan struct{})
+	go func() {
+		for _, ch := range chans {
+			select {
+			case <-ch:
+			case <-callCtx.Done():
+				return
+			}
+		}
+		close(out)
+	}()
 	return out
 }
 

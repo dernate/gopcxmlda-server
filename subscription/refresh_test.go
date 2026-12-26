@@ -712,3 +712,73 @@ func TestPolledRefresh_ReturnAllItemsIncludesBufferedValues(t *testing.T) {
 		t.Fatalf("second poll returned %d entries, want only the current value", n)
 	}
 }
+
+// TestPolledRefresh_CancelOneOfSeveral pins §3.7.1 (p. 67): "If the
+// subscription was part of a SubscriptionPolledRefresh which specified
+// multiple subscriptions, then only the specified subscription will be
+// cancelled and any others still active will continue to be processed. If
+// [it] was the last subscription still active, then the
+// SubscriptionPolledRefresh will return immediately. In all cases, the
+// server will identify the invalid (canceled) ServerSubHandles." Any one
+// cancellation used to end the whole call, before HoldTime.
+func TestPolledRefresh_CancelOneOfSeveral(t *testing.T) {
+	const hold, wait = 30 * time.Second, 10 * time.Second
+	setup := func(t *testing.T) (*clocktest.Fake, *Manager, []Handle, <-chan refreshCall) {
+		fake := clocktest.New(testEpoch)
+		r := newFakeReader()
+		ref := backend.ItemRef{ItemName: "Item1"}
+		r.Set(ref, xmlda.NewInt32(1))
+		m := newTestManager(r, fake, longPollCfg())
+		t.Cleanup(func() { shutdownManager(t, m) })
+		handles := make([]Handle, 3)
+		for i := range handles {
+			handles[i] = createOneItem(t, m, ref, time.Hour, false)
+		}
+		before := fake.PendingCount()
+		at := fake.Now().Add(hold)
+		ch := callRefreshAsync(m, RefreshRequest{Handles: handles, HoldTime: &at, WaitTime: wait})
+		waitForPending(t, fake, before+1)
+		return fake, m, handles, ch
+	}
+	stillWaiting := func(t *testing.T, ch <-chan refreshCall, when string) {
+		t.Helper()
+		select {
+		case c := <-ch:
+			t.Fatalf("the refresh returned %s: %+v", when, c)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	t.Run("the others are held and waited for", func(t *testing.T) {
+		fake, m, handles, ch := setup(t)
+		m.Cancel(handles[1])
+		stillWaiting(t, ch, "on a cancellation during HoldTime although two subscriptions are active")
+		before := fake.PendingCount()
+		fake.Advance(hold)
+		waitForPending(t, fake, before) // the hold timer fired, the wait timer replaced it
+		m.Cancel(handles[0])
+		stillWaiting(t, ch, "on a cancellation during WaitTime although one subscription is active")
+
+		m.mu.RLock()
+		s := m.subs[handles[2]]
+		m.mu.RUnlock()
+		applyUpdate(s.items[0], backend.ItemSample{Value: xmlda.NewInt32(2), Quality: xmlda.NewGoodQuality()}, xmlda.ErrorCode{}, "", 100, nil)
+		s.notifyChanged()
+		c := awaitRefresh(t, ch)
+		if c.err != nil || len(c.result.Subscriptions) != 1 || c.result.Subscriptions[0].Handle != handles[2] {
+			t.Errorf("got %+v (err %v), want the remaining subscription's change", c.result, c.err)
+		}
+		if got := c.result.InvalidHandles; len(got) != 2 || got[0] != handles[0] || got[1] != handles[1] {
+			t.Errorf("InvalidHandles = %v, want the two cancelled ones", got)
+		}
+	})
+	t.Run("the last one ends it", func(t *testing.T) {
+		_, m, handles, ch := setup(t)
+		for _, h := range handles {
+			m.Cancel(h)
+		}
+		if c := awaitRefresh(t, ch); c.err != nil || len(c.result.InvalidHandles) != 3 {
+			t.Errorf("got %+v (err %v), want all three handles invalid", c.result, c.err)
+		}
+	})
+}

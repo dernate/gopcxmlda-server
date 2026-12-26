@@ -261,8 +261,8 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 // Cancel cancels the subscription identified by handle, freeing its
 // resources and invalidating the handle for future PolledRefresh calls.
 // If handle was part of an in-flight, still-blocked multi-handle
-// PolledRefresh call, that call returns immediately with whatever data
-// remains available for the other handles. Cancelling an unknown or
+// PolledRefresh call, that call goes on for the other handles and returns
+// immediately only if this was the last active one (§3.7.1). Cancelling an unknown or
 // already-cancelled handle is a safe, idempotent no-op (returns false)
 // rather than an error — REQ-SUBSCRIPTION-014, open-questions.md OQ-9.
 func (m *Manager) Cancel(handle Handle) bool {
