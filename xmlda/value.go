@@ -1457,9 +1457,11 @@ var timeLayouts = []string{
 // in the fields absent from the layout (year 0, month 1, day 1) — exactly
 // the "drop the component this type doesn't carry" behavior xsd:time
 // needs, with no separate zeroing step. For the timezone see parseLayouts.
+// 24:00:00 is midnight here as well, and without a date the same as 00:00:00.
 func parseXSDTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
-	t, err := parseLayouts(s, timeLayouts)
+	normalized, _ := normalizeEndOfDay("T" + s)
+	t, err := parseLayouts(normalized[1:], timeLayouts)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, err)
 	}
@@ -1507,9 +1509,10 @@ func parseBytesLiteral(s string) ([]byte, error) {
 	return b, nil
 }
 
-// parseUnsigned is strconv.ParseUint for decimal literals, except that a
-// negative number is out of range and not a syntax error: it is an integer
-// like any other, only not one the type can hold. -0 is 0.
+// parseUnsigned is strconv.ParseUint for decimal literals, except that they
+// may have a sign (XSD Part 2 §3.3.13), and that a negative number is out of
+// range and not a syntax error: it is an integer like any other, only not
+// one the type can hold. -0 is 0.
 func parseUnsigned(s string, bitSize int) (uint64, error) {
 	if strings.HasPrefix(s, "-") {
 		i, err := strconv.ParseInt(s, 10, 64)
@@ -1518,7 +1521,7 @@ func parseUnsigned(s string, bitSize int) (uint64, error) {
 		}
 		return 0, err
 	}
-	return strconv.ParseUint(s, 10, bitSize)
+	return strconv.ParseUint(strings.TrimPrefix(s, "+"), 10, bitSize)
 }
 
 // parseScalar parses text as an xsd literal of the given ScalarType. It
