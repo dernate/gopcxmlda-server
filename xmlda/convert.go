@@ -355,10 +355,15 @@ func decimalTo(d Decimal, t ScalarType) (Value, error) {
 var (
 	integerPattern  = regexp.MustCompile(`^[+-]?[0-9]+$`)
 	floatPattern    = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
-	dateTimePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$`)
-	timePattern     = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$`)
-	datePattern     = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})?$`)
+	dateTimePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?` + timezonePattern + `$`)
+	timePattern     = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?` + timezonePattern + `$`)
+	datePattern     = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}` + timezonePattern + `$`)
 )
+
+// timezonePattern is the optional timezone at the end of such a literal: at
+// most 14 hours, and minutes below 60 (XML Schema Part 2 §3.2.7.3). The
+// time package accepts more.
+const timezonePattern = `(Z|[+-](0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)?`
 
 // xmlWhiteSpace is what XML calls white space, which is less than Unicode.
 const xmlWhiteSpace = " \t\r\n"
