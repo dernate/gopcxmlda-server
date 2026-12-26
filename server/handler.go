@@ -278,14 +278,16 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		// backend — which observeBackend re-raises here — would end the
 		// whole process. It becomes an error for whoever is waiting, and
 		// it is logged here because by now that may be nobody. Whatever
-		// happens, the waiter is answered and the lock released.
+		// happens, the lock is released and the waiter answered, in this
+		// order: the request the waiter serves may be over as soon as it is
+		// answered, and Stats must not find a fetch in flight then.
 		defer func() {
 			if rec := recover(); rec != nil {
 				h.logPanic("GetStatus", rec)
 				f = fetch{err: errBackendPanicked}
 			}
-			done <- f
 			<-h.statusLock
+			done <- f
 		}()
 		// Detached from the request's deadline on purpose. This fetch
 		// serves whoever asks next as much as the request that started
