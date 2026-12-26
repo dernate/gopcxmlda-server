@@ -522,15 +522,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Admission control before the body is even read: a request this
 	// server has no capacity for should not first be allowed to allocate
-	// MaxRequestBodyBytes. E_BUSY is the specification's own code for
-	// "already busy with something else"; a queued request would only
-	// convert exhaustion into unbounded latency.
+	// MaxRequestBodyBytes. A queued request would only convert exhaustion
+	// into unbounded latency.
 	release, ok := h.acquireRequestSlot()
 	if !ok {
 		// opName is still "unknown" here by construction: admission
-		// control runs before the body is read, which is the point.
+		// control runs before the body is read, which is the point. The
+		// SOAP version is only known from the media type for that reason.
 		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, version, fault(xmlda.ErrBusy, xmlda.StandardErrorText(xmlda.ErrBusy)))
+		writeFault(w, versionOfContentType(r.Header.Get("Content-Type")), overloadFault("", h.cfg.MaxConcurrentRequests))
 		return
 	}
 	defer release()
@@ -619,6 +619,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeFault(w, version, soapClientFault("malformed request: "+err.Error()))
 		return
 	}
+	if !ok && !doc.HasOperation() {
+		// Bucket 1 as well: the document is an envelope, but no request.
+		h.metrics.IncParseError()
+		writeFault(w, version, soapClientFault("malformed request: the SOAP Body contains no operation"))
+		return
+	}
 	if !ok {
 		// Bucket 2: well-formed, but not one of the 8 known operations.
 		h.metrics.IncRequestError("unknown", "unsupported_operation")
@@ -638,7 +644,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	releaseOp, ok := h.acquireOperationSlot(opName)
 	if !ok {
 		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, version, fault(xmlda.ErrBusy, xmlda.StandardErrorText(xmlda.ErrBusy)))
+		writeFault(w, version, overloadFault(opName+" ", h.cfg.MaxConcurrentPolledRefresh))
 		return
 	}
 	defer releaseOp()
@@ -795,6 +801,17 @@ func (w *deadlineWriter) note(err error) error {
 
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (w *deadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// versionOfContentType returns the SOAP version of a request whose body has
+// not been read: 1.2 has a media type of its own (RFC 3902), and every other
+// one this server accepts belongs to 1.1.
+func versionOfContentType(ct string) soap.Version {
+	mediaType, _, _ := strings.Cut(ct, ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), "application/soap+xml") {
+		return soap.Version12
+	}
+	return soap.Version11
+}
 
 // acceptableContentType reports whether ct names a media type this
 // server will read a SOAP envelope out of. Parameters (charset, action)

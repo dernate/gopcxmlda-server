@@ -54,8 +54,12 @@ func TestRequestFaults(t *testing.T) {
 		"mustUnderstand header": {body: strings.Replace(open, "<s:Body>", `<s:Header><x:h xmlns:x="urn:x" s:mustUnderstand="1"/></s:Header><s:Body>`, 1) + read + end,
 			code: "MustUnderstand", cause: "Read:parse"},
 
+		// There is no operation this server could support or not.
+		"empty SOAP Body": {body: open + end, code: client},
+		"blank SOAP Body": {body: open + " <!-- -->\n" + end, code: client},
+		"no SOAP Body":    {body: `<s:Envelope xmlns:s="ENVELOPE"/>`, code: client},
+
 		// A well-formed envelope that asks for nothing this server knows.
-		"empty SOAP Body":   {body: open + end, code: "E_NOTSUPPORTED", cause: "unknown:unsupported_operation"},
 		"unknown operation": {body: op("Reed", "", ""), code: "E_NOTSUPPORTED", cause: "unknown:unsupported_operation"},
 
 		"no ItemList (Read)":          {body: op("Read", "", ""), code: "E_FAIL", cause: "Read:empty_item_list"},

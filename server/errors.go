@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -130,4 +131,18 @@ func requestDecodeFault(opName string, err error) *soap.Fault {
 // policy."
 func limitExceededFault(text string) *soap.Fault {
 	return fault(xmlda.ErrOutOfMemory, text)
+}
+
+// overloadFault builds the fault for a request in excess of the limit on
+// concurrent ones; kind is "" or the operation that has its own, followed by
+// a space.
+//
+// E_BUSY would be the wrong code in spite of its name: it is defined as "The
+// server is currently processing another polled refresh for one or more of
+// the subscriptions" (§3.1.9, p.37), which a client answers by waiting for
+// its own other request to end. E_OUTOFMEMORY is what this server answers
+// at every other limit, and a fault of every operation.
+func overloadFault(kind string, limit int) *soap.Fault {
+	return limitExceededFault(fmt.Sprintf(
+		"the server is already processing the %d %srequests it is configured to process at a time; try again later", limit, kind))
 }

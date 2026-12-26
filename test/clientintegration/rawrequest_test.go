@@ -504,7 +504,7 @@ func TestIntegration_OverlongHoldTimeIsClamped(t *testing.T) {
 // --- in-flight requests are bounded ---
 
 // TestIntegration_ConcurrentRequestLimit pins admission control over a real transport:
-// past the configured limit a request is refused with E_BUSY rather than
+// past the configured limit a request is refused with E_OUTOFMEMORY rather than
 // queued, while ordinary sequential traffic well past that number is
 // untouched — a slot is held for one request, not reserved per client.
 func TestIntegration_ConcurrentRequestLimit(t *testing.T) {
@@ -549,7 +549,7 @@ func TestIntegration_ConcurrentRequestLimit(t *testing.T) {
 			}
 			mu.Lock()
 			statuses[status]++
-			if status == http.StatusInternalServerError && strings.Contains(string(data), "E_BUSY") {
+			if status == http.StatusInternalServerError && strings.Contains(string(data), "E_OUTOFMEMORY") {
 				busy++
 			}
 			mu.Unlock()
@@ -560,10 +560,10 @@ func TestIntegration_ConcurrentRequestLimit(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if busy == 0 {
-		t.Errorf("%d concurrent long-polls against a limit of 4 produced no E_BUSY: %v", subs, statuses)
+		t.Errorf("%d concurrent long-polls against a limit of 4 produced no E_OUTOFMEMORY: %v", subs, statuses)
 	}
 	if statuses[http.StatusOK] == 0 {
 		t.Errorf("the limit refused every request rather than admitting up to four: %v", statuses)
 	}
-	t.Logf("statuses: %v (E_BUSY: %d)", statuses, busy)
+	t.Logf("statuses: %v (E_OUTOFMEMORY: %d)", statuses, busy)
 }

@@ -245,7 +245,7 @@ type backendPanic struct {
 // a blocking library call and never consults ctx held its handler
 // goroutine — and with it one of Config.MaxConcurrentRequests slots —
 // for as long as the device stayed unresponsive; the client got no answer
-// at all, and after enough such calls every other client got E_BUSY
+// at all, and after enough such calls every other client was refused
 // permanently. Running the call on its own goroutine and giving up on it
 // does not cancel it (Go cannot), but it does hand the request back, so
 // the server stays answerable while the device is not.

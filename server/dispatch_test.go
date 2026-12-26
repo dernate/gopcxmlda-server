@@ -282,11 +282,11 @@ func TestServeHTTP_ServerStateSuspended_AllowsBrowse(t *testing.T) {
 
 // --- in-flight requests are bounded ---
 
-// TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault pins the admission control. Every other limit
+// TestServeHTTP_MaxConcurrentRequests_ExcessIsFault pins the admission control. Every other limit
 // is per request or per subscription; none bounded concurrency, and a
 // SubscriptionPolledRefresh legitimately holds its handler goroutine, its
 // connection and its response buffer for up to MaxPolledRefreshWait.
-func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
+func TestServeHTTP_MaxConcurrentRequests_ExcessIsFault(t *testing.T) {
 	st := newTestStatus()
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
@@ -308,10 +308,31 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
 	// The second must be refused rather than queued.
 	resp := doPostSOAP(h, readRequestBody([]string{"A"}))
 	if resp.StatusCode != http.StatusInternalServerError {
-		t.Errorf("got status %d, want 500 with an E_BUSY fault", resp.StatusCode)
+		t.Errorf("got status %d, want 500 with a fault", resp.StatusCode)
 	}
-	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_BUSY" {
-		t.Errorf("got %+v, want E_BUSY", f)
+	// Not E_BUSY, which is "currently processing another polled refresh for
+	// one or more of the subscriptions" (§3.1.9, p.37), and a client that
+	// polls nothing cannot make sense of that.
+	wantOverload := func(resp *http.Response, version soap.Version, text string) {
+		t.Helper()
+		if got := resp.Header.Get("Content-Type"); got != version.ContentType() {
+			t.Errorf("Content-Type %q, want %q", got, version.ContentType())
+		}
+		raw := readBody(t, resp)
+		if !strings.Contains(raw, "E_OUTOFMEMORY<") || !strings.Contains(raw, text) || !strings.Contains(raw, version.NS()) {
+			t.Errorf("want E_OUTOFMEMORY saying %q in %s, got %s", text, version.NS(), raw)
+		}
+	}
+	const text = "already processing the 1 requests it is configured to process at a time"
+	wantOverload(resp, soap.Version11, text)
+	// The body has not been read by then, but SOAP 1.2 has a media type of
+	// its own, and discards an envelope of 1.1.
+	for _, contentType := range []string{"application/soap+xml", `Application/SOAP+XML; charset=utf-8; action="x"`} {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(""))
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		wantOverload(rec.Result(), soap.Version12, text)
 	}
 
 	close(release)
@@ -327,6 +348,29 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
 	// The slot is returned, so the next request is admitted again.
 	if got := doPostSOAP(h, readRequestBody([]string{"A"})).StatusCode; got != http.StatusOK {
 		t.Errorf("got status %d after the slot was released, want 200", got)
+	}
+}
+
+// TestServeHTTP_MaxConcurrentPolledRefresh_ExcessIsFault: the same for the
+// limit on long polls, which E_BUSY would misinform about most of all: the
+// client's own subscription is not being polled by anyone.
+func TestServeHTTP_MaxConcurrentPolledRefresh_ExcessIsFault(t *testing.T) {
+	be, _, r := newRWBackend(t)
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, be, Config{MaxConcurrentPolledRefresh: 1}, clock.Real{})
+	var handles [2]string
+	for i := range handles {
+		handles[i] = decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "C", false))).ServerSubHandle
+	}
+	h.pollSem <- struct{}{} // another long poll
+	resp := postSOAP(t, h, polledRefreshRequestBody(handles[1], "", 0, true))
+	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" ||
+		!strings.Contains(f.Text, "already processing the 1 SubscriptionPolledRefresh requests") {
+		t.Errorf("got %+v, want E_OUTOFMEMORY naming the limit", f)
+	}
+	<-h.pollSem
+	if resp := postSOAP(t, h, polledRefreshRequestBody(handles[1], "", 0, true)); resp.StatusCode != http.StatusOK {
+		t.Errorf("status %d once the other poll has ended, want 200", resp.StatusCode)
 	}
 }
 

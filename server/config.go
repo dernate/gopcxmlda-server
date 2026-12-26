@@ -99,7 +99,7 @@ type Config struct {
 	// long poll legitimately holds its slot for up to
 	// MaxPolledRefreshWait. Without a separate budget, enough concurrent
 	// long polls answer every other client's Read, Write and GetStatus
-	// with E_BUSY for minutes at a time — and with no authentication in
+	// with a fault for minutes at a time — and with no authentication in
 	// front of the server, "enough" is whatever one client chooses to
 	// open. Zero applies the built-in default (three quarters of the
 	// effective MaxConcurrentRequests, leaving a quarter that short
@@ -116,7 +116,7 @@ type Config struct {
 	// consults ctx holds its handler goroutine — and its
 	// MaxConcurrentRequests slot — for as long as the device stays
 	// unresponsive. Measured: four such calls against a stuck backend and
-	// the fifth request gets E_BUSY, permanently, while the four clients
+	// the fifth request is refused, permanently, while the four clients
 	// never receive an answer at all.
 	//
 	// With this set, the call runs on its own goroutine and the handler
@@ -188,7 +188,7 @@ type Config struct {
 
 	// MaxConcurrentRequests bounds how many requests may be in flight at
 	// once across the whole server; a request arriving when the limit is
-	// reached is rejected with an E_BUSY fault rather than queued.
+	// reached is rejected with an E_OUTOFMEMORY fault rather than queued.
 	//
 	// Every other limit here is per request or per subscription, and none
 	// of them bounds concurrency. A SubscriptionPolledRefresh legitimately
