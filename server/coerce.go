@@ -2,23 +2,39 @@ package server
 
 import (
 	"math"
+	"strconv"
+	"strings"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// coerceToReqType attempts to convert v to the scalar type named by
-// reqType (Read's optional per-item ReqType, REQ-TYPE-006). A nil reqType,
-// or one naming "anyType" (or the zero QName), means no coercion is
-// requested — v's own canonical type is returned unchanged.
+// coerceToReqType attempts to convert v to the type named by reqType
+// (Read's and Subscribe's optional ReqType, REQ-TYPE-006). A nil reqType,
+// the zero QName (a blank attribute), or one naming "anyType" means no
+// coercion is requested — v is returned unchanged, as it is if reqType
+// names the type v already has.
 //
 // This implements numeric-to-numeric coercion with explicit range
 // checking; any other conversion (including anything involving array or
 // unknown-type values, or a non-numeric source/target) is not supported
-// and fails rather than silently truncating or guessing — callers map a
-// false return to E_BADTYPE (REQ-WRITE-004/REQ-READ per §3.1.3).
+// and fails rather than silently truncating or guessing. Callers map a
+// false return to the code coercionError gives.
+//
+// A number with a fraction is rounded to the nearest integer if the target
+// is an integer type, and one halfway between two to the even one: 2.5
+// becomes 2, 2.7 and 3.5 become 3 and 4. The specification does not say how
+// to round. It refers to the OPC DA Custom Specification for conversions
+// (§3.1.3 p.29), where they are OLE Automation's, which round this way, so
+// an item reads the same through a DA server and through this one. Whether
+// a value is in range is decided after rounding.
 func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if reqType == nil || reqType.IsZero() || reqType.Local == "anyType" {
+		return v, true
+	}
+	// The type the value already has needs no conversion, whichever type
+	// that is: an array, a quality and a vendor's own type included.
+	if *reqType == v.TypeName() {
 		return v, true
 	}
 	// ReqType is an xsd:QName, so its namespace is part of its identity.
@@ -35,9 +51,6 @@ func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if v.Kind() != xmlda.KindScalar {
 		return xmlda.Value{}, false
 	}
-	if target == v.Type() {
-		return v, true
-	}
 	// Integer-to-integer coercions go through exact integer arithmetic,
 	// never float64: float64 only represents integers exactly up to 2^53,
 	// so routing e.g. a large int64/uint64 through NumericAsFloat64 (as
@@ -49,11 +62,86 @@ func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if isIntegerScalarType(v.Type()) && isIntegerScalarType(target) {
 		return integerToScalar(v, target)
 	}
+	if v.Type() == xmlda.TypeDecimal {
+		return decimalToScalar(v, target)
+	}
 	f, ok := v.NumericAsFloat64()
 	if !ok {
 		return xmlda.Value{}, false
 	}
 	return numericToScalar(f, target)
+}
+
+// coercionError returns the result code for an item whose value v
+// coerceToReqType could not convert to reqType. Between numeric types the
+// only reason is that this value does not fit, which is E_RANGE ("The
+// value was out of range", §3.1.9 p.38); otherwise the types do not
+// convert at all, which is E_BADTYPE. §3.3.2 p.50 lists both for a Read.
+func coercionError(v xmlda.Value, reqType xmlda.QName) xmlda.ErrorCode {
+	target := xmlda.ScalarType(reqType.Local)
+	if isNumericScalar(v) && reqType.Space == xmlda.XSDNamespace &&
+		(isIntegerScalarType(target) || target == xmlda.TypeFloat || target == xmlda.TypeDouble) {
+		return xmlda.ErrRange
+	}
+	return xmlda.ErrBadType
+}
+
+// isNumericScalar reports whether v is a present value of a numeric type.
+func isNumericScalar(v xmlda.Value) bool {
+	if v.Kind() != xmlda.KindScalar || v.IsNil() {
+		return false
+	}
+	switch v.Type() {
+	case xmlda.TypeDecimal, xmlda.TypeFloat, xmlda.TypeDouble:
+		return true
+	default:
+		return isIntegerScalarType(v.Type())
+	}
+}
+
+// decimalToScalar converts a decimal to target, rounding once and from the
+// decimal digits: a float64 in between has rounded already, to 53 bits.
+func decimalToScalar(v xmlda.Value, target xmlda.ScalarType) (xmlda.Value, bool) {
+	d, err := v.Decimal()
+	if err != nil {
+		return xmlda.Value{}, false
+	}
+	switch target {
+	case xmlda.TypeFloat:
+		f, err := strconv.ParseFloat(d.String(), 32)
+		return xmlda.NewFloat32(float32(f)), err == nil
+	case xmlda.TypeDouble:
+		f, err := strconv.ParseFloat(d.String(), 64)
+		return xmlda.NewFloat64(f), err == nil
+	}
+	if !isIntegerScalarType(target) {
+		return xmlda.Value{}, false
+	}
+	digits := strings.TrimPrefix(d.String(), "+")
+	digits, negative := strings.CutPrefix(digits, "-")
+	digits, fraction, _ := strings.Cut(digits, ".")
+	var u uint64
+	if digits != "" {
+		if u, err = strconv.ParseUint(digits, 10, 64); err != nil {
+			return xmlda.Value{}, false
+		}
+	}
+	// Digits compare like the numbers they stand for if both are fractions,
+	// apart from trailing zeros.
+	fraction = strings.TrimRight(fraction, "0")
+	if fraction > "5" || fraction == "5" && u%2 == 1 {
+		if u++; u == 0 {
+			return xmlda.Value{}, false
+		}
+	}
+	switch {
+	case !negative:
+		return uint64ToScalar(u, target)
+	case u > 1<<63:
+		return xmlda.Value{}, false
+	default:
+		return int64ToScalar(-int64(u), target) // -2^63 is its own negative
+	}
 }
 
 func isIntegerScalarType(t xmlda.ScalarType) bool {
@@ -248,6 +336,7 @@ func numericToScalar(f float64, target xmlda.ScalarType) (xmlda.Value, bool) {
 	if math.IsNaN(f) {
 		return xmlda.Value{}, false
 	}
+	f = math.RoundToEven(f)
 	switch target {
 	case xmlda.TypeLong:
 		// math.MinInt64/MaxInt64, converted to float64 for comparison,
@@ -317,8 +406,8 @@ func numericToScalar(f float64, target xmlda.ScalarType) (xmlda.Value, bool) {
 // SubscriptionPolledRefresh entry pass through this one function, so a
 // subscription cannot report one type at creation and another later.
 //
-// A value that cannot be converted becomes E_BADTYPE with no value, the
-// same outcome Read produces (REQ-TYPE-006).
+// A value that cannot be converted becomes E_BADTYPE or E_RANGE with no
+// value, the same outcome Read produces (REQ-TYPE-006).
 func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, reqType *xmlda.QName) (backend.ItemSample, bool, xmlda.ErrorCode) {
 	if !haveSample || reqType == nil {
 		return sample, haveSample, resultID
@@ -334,7 +423,7 @@ func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.Err
 	}
 	coerced, ok := coerceToReqType(sample.Value, reqType)
 	if !ok {
-		return backend.ItemSample{}, false, xmlda.ErrBadType
+		return backend.ItemSample{}, false, coercionError(sample.Value, *reqType)
 	}
 	sample.Value = coerced
 	return sample, true, resultID

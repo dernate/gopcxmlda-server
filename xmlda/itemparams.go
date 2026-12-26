@@ -24,7 +24,11 @@ import (
 // element's custom UnmarshalXML/MarshalXML.
 type ItemParams struct {
 	ItemPath *string
-	ReqType  *QName
+	// ReqType is the type the client wants the value in. A pointer to the
+	// zero QName is a blank attribute: the client explicitly asks for the
+	// item's own, canonical type (§3.1.3 p.29), which overrides a ReqType
+	// from the level above. nil is an absent attribute, which does not.
+	ReqType *QName
 	// MaxAge and RequestedSamplingRate are milliseconds, and both are
 	// xsd:int on the wire — signed and 32-bit. They are modeled that way
 	// rather than as unsigned values so a client sending a negative
@@ -69,7 +73,7 @@ func MergeItemParams(levels ...ItemParams) ItemParams {
 // decodeItemParamsAttrs extracts whichever hierarchical parameters are
 // present in attrs into an ItemParams, resolving ReqType's QName value
 // against the element's own declarations first and then d's
-// whole-document scope. Fields absent from attrs are left nil.
+// document scope. Fields absent from attrs are left nil.
 //
 // The returned error is always an *ItemDecodeError, and the returned
 // ItemParams still carries whatever was parsed before the failure — so an
@@ -82,7 +86,9 @@ func decodeItemParamsAttrs(d *xml.Decoder, attrs []xml.Attr) (ItemParams, error)
 	if v, ok := attrValue(attrs, xml.Name{Local: "ItemPath"}); ok {
 		p.ItemPath = &v
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReqType"}); ok {
+	if v, ok := attrValue(attrs, xml.Name{Local: "ReqType"}); ok && strings.TrimSpace(v) == "" {
+		p.ReqType = &QName{}
+	} else if ok {
 		qn, err := resolveQNameIn(d, attrs, v)
 		if err != nil {
 			// E_BADTYPE, not E_FAIL: a ReqType this server cannot resolve

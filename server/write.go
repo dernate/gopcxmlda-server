@@ -170,7 +170,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		if resultID.IsZero() && res.Value.Clamped {
 			resultID = xmlda.SuccessClamp
 		}
-		iv := buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
+		iv := h.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
 		if !haveSample && !resultID.IsError() {
 			// A Write the client did not ask values back from carries no
 			// value, so it has no quality to state either. The explicit
@@ -186,7 +186,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 			iv.Quality = nil
 		}
 		items[i] = iv
-		codes = append(codes, resultID)
+		codes = append(codes, iv.ResultID)
 	}
 
 	resp := xmlda.WriteResponse{

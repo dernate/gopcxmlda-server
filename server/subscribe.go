@@ -207,7 +207,6 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		}
 		itemRes := engineResults[i]
 		sample, haveSample, resultID := applyReqType(itemRes.Sample, itemRes.HaveSample, itemRes.ResultID, itemRes.ReqType)
-		codes = append(codes, resultID)
 		if !keepValueless && resultID.IsZero() {
 			// Nothing to report for this item and no values were asked
 			// for: it stays out of RItemList entirely.
@@ -216,8 +215,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			}
 			continue
 		}
-		iv := buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
+		iv := h.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
 			itemRes.DiagnosticInfo, req.Options)
+		codes = append(codes, iv.ResultID)
 		listItems = append(listItems, xmlda.SubscribeItemValue{
 			RevisedSamplingRate: msInt32(itemRes.RevisedSamplingRate),
 			ItemValue:           iv,

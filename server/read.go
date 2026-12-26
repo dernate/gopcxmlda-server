@@ -125,15 +125,15 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		if haveSample && merged[i].ReqType != nil && sample.Value.IsValid() && !sample.Value.IsNil() {
 			coerced, ok := coerceToReqType(sample.Value, merged[i].ReqType)
 			if !ok {
-				resultID = xmlda.ErrBadType
+				resultID = coercionError(sample.Value, *merged[i].ReqType)
 				haveSample = false
 			} else {
 				sample.Value = coerced
 			}
 		}
 
-		items[i] = buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
-		codes = append(codes, resultID)
+		items[i] = h.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
+		codes = append(codes, items[i].ResultID)
 	}
 
 	resp := xmlda.ReadResponse{

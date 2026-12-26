@@ -81,6 +81,26 @@ func (q OPCQuality) LimitField() LimitField {
 // VendorField returns q's vendor-specific quality bits (0 by default).
 func (q OPCQuality) VendorField() uint8 { return q.vendorField }
 
+// definedQualities and definedLimits are the closed lists of §3.1.5 p.30,
+// which the schema declares as enumerations.
+var (
+	definedQualities = map[QualityField]bool{
+		QualityBad: true, QualityBadConfigurationError: true, QualityBadNotConnected: true,
+		QualityBadDeviceFailure: true, QualityBadSensorFailure: true, QualityBadLastKnownValue: true,
+		QualityBadCommFailure: true, QualityBadOutOfService: true, QualityBadWaitingForInitialData: true,
+		QualityUncertain: true, QualityUncertainLastUsableValue: true, QualityUncertainSensorNotAccurate: true,
+		QualityUncertainEUExceeded: true, QualityUncertainSubNormal: true,
+		QualityGood: true, QualityGoodLocalOverride: true,
+	}
+	definedLimits = map[LimitField]bool{LimitNone: true, LimitLow: true, LimitHigh: true, LimitConstant: true}
+)
+
+// isDefined reports whether both of q's fields hold a value the
+// specification defines.
+func (q OPCQuality) isDefined() bool {
+	return definedQualities[q.QualityField()] && definedLimits[q.LimitField()]
+}
+
 // IsGood reports whether q's QualityField is good or goodLocalOverride.
 func (q OPCQuality) IsGood() bool {
 	qf := q.QualityField()

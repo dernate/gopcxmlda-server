@@ -99,9 +99,9 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 			// turning one failing item into a whole-operation E_FAIL for
 			// the entire subscription.
 			sample, haveSample, resultID := applyReqType(it.Sample, it.HaveSample, it.ResultID, it.ReqType)
-			items[i] = buildItemValue(it.Ref, it.ClientItemHandle, sample, haveSample, resultID,
+			items[i] = h.buildItemValue(it.Ref, it.ClientItemHandle, sample, haveSample, resultID,
 				it.DiagnosticInfo, req.Options)
-			codes = append(codes, resultID)
+			codes = append(codes, items[i].ResultID)
 		}
 		rItemLists = append(rItemLists, xmlda.SubscriptionPolledRefreshReplyItemList{
 			SubscriptionHandle: string(subRes.Handle),

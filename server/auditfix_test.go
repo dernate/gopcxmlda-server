@@ -75,7 +75,15 @@ func TestHandleRead_ValuelessBackendSampleDoesNotFailWholeResponse(t *testing.T)
 // the client never saw — unreachable for SubscriptionCancel and collected
 // only by the abandonment reaper, after a grace period the client itself
 // chooses via SubscriptionPingRate.
+//
+// A value that cannot be encoded is found before the response is, and
+// costs only its item. The rollback is the net below that check, so the
+// check is switched off here.
 func TestHandleSubscribe_EncodeFailureLeavesNoOrphan(t *testing.T) {
+	check := checkEncodable
+	checkEncodable = func(xmlda.Value) error { return nil }
+	t.Cleanup(func() { checkEncodable = check })
+
 	be := backend.Backend{Status: newTestStatus(), Reader: unencodableReader{}}
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 

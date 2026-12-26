@@ -24,6 +24,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,12 +66,58 @@ func (q QName) String() string {
 	return "{" + q.Space + "}" + q.Local
 }
 
-// prefixScope is one decoded document's namespace-prefix context: the
-// flattened whole-document table, used as the fallback when a QName's
-// prefix is not declared on the element the value itself came from (see
-// resolveQNameIn).
+// prefixScope is one decoded document's namespace-prefix context, used
+// when a QName's prefix is not declared on the element the value itself
+// came from (see resolveQNameIn).
 type prefixScope struct {
-	table map[string]string
+	table *prefixTable
+}
+
+// prefixTable holds what every prefix of one document is bound to, as the
+// places where that changes. The key is the prefix, "" for the default
+// namespace; each list is in document order.
+type prefixTable struct {
+	bindings map[string][]prefixBinding
+}
+
+// prefixBinding says what a prefix is bound to from offset on, up to the
+// next entry for it. offset is an input offset of the decoder: the end of a
+// start tag that declares the prefix, or the end of the element's end tag,
+// where the binding around the element applies again.
+type prefixBinding struct {
+	offset int64
+	uri    string
+	bound  bool
+}
+
+// countSteps, if a test has set it, is told how many entries a search over
+// something a client chose the size of has looked at. A request must not be
+// able to make that grow faster than itself, and counting shows it where
+// measuring time would depend on the machine. Every such search in this
+// package reports here; a new one has to as well.
+var countSteps func(n int)
+
+func steps(n int) {
+	if countSteps != nil {
+		countSteps(n)
+	}
+}
+
+// lookup returns the URI prefix is bound to at offset. ok is false if no
+// declaration of it is in scope there.
+func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) {
+	if prefix == "xml" {
+		return xmlNamespace, true // bound by definition, in every document
+	}
+	bindings := t.bindings[prefix]
+	i := sort.Search(len(bindings), func(i int) bool {
+		steps(1)
+		return bindings[i].offset > offset
+	}) - 1
+	if i < 0 {
+		return "", false
+	}
+	return bindings[i].uri, bindings[i].bound
 }
 
 // decoderScopes associates a *xml.Decoder instance with the prefixScope
@@ -90,29 +137,43 @@ type prefixScope struct {
 // address).
 var decoderScopes sync.Map // map[*xml.Decoder]*prefixScope
 
+// maxNamespaceLength is the most bytes a namespace name in a document may
+// have. Like DefaultMaxElementDepth it is a resource limit and not one of
+// the protocol. A document writes the name once and refers to it by a
+// prefix of one letter as often as it likes, but a type name in an error
+// or a declaration in a response contains all of it each time.
+const maxNamespaceLength = 1024
+
 // buildPrefixTable scans raw for every namespace declaration
-// (xmlns="uri", the default namespace, keyed by "", and xmlns:prefix="uri")
-// anywhere in the document and returns one flattened prefix -> URI map.
+// (xmlns="uri", the default namespace, and xmlns:prefix="uri") and records
+// it with its scope. It also returns the name of the SOAP Body's first
+// child and the namespace of the root element.
 //
-// This is a deliberate simplification over a true nested XML namespace
-// scope stack: if the same prefix is legitimately rebound to different URIs
-// at different depths, this table uses "last declaration wins" rather than
-// depth-correct shadowing. No real OPC XML-DA traffic observed during this
-// project's specification analysis does that; see
-// docs/specification/open-questions.md OQ-6 for the accepted limitation.
-func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, string, error) {
-	table := map[string]string{"xml": xmlNamespace}
+// The scopes are kept as input offsets because that is what ties them to
+// the later, typed decode: it reads the same bytes, and a nested
+// UnmarshalXML can ask its decoder for the offset but not for the elements
+// it is in.
+func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string, error) {
+	table := &prefixTable{bindings: map[string][]prefixBinding{}}
+	// inScope holds, per prefix, the URIs the open elements bind it to, the
+	// innermost last.
+	inScope := map[string][]string{}
 	d := newDecoder(raw)
 	depth := 0
-	// path records the local names of the currently-open elements, so this
+	type openElement struct {
+		local    string
+		declared []string // prefixes
+	}
+	// path records the currently-open elements, so this
 	// pass can also pick out the SOAP Body's first child — the operation
 	// name. It is the only thing IdentifyOperation ever needed, and
 	// tokenizing the entire document a second time to learn it cost 1.8 ms
 	// and 293 KB on a 1000-item Read, roughly a ninth of the whole
 	// request. This pass already visits every start element.
-	var path []string
+	var path []openElement
 	var op xml.Name
 	var envNS string
+	rootSeen := false
 	for {
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
@@ -121,12 +182,29 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 		if err != nil {
 			return nil, xml.Name{}, "", fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
 		}
+		if pi, ok := tok.(xml.ProcInst); ok && strings.EqualFold(pi.Target, "xml") {
+			// normalizeDocument has removed the one that is allowed. This
+			// covers the declarations that name no encoding, or UTF-8;
+			// refuseCharset covers the others.
+			return nil, xml.Name{}, "", errMisplacedDeclaration
+		}
 		if _, ok := tok.(xml.EndElement); ok {
 			depth--
-			if len(path) > 0 {
-				path = path[:len(path)-1]
+			closed := path[len(path)-1]
+			path = path[:len(path)-1]
+			for _, prefix := range closed.declared {
+				outer := inScope[prefix][:len(inScope[prefix])-1]
+				inScope[prefix] = outer
+				b := prefixBinding{offset: d.InputOffset()}
+				if len(outer) > 0 {
+					b.uri, b.bound = outer[len(outer)-1], true
+				}
+				table.bindings[prefix] = append(table.bindings[prefix], b)
 			}
 			continue
+		}
+		if text, ok := tok.(xml.CharData); ok && depth == 0 && len(bytes.TrimSpace(text)) > 0 {
+			return nil, xml.Name{}, "", errors.New("xmlda: text outside the document's root element")
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
@@ -134,15 +212,23 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 		}
 		depth++
 		if depth == 1 {
+			// encoding/xml reads a sequence of elements without complaint,
+			// but a document has exactly one root (XML 1.0 §2.1) — and the
+			// typed decode only ever looks at the first. Without this
+			// check the operation below could come from a later root, and
+			// its handler would run on a payload that was never decoded.
+			if rootSeen {
+				return nil, xml.Name{}, "", fmt.Errorf("xmlda: second root element <%s>", se.Name.Local)
+			}
+			rootSeen = true
 			envNS = se.Name.Space
 		}
 		// Envelope / Body / operation: the first grandchild of a Body that
 		// is itself a child of the root. Matching on the local name alone
 		// keeps this prefix-independent, exactly as the typed decode is.
-		if op.Local == "" && len(path) == 2 && path[1] == "Body" {
+		if op.Local == "" && len(path) == 2 && path[1].local == "Body" {
 			op = se.Name
 		}
-		path = append(path, se.Name.Local)
 		// The depth check rides along on this pass because it is the first
 		// thing that touches the document, and every protocol limit —
 		// MaxItemsPerRequest above all — only applies after a full decode.
@@ -155,16 +241,57 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 		if maxDepth > 0 && depth > maxDepth {
 			return nil, xml.Name{}, "", fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", maxDepth)
 		}
-		for _, a := range se.Attr {
-			switch {
-			case a.Name.Space == "xmlns":
-				table[a.Name.Local] = a.Value
-			case a.Name.Space == "" && a.Name.Local == "xmlns":
-				table[""] = a.Value
-			}
+		if err := checkUniqueAttrs(se); err != nil {
+			return nil, xml.Name{}, "", err
 		}
+		var declared []string
+		for _, a := range se.Attr {
+			prefix, ok := declaredPrefix(a.Name)
+			if !ok {
+				continue
+			}
+			if len(a.Value) > maxNamespaceLength {
+				return nil, xml.Name{}, "", fmt.Errorf("xmlda: the namespace name of prefix %q has %d bytes, more than the maximum of %d",
+					prefix, len(a.Value), maxNamespaceLength)
+			}
+			inScope[prefix] = append(inScope[prefix], a.Value)
+			table.bindings[prefix] = append(table.bindings[prefix],
+				prefixBinding{offset: d.InputOffset(), uri: a.Value, bound: true})
+			declared = append(declared, prefix)
+		}
+		path = append(path, openElement{local: se.Name.Local, declared: declared})
+	}
+	if !rootSeen {
+		return nil, xml.Name{}, "", errors.New("xmlda: the document has no root element")
 	}
 	return table, op, envNS, nil
+}
+
+// checkUniqueAttrs refuses a start tag that has two attributes of the same
+// name, which encoding/xml lets pass. Such a document is not well-formed
+// (XML 1.0 §3.1), or not namespace-well-formed if the names are equal only
+// once their prefixes are resolved, as they are here (Namespaces in XML 1.0
+// §6.3). It says nothing definite about anything that depends on the
+// attribute, so it is refused as a whole and not item by item.
+func checkUniqueAttrs(se xml.StartElement) error {
+	const few = 16 // up to here comparing each with each is the fastest
+	var seen map[xml.Name]struct{}
+	if len(se.Attr) > few {
+		seen = make(map[xml.Name]struct{}, len(se.Attr))
+	}
+	for i, a := range se.Attr {
+		var dup bool
+		if seen != nil {
+			_, dup = seen[a.Name]
+			seen[a.Name] = struct{}{}
+		} else {
+			dup = slices.ContainsFunc(se.Attr[:i], func(b xml.Attr) bool { return b.Name == a.Name })
+		}
+		if dup {
+			return fmt.Errorf("xmlda: <%s> has two attributes %q", se.Name.Local, a.Name.Local)
+		}
+	}
+	return nil
 }
 
 // encoderScopes associates an *xml.Encoder with the namespace prefixes an
@@ -238,9 +365,22 @@ func ResponseNamespaces() map[string]string {
 // function that must be called (via defer) once the top-level decode using d
 // has returned, to prevent the map from growing unboundedly across many
 // decodes.
-func withScope(d *xml.Decoder, table map[string]string) func() {
+func withScope(d *xml.Decoder, table *prefixTable) func() {
 	decoderScopes.Store(d, &prefixScope{table: table})
 	return func() { decoderScopes.Delete(d) }
+}
+
+// declaredPrefix reports the prefix a decoded attribute declares, "" for
+// the default namespace, or false if it is not a namespace declaration.
+func declaredPrefix(n xml.Name) (string, bool) {
+	switch {
+	case n.Space == "xmlns":
+		return n.Local, true
+	case n.Space == "" && n.Local == "xmlns":
+		return "", true
+	default:
+		return "", false
+	}
 }
 
 // localPrefixBinding reports the URI attrs binds prefix to, if any.
@@ -248,37 +388,24 @@ func withScope(d *xml.Decoder, table map[string]string) func() {
 // legitimately be bound to the empty URI as an explicit reset — hence the
 // second return value rather than an empty-string sentinel.
 func localPrefixBinding(attrs []xml.Attr, prefix string) (string, bool) {
-	for _, a := range attrs {
-		switch {
-		case prefix != "" && a.Name.Space == "xmlns" && a.Name.Local == prefix:
-			return a.Value, true
-		case prefix == "" && a.Name.Space == "" && a.Name.Local == "xmlns":
+	for i, a := range attrs {
+		if p, ok := declaredPrefix(a.Name); ok && p == prefix {
+			steps(i + 1)
 			return a.Value, true
 		}
 	}
+	steps(len(attrs))
 	return "", false
 }
 
 // resolveQNameIn resolves raw ("prefix:local", or a bare local name)
 // against, in order: the namespace declarations carried on elemAttrs —
 // the attribute list of the very element the value came from — and then
-// the document's flattened prefix table.
+// the declarations on the elements around the decoder's position.
 //
-// Element-local declarations win because that is what XML namespace
-// scoping specifies, and because it is the shape both the specification's
-// own worked example (§2.6 p.21: xmlns:q0 declared directly on the
-// element) and this library's own encoder produce: typeAttrs, qnameAttr
-// and marshalQNameScalar each declare the prefix they use locally. Before
-// this, a prefix rebound on the element itself was resolved against the
-// whole-document "last declaration wins" table instead, so two elements
-// legitimately binding the same prefix to different vendor namespaces —
-// which §3.1.9 and §3.1.10 positively invite, since a vendor result code
-// and a vendor property need not come from the same vendor — both
-// resolved to whichever declaration appeared last in the document.
-//
-// The flat table remains the fallback for a prefix declared on an
-// ancestor; see docs/specification/open-questions.md OQ-6 for the
-// residual limitation there.
+// The element's own declarations have to be looked at separately, not only
+// because they win: callers may resolve after they have read the element
+// to its end, where its own declarations no longer apply.
 func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, error) {
 	prefix, local, hasPrefix := strings.Cut(strings.TrimSpace(raw), ":")
 	if !hasPrefix {
@@ -286,6 +413,8 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 	}
 	if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
 		switch {
+		case uri == xmlnsNamespace:
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", raw, prefix, uri)
 		case uri != "":
 			return QName{Space: uri, Local: local}, nil
 		case prefix == "":
@@ -327,13 +456,15 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 		return QName{}, fmt.Errorf("xmlda: prefix scope for this decoder holds %T, not a *prefixScope "+
 			"(internal inconsistency)", scope)
 	}
-	table := ps.table
-	uri, ok := table[prefix]
-	if !ok {
+	uri, ok := ps.table.lookup(prefix, d.InputOffset())
+	if !ok || (uri == "" && prefix != "") {
 		if prefix == "" {
 			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: no default namespace in scope", raw)
 		}
 		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", raw, prefix)
+	}
+	if uri == xmlnsNamespace {
+		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", raw, prefix, uri)
 	}
 	return QName{Space: uri, Local: local}, nil
 }
@@ -348,8 +479,10 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 // token-level scan. Going through a Document turns four whole-document
 // parses per request into two.
 type Document struct {
+	// raw is the document as normalizeDocument returned it, not as it was
+	// received: UTF-8, without XML declaration.
 	raw   []byte
-	table map[string]string
+	table *prefixTable
 	// operation is the resolved name of the SOAP Body's first child,
 	// picked up by the same pass that built the prefix table. The zero
 	// Name means the document has no Body child at all.
@@ -384,7 +517,28 @@ const DefaultMaxElementDepth = 64
 // NewDocumentLimited is NewDocument with an explicit nesting ceiling.
 // A maxDepth of zero or less disables the check.
 func NewDocumentLimited(raw []byte, maxDepth int) (*Document, error) {
-	table, op, envNS, err := buildPrefixTable(raw, maxDepth)
+	return NewDocumentWithLimits(raw, DocumentLimits{MaxElementDepth: maxDepth})
+}
+
+// DocumentLimits are the resource limits NewDocumentWithLimits enforces. A
+// field of zero or less disables that limit.
+type DocumentLimits struct {
+	// MaxElementDepth is the element-nesting ceiling; see
+	// DefaultMaxElementDepth.
+	MaxElementDepth int
+	// MaxSize bounds the document's size in bytes after it was decoded to
+	// UTF-8. That can be more than was received: a character that takes
+	// one byte in ISO-8859-1 takes two in UTF-8.
+	MaxSize int64
+}
+
+// NewDocumentWithLimits is NewDocument with explicit resource limits.
+func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error) {
+	raw, err := normalizeDocument(raw, limits.MaxSize)
+	if err != nil {
+		return nil, err
+	}
+	table, op, envNS, err := buildPrefixTable(raw, limits.MaxElementDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -413,12 +567,11 @@ func Decode(raw []byte, v any) error {
 	return doc.Decode(v)
 }
 
-// newDecoder returns the decoder every entry point in this package uses:
-// one that can read the encodings a real peer sends, not only UTF-8 (see
-// newCharsetReader).
+// newDecoder returns the decoder every entry point in this package uses.
+// raw must have gone through normalizeDocument.
 func newDecoder(raw []byte) *xml.Decoder {
-	d := xml.NewDecoder(bytes.NewReader(transcodeToUTF8(raw)))
-	d.CharsetReader = newCharsetReader
+	d := xml.NewDecoder(bytes.NewReader(raw))
+	d.CharsetReader = refuseCharset
 	return d
 }
 
@@ -525,6 +678,7 @@ func isNamespaceDecl(a xml.Attr) bool {
 // hasIdenticalDecl reports whether attrs already binds want's exact
 // prefix to want's exact URI.
 func hasIdenticalDecl(attrs []xml.Attr, want xml.Attr) bool {
+	steps(len(attrs))
 	for _, a := range attrs {
 		if a.Name.Local == want.Name.Local && a.Value == want.Value {
 			return true

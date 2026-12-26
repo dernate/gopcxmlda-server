@@ -6,8 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -163,7 +161,9 @@ type RawValue struct {
 	TypeName QName
 	// Namespaces are the prefix -> URI bindings the captured content
 	// references but does not itself declare, collected from the document
-	// it was decoded out of.
+	// it was decoded out of. The prefix "" is there if the content has a
+	// name without a prefix that depends on the default namespace around
+	// it, and maps to "" if there was none.
 	//
 	// Without them the round trip is not one: ,innerxml captures the
 	// bytes and nothing else, so a <v:inner> whose xmlns:v was declared on
@@ -175,7 +175,9 @@ type RawValue struct {
 	// preserved verbatim for round-trip").
 	Namespaces map[string]string
 	// InnerXML is the exact captured child content (text and/or nested
-	// elements), re-emitted unmodified on MarshalXML.
+	// elements). MarshalXML writes its elements, attributes and text back
+	// with the names as they are here; comments, processing instructions
+	// and directives are not relayed.
 	InnerXML []byte
 }
 
@@ -232,7 +234,7 @@ func (e *TypeError) Error() string {
 // own zero, it reports Kind() == KindScalar with an empty Type(), which
 // IsUnknown() does not flag — so a zero Value cannot be detected by
 // inspecting it, only by knowing it was never constructed. Marshaling one
-// fails ("cannot marshal a Value with no declared type") rather than
+// fails, as CheckEncodable reports beforehand, rather than
 // emitting a typeless element; that error is a signal that some code path
 // passed along a Value it never built. Use NewNil to represent an
 // explicit xsi:nil value of a known declared type, which is the correct
@@ -266,11 +268,12 @@ func (v Value) IsNil() bool { return v.isNil }
 func (v Value) IsUnknown() bool { return v.kind == KindUnknown }
 
 // IsValid reports whether v was actually constructed — that is, whether
-// it has a declared type and can therefore be marshaled. It is false for
+// it has a declared type. It is false for
 // exactly one thing: the zero Value, which no constructor and no decode
 // ever produces (see Value's doc comment).
 //
-// Callers accepting a Value across the backend boundary should check this
+// It does not mean that v can be marshaled; CheckEncodable answers that.
+// Callers accepting a Value across the backend boundary should check it
 // before putting one on the wire. A zero Value reaching MarshalXML fails
 // the whole encode, which the server can only report as a
 // whole-operation E_FAIL — turning one backend slip (a Property whose
@@ -563,14 +566,16 @@ func NewDateTime(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeDateTime, typeName: QName{XSDNamespace, "dateTime"}, scalar: t}
 }
 
-// NewTime returns a scalar Value of XSD type time. See
+// NewTime returns a scalar Value of XSD type time. It is written with t's
+// timezone, or without one if t is in NoTimezone. See
 // docs/specification/open-questions.md OQ-12 for how this differs from the
 // dateTime+ValueTypeQualifier encoding some peers use.
 func NewTime(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeTime, typeName: QName{XSDNamespace, "time"}, scalar: t}
 }
 
-// NewDate returns a scalar Value of XSD type date. See OQ-12.
+// NewDate returns a scalar Value of XSD type date. It is written with t's
+// timezone, or without one if t is in NoTimezone. See OQ-12.
 func NewDate(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeDate, typeName: QName{XSDNamespace, "date"}, scalar: t}
 }
@@ -579,7 +584,7 @@ func NewDate(t time.Time) Value {
 // given ISO-8601 duration literal (e.g. "P1D").
 //
 // The literal is stored as given; it is validated on the way to the wire
-// (see formatScalar), so a malformed one fails the encode with a clear
+// (see CheckEncodable), so a malformed one fails the encode with a clear
 // error rather than being shipped as an xsd:duration a peer cannot
 // parse. Callers wanting the check up front can use ValidDuration.
 func NewDuration(iso8601 string) Value {
@@ -784,7 +789,8 @@ func (v Value) Bytes() ([]byte, error) {
 }
 
 // Time returns v's value as a time.Time, or a *TypeError if v is not a
-// scalar dateTime, time, or date.
+// scalar dateTime, time, or date. A time or date that carries no timezone
+// is returned in NoTimezone; a dateTime without one is taken for UTC.
 func (v Value) Time() (time.Time, error) {
 	if v.isNil {
 		return time.Time{}, &TypeError{Op: "Time", Kind: v.kind, Actual: v.typ, TypeName: v.typeName, Nil: true}
@@ -792,7 +798,11 @@ func (v Value) Time() (time.Time, error) {
 	if v.kind != KindScalar || (v.typ != TypeDateTime && v.typ != TypeTime && v.typ != TypeDate) {
 		return time.Time{}, &TypeError{Op: "Time", Kind: v.kind, Actual: v.typ, TypeName: v.typeName}
 	}
-	return v.scalar.(time.Time), nil
+	t := v.scalar.(time.Time)
+	if v.typ == TypeDateTime && t.Location() == NoTimezone {
+		t = t.UTC()
+	}
+	return t, nil
 }
 
 // Duration returns v's value as an ISO-8601 duration literal, or a
@@ -887,6 +897,8 @@ func (a Array) Len() int {
 		return len(d)
 	case []string:
 		return len(d)
+	case []*string:
+		return len(d)
 	case []time.Time:
 		return len(d)
 	case []Value:
@@ -961,6 +973,39 @@ func NewBoolArray(v []bool) Array {
 // NewStringArray returns an ArrayOfString value.
 func NewStringArray(v []string) Array {
 	return Array{elemType: TypeString, typeName: QName{Namespace, "ArrayOfString"}, data: append([]string(nil), v...)}
+}
+
+// NewNullableStringArray is NewStringArray for an array in which strings
+// may be missing, which is not the same as being empty. A nil pointer
+// stands for a missing one and is written with xsi:nil. Of the arrays of
+// simple types only this one can have such elements (Appendix B p. 88).
+func NewNullableStringArray(v []*string) Array {
+	return Array{elemType: TypeString, typeName: QName{Namespace, "ArrayOfString"}, data: stringArrayData(v)}
+}
+
+// stringArrayData returns the storage for the strings in v: []string if
+// none is missing, so that there is one representation for each array, and
+// a []*string of its own otherwise.
+func stringArrayData(v []*string) any {
+	if !slices.Contains(v, nil) {
+		out := make([]string, len(v))
+		for i, s := range v {
+			out[i] = *s
+		}
+		return out
+	}
+	return cloneStrings(v)
+}
+
+func cloneStrings(v []*string) []*string {
+	out := make([]*string, len(v))
+	for i, s := range v {
+		if s != nil {
+			c := *s
+			out[i] = &c
+		}
+	}
+	return out
 }
 
 // NewDateTimeArray returns an ArrayOfDateTime value.
@@ -1077,12 +1122,40 @@ func (a Array) Bools() ([]bool, error) {
 }
 
 // Strings returns the array's elements as []string, or a *TypeError if
-// the array's element type is not string.
+// the array's element type is not string. A missing string is "" in it; see
+// NullableStrings.
 func (a Array) Strings() ([]string, error) {
 	if err := a.checkElem("Strings", TypeString); err != nil {
 		return nil, err
 	}
-	return slices.Clone(a.data.([]string)), nil
+	nullable, ok := a.data.([]*string)
+	if !ok {
+		return slices.Clone(a.data.([]string)), nil
+	}
+	out := make([]string, len(nullable))
+	for i, s := range nullable {
+		if s != nil {
+			out[i] = *s
+		}
+	}
+	return out, nil
+}
+
+// NullableStrings is Strings with a nil pointer for each missing string,
+// the counterpart of NewNullableStringArray.
+func (a Array) NullableStrings() ([]*string, error) {
+	if err := a.checkElem("NullableStrings", TypeString); err != nil {
+		return nil, err
+	}
+	if nullable, ok := a.data.([]*string); ok {
+		return cloneStrings(nullable), nil
+	}
+	plain := slices.Clone(a.data.([]string))
+	out := make([]*string, len(plain))
+	for i := range plain {
+		out[i] = &plain[i]
+	}
+	return out, nil
 }
 
 // DateTimes returns the array's elements as []time.Time, or a *TypeError
@@ -1184,6 +1257,11 @@ func elementAt(a Array, i int) (any, error) {
 		return d[i], nil
 	case []string:
 		return d[i], nil
+	case []*string:
+		if d[i] == nil {
+			return nil, nil // the only element that can be missing
+		}
+		return *d[i], nil
 	case []time.Time:
 		return d[i], nil
 	default:
@@ -1236,21 +1314,80 @@ func normalizeEndOfDay(s string) (string, bool) {
 	return s[:loc[0]] + "T00:00:00" + rest, true
 }
 
+// parseXSDDateTime parses an xsd:dateTime literal. One without a timezone
+// is taken for UTC, which is what the specification uses throughout.
 func parseXSDDateTime(s string) (time.Time, error) {
+	t, err := parseXSDDateTimeZone(s)
+	if t.Location() == NoTimezone {
+		t = t.UTC()
+	}
+	return t, err
+}
+
+// parseXSDDateTimeZone is parseXSDDateTime, except that the result is in
+// NoTimezone if the literal has none.
+func parseXSDDateTimeZone(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	base, endOfDay := normalizeEndOfDay(s)
-	var lastErr error
-	for _, layout := range dateTimeLayouts {
-		if t, err := time.Parse(layout, base); err == nil {
-			if endOfDay {
-				t = t.AddDate(0, 0, 1)
-			}
-			return t, nil
-		} else {
-			lastErr = err
-		}
+	t, err := parseLayouts(base, dateTimeLayouts)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:dateTime value: %w", s, err)
 	}
-	return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:dateTime value: %w", s, lastErr)
+	if endOfDay {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t, nil
+}
+
+// NoTimezone is the location of a time.Time that came from an xsd:time or
+// xsd:date literal without a timezone. XSD Part 2 §3.2.8 makes the
+// timezone optional, and leaving it out says something else than Z does,
+// but every time.Time has a location. This one has the offset 0.
+//
+// NewTime and NewDate write a time in this location without a timezone, so
+// a value keeps its meaning on its way through a backend. Use it with
+// time.Time.In or time.Date to say that a time of day or a date is not
+// tied to any timezone.
+var NoTimezone = time.FixedZone("unspecified", 0)
+
+// parseLayouts parses s by the first of layouts that fits. The result is
+// in NoTimezone if that layout has no timezone.
+func parseLayouts(s string, layouts []string) (time.Time, error) {
+	var lastErr error
+	for _, layout := range layouts {
+		var t time.Time
+		var err error
+		if strings.HasSuffix(layout, "Z07:00") {
+			t, err = time.Parse(layout, s)
+		} else {
+			t, err = time.ParseInLocation(layout, s, NoTimezone)
+		}
+		if err == nil {
+			return t, nil
+		}
+		lastErr = err
+	}
+	return time.Time{}, lastErr
+}
+
+// maxTimezoneOffset is the largest offset a timezone may have, in seconds
+// (XSD Part 2 §3.2.7.3).
+const maxTimezoneOffset = 14 * 60 * 60
+
+// hasXSDTimezone reports whether t's offset is one XML Schema can express:
+// whole minutes, and no more than 14 hours either way.
+func hasXSDTimezone(t time.Time) bool {
+	_, offset := t.Zone()
+	return offset%60 == 0 && -maxTimezoneOffset <= offset && offset <= maxTimezoneOffset
+}
+
+// formatTimezone renders t's timezone the way an xsd:time or xsd:date
+// literal ends in it.
+func formatTimezone(t time.Time) string {
+	if t.Location() == NoTimezone {
+		return ""
+	}
+	return t.Format("Z07:00")
 }
 
 // timeLayouts are the accepted lexical forms of a standalone xsd:time
@@ -1266,20 +1403,16 @@ var timeLayouts = []string{
 }
 
 // parseXSDTime parses a standalone xsd:time literal. Go's time.Parse fills
-// in the fields absent from the layout (year 0, month 1, day 1, and UTC
-// when no zone is present) — exactly the "drop the component this type
-// doesn't carry" behavior xsd:time needs, with no separate zeroing step.
+// in the fields absent from the layout (year 0, month 1, day 1) — exactly
+// the "drop the component this type doesn't carry" behavior xsd:time
+// needs, with no separate zeroing step. For the timezone see parseLayouts.
 func parseXSDTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
-	var lastErr error
-	for _, layout := range timeLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		} else {
-			lastErr = err
-		}
+	t, err := parseLayouts(s, timeLayouts)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, err)
 	}
-	return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, lastErr)
+	return t, nil
 }
 
 // dateLayouts are the accepted lexical forms of a standalone xsd:date
@@ -1294,15 +1427,11 @@ var dateLayouts = []string{
 // time-of-day component the same way parseXSDTime drops the date.
 func parseXSDDate(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
-	var lastErr error
-	for _, layout := range dateLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		} else {
-			lastErr = err
-		}
+	t, err := parseLayouts(s, dateLayouts)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:date value: %w", s, err)
 	}
-	return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:date value: %w", s, lastErr)
+	return t, nil
 }
 
 func formatXSDFloat(f float64, bitSize int) string {
@@ -1325,6 +1454,20 @@ func parseBytesLiteral(s string) ([]byte, error) {
 		return nil, fmt.Errorf("xmlda: invalid xsd:base64Binary literal: %w", err)
 	}
 	return b, nil
+}
+
+// parseUnsigned is strconv.ParseUint for decimal literals, except that a
+// negative number is out of range and not a syntax error: it is an integer
+// like any other, only not one the type can hold. -0 is 0.
+func parseUnsigned(s string, bitSize int) (uint64, error) {
+	if strings.HasPrefix(s, "-") {
+		i, err := strconv.ParseInt(s, 10, 64)
+		if err == nil && i != 0 {
+			err = strconv.ErrRange
+		}
+		return 0, err
+	}
+	return strconv.ParseUint(s, 10, bitSize)
 }
 
 // parseScalar parses text as an xsd literal of the given ScalarType. It
@@ -1379,25 +1522,25 @@ func parseScalar(st ScalarType, text string) (any, error) {
 		}
 		return int8(i), nil
 	case TypeUnsignedLong:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 64)
+		u, err := parseUnsigned(strings.TrimSpace(text), 64)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", text, err)
 		}
 		return u, nil
 	case TypeUnsignedInt:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 32)
+		u, err := parseUnsigned(strings.TrimSpace(text), 32)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", text, err)
 		}
 		return uint32(u), nil
 	case TypeUnsignedShort:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 16)
+		u, err := parseUnsigned(strings.TrimSpace(text), 16)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", text, err)
 		}
 		return uint16(u), nil
 	case TypeUnsignedByte:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 8)
+		u, err := parseUnsigned(strings.TrimSpace(text), 8)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", text, err)
 		}
@@ -1536,24 +1679,20 @@ func formatScalar(st ScalarType, val any) (string, error) {
 		// Format simply ignores the date fields of the stored time.Time
 		// (which NewTime keeps as originally passed, e.g. a caller's
 		// "now"), symmetric with parseXSDTime dropping them on decode.
-		return v.Format("15:04:05.999999999"), nil
+		if !hasXSDTimezone(v) {
+			v = v.UTC() // the same point in time, in a timezone that can be written
+		}
+		return v.Format("15:04:05.999999999") + formatTimezone(v), nil
 	case TypeDate:
 		v, ok := val.(time.Time)
 		if !ok {
 			return bad("time.Time")
 		}
-		return v.Format("2006-01-02"), nil
+		return v.Format("2006-01-02") + formatTimezone(v), nil
 	case TypeDuration:
 		v, ok := val.(string)
 		if !ok {
 			return bad("string")
-		}
-		// Checked on the way out as well as on the way in: NewDuration
-		// accepts any string (its signature has no error to return), so
-		// this is the only place a caller-constructed duration is
-		// validated before it becomes wire bytes.
-		if !ValidDuration(v) {
-			return "", fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", v)
 		}
 		return v, nil
 	default:
@@ -1612,6 +1751,8 @@ func prefixForNamespace(space string) string {
 		return "xsd"
 	case Namespace:
 		return "opc"
+	case xmlNamespace:
+		return "xml" // no other prefix may be bound to it
 	default:
 		return "ext"
 	}
@@ -1663,9 +1804,16 @@ func prefixIn(existing []xml.Attr, space string) string {
 // specification's real-world wire format: scalars as element text, arrays
 // as repeated scalar-typed child elements, and unknown types verbatim.
 func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
-	if v.typeName.IsZero() {
-		return fmt.Errorf("xmlda: cannot marshal a Value with no declared type")
+	if err := v.CheckEncodable(); err != nil {
+		return err
 	}
+	return v.marshalXML(e, start)
+}
+
+// marshalXML is MarshalXML for a Value that passed CheckEncodable. The
+// elements of an ArrayOfAnyType go through it directly, because the check
+// of the array has covered them.
+func (v Value) marshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if v.kind == KindQuality && !v.isNil {
 		// Delegated with start's attributes untouched, because
 		// OPCQuality.MarshalXML writes the xsi:type itself. Adding it
@@ -1679,6 +1827,9 @@ func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		}
 		return q.MarshalXML(e, start)
 	}
+	if v.kind == KindUnknown && !v.isNil {
+		return v.marshalUnknown(e, start)
+	}
 	base := append([]xml.Attr{}, start.Attr...)
 	start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
 	if v.isNil {
@@ -1689,118 +1840,11 @@ func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		return e.EncodeToken(start.End())
 	}
 	switch v.kind {
-	case KindUnknown:
-		return v.marshalUnknown(e, start)
 	case KindArray:
 		return v.marshalArray(e, start)
 	default:
 		return v.marshalScalar(e, start)
 	}
-}
-
-func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
-	// Re-declare whatever the captured content references but does not
-	// declare itself, so the fragment means the same thing on the way out
-	// as it did on the way in.
-	for _, prefix := range slices.Sorted(maps.Keys(v.raw.Namespaces)) {
-		start.Attr = mergeAttrs(start.Attr,
-			xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: v.raw.Namespaces[prefix]})
-	}
-	if err := e.EncodeToken(start); err != nil {
-		return err
-	}
-	if err := writeRawInnerXML(e, v.raw.InnerXML); err != nil {
-		return err
-	}
-	return e.EncodeToken(start.End())
-}
-
-func writeRawInnerXML(e *xml.Encoder, raw []byte) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	d := xml.NewDecoder(strings.NewReader(string(raw)))
-	// Declarations the fragment makes itself, so a name whose prefix the
-	// tokenizer resolved can be written back under that same prefix.
-	uriToPrefix := map[string]string{}
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return fmt.Errorf("xmlda: re-encoding unknown value's inner XML: %w", err)
-		}
-		// Only content tokens are relayed. This inner XML came verbatim
-		// from a peer (ADR-003 preserves an unrecognized xsi:type's bytes
-		// exactly), and a Write with ReturnValuesOnReply echoes it
-		// straight back into a response — so an xml.Directive or
-		// xml.ProcInst in the request would be re-emitted mid-document,
-		// producing invalid XML with no error to signal it, since the
-		// encode itself succeeds. Comments are dropped for the same
-		// reason: they carry no value and only widen the pass-through.
-		switch t := tok.(type) {
-		case xml.StartElement:
-			for _, a := range t.Attr {
-				if a.Name.Space == "xmlns" {
-					uriToPrefix[a.Value] = a.Name.Local
-				}
-			}
-			tok = flattenNames(t, uriToPrefix)
-		case xml.EndElement:
-			tok = xml.EndElement{Name: flatName(t.Name, uriToPrefix)}
-		case xml.CharData:
-		default:
-			continue
-		}
-		if err := e.EncodeToken(xml.CopyToken(tok)); err != nil {
-			return err
-		}
-	}
-}
-
-// flattenNames rewrites an element's own name and its attribute names into
-// the flat "prefix:local" form this package uses everywhere it writes XML
-// by hand.
-//
-// Relaying the decoded token unchanged corrupted the very bytes ADR-003
-// exists to preserve. encoding/xml puts a resolved namespace URI in
-// Name.Space — and an UNRESOLVED prefix there too, verbatim — while its
-// encoder turns any non-empty Space into an xmlns declaration of its own.
-// So <v:inner> from a document whose xmlns:v sat on an ancestor came back
-// out as <inner xmlns="v">: the prefix promoted to a namespace URI, the
-// real URI gone, and the value no longer the one the peer sent.
-func flattenNames(t xml.StartElement, uriToPrefix map[string]string) xml.StartElement {
-	out := xml.StartElement{Name: flatName(t.Name, uriToPrefix)}
-	out.Attr = make([]xml.Attr, 0, len(t.Attr))
-	for _, a := range t.Attr {
-		switch {
-		case a.Name.Space == "xmlns":
-			out.Attr = append(out.Attr, xml.Attr{
-				Name:  xml.Name{Local: "xmlns:" + a.Name.Local},
-				Value: a.Value,
-			})
-		case a.Name.Space == "" && a.Name.Local == "xmlns":
-			out.Attr = append(out.Attr, a)
-		default:
-			out.Attr = append(out.Attr, xml.Attr{Name: flatName(a.Name, uriToPrefix), Value: a.Value})
-		}
-	}
-	return out
-}
-
-// flatName renders one name as it was written: a URI the fragment itself
-// declared maps back to that declaration's prefix, and an unresolved
-// prefix left in Space by the tokenizer IS the prefix.
-func flatName(n xml.Name, uriToPrefix map[string]string) xml.Name {
-	if n.Space == "" {
-		return xml.Name{Local: n.Local}
-	}
-	prefix := n.Space
-	if p, ok := uriToPrefix[n.Space]; ok {
-		prefix = p
-	}
-	return xml.Name{Local: prefix + ":" + n.Local}
 }
 
 func (v Value) marshalScalar(e *xml.Encoder, start xml.StartElement) error {
@@ -1833,6 +1877,12 @@ func (v Value) marshalQNameScalar(e *xml.Encoder, start xml.StartElement) error 
 		start.Attr = mergeAttrs(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: qn.Space})
 		text = prefix + ":" + qn.Local
 	} else {
+		// The declaration below also applies to this element's own name.
+		// In a response, whose default namespace it would leave, the name
+		// therefore takes the prefix an ancestor bound to it.
+		if p, ok := ancestorPrefix(e, Namespace); ok && start.Name.Space == "" && !strings.Contains(start.Name.Local, ":") {
+			start.Name.Local = p + ":" + start.Name.Local
+		}
 		// Explicitly declare "no default namespace" in this scope so an
 		// unprefixed QName value round-trips unambiguously even when
 		// nothing else in the document happens to declare a default
@@ -1858,7 +1908,7 @@ func (v Value) marshalArray(e *xml.Encoder, start xml.StartElement) error {
 	for i := range n {
 		if v.array.elemType == TypeAnyType {
 			elem := v.array.data.([]Value)[i]
-			if err := elem.MarshalXML(e, xml.StartElement{Name: xml.Name{Local: "anyType"}}); err != nil {
+			if err := elem.marshalXML(e, xml.StartElement{Name: xml.Name{Local: "anyType"}}); err != nil {
 				return err
 			}
 			continue
@@ -1867,11 +1917,18 @@ func (v Value) marshalArray(e *xml.Encoder, start xml.StartElement) error {
 		if err != nil {
 			return err
 		}
-		text, err := formatScalar(v.array.elemType, val)
-		if err != nil {
+		childStart := xml.StartElement{Name: xml.Name{Local: elemLocal}}
+		var text string
+		if val == nil {
+			// marshalXML has declared the prefix if no ancestor did.
+			xsi, ok := ancestorPrefix(e, XSINamespace)
+			if !ok {
+				xsi = "xsi"
+			}
+			childStart.Attr = []xml.Attr{{Name: xml.Name{Local: xsi + ":nil"}, Value: "true"}}
+		} else if text, err = formatScalar(v.array.elemType, val); err != nil {
 			return err
 		}
-		childStart := xml.StartElement{Name: xml.Name{Local: elemLocal}}
 		if err := e.EncodeToken(childStart); err != nil {
 			return err
 		}
@@ -1964,12 +2021,27 @@ func (v *Value) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 // and anything that failed before that is finished off with d.Skip().
 func (v *Value) unmarshalXML(d *xml.Decoder, start xml.StartElement, depth int) error {
 	consumed, err := v.decodeElement(d, start, depth)
+	if err == nil && depth == 0 {
+		// Whatever is accepted here may be stored and sent to other
+		// clients, so it has to be possible to send it.
+		if err = v.CheckEncodable(); err != nil {
+			*v = Value{}
+		}
+	}
 	if err != nil && !consumed {
 		if skipErr := d.Skip(); skipErr != nil {
 			return errors.Join(err, skipErr)
 		}
 	}
 	return err
+}
+
+// isNilled reports whether an element with these attributes has
+// xsi:nil="true".
+func isNilled(attrs []xml.Attr) bool {
+	v, _ := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "nil"})
+	v = strings.TrimSpace(v)
+	return strings.EqualFold(v, "true") || v == "1"
 }
 
 // decodeElement decodes start into v, reporting whether start's element
@@ -1979,10 +2051,7 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 	if depth > maxAnyTypeArrayDepth {
 		return false, fmt.Errorf("xmlda: ArrayOfAnyType nesting exceeds the maximum depth of %d", maxAnyTypeArrayDepth)
 	}
-	isNil := false
-	if nilAttr, ok := attrValue(start.Attr, xml.Name{Space: XSINamespace, Local: "nil"}); ok {
-		isNil = strings.EqualFold(strings.TrimSpace(nilAttr), "true") || strings.TrimSpace(nilAttr) == "1"
-	}
+	isNil := isNilled(start.Attr)
 
 	rawType, ok := attrValue(start.Attr, xml.Name{Space: XSINamespace, Local: "type"})
 	if !ok {
@@ -2052,7 +2121,16 @@ func (v *Value) decodeScalar(d *xml.Decoder, start xml.StartElement, st ScalarTy
 		v.kind, v.typ, v.typeName, v.scalar = KindScalar, st, tn, qn
 		return true, nil
 	}
-	scalar, err := parseScalar(st, holder.Text)
+	var scalar any
+	var err error
+	if st != TypeDateTime {
+		scalar, err = parseScalar(st, holder.Text)
+	} else {
+		// With the timezone, or the lack of one, because a
+		// ValueTypeQualifier may yet turn this into an xsd:time or
+		// xsd:date, where it matters.
+		scalar, err = parseXSDDateTimeZone(holder.Text)
+	}
 	if err != nil {
 		return true, err
 	}
@@ -2165,9 +2243,11 @@ func (v *Value) decodeArray(d *xml.Decoder, elemType ScalarType, tn QName, depth
 			return r.(bool), nil
 		})
 	case TypeString:
-		data, err = decodeScalarArray(d, tn, wantLocal, func(s string) (string, error) {
-			return s, nil
+		var nullable []*string
+		nullable, err = decodeScalarArray(d, tn, wantLocal, func(s string) (*string, error) {
+			return &s, nil
 		})
+		data = stringArrayData(nullable)
 	case TypeDateTime:
 		data, err = decodeScalarArray(d, tn, wantLocal, func(s string) (time.Time, error) {
 			r, e := parseScalar(TypeDateTime, s)
@@ -2187,7 +2267,8 @@ func (v *Value) decodeArray(d *xml.Decoder, elemType ScalarType, tn QName, depth
 }
 
 // decodeScalarArray reads repeated <wantLocal>text</wantLocal> child
-// elements until the array's end element, parsing each via parse.
+// elements until the array's end element, parsing each via parse. A string
+// with xsi:nil becomes T's zero value.
 func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse func(string) (T, error)) ([]T, error) {
 	var out []T
 	for {
@@ -2214,6 +2295,14 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 						skipErr)
 				}
 				return nil, fmt.Errorf("array %s: unexpected child element %q, want %q", tn, t.Name.Local, wantLocal)
+			}
+			if wantLocal == string(TypeString) && isNilled(t.Attr) {
+				if err := d.Skip(); err != nil {
+					return nil, err
+				}
+				var null T
+				out = append(out, null)
+				continue
 			}
 			var holder struct {
 				Text string `xml:",chardata"`
@@ -2257,91 +2346,12 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]Value, error) {
 	}
 }
 
-// decodeUnknown always reports consumed=true, for the same reason
-// decodeScalar does: an innerxml decode reads through the end tag.
-func (v *Value) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) (bool, error) {
-	var holder struct {
-		Inner []byte `xml:",innerxml"`
-	}
-	if err := d.DecodeElement(&holder, &start); err != nil {
-		return true, fmt.Errorf("xmlda: decoding unrecognized-type value %s: %w", tn, err)
-	}
-	v.kind, v.typeName, v.raw = KindUnknown, tn, RawValue{
-		TypeName:   tn,
-		InnerXML:   holder.Inner,
-		Namespaces: inheritedNamespaces(d, start.Attr, holder.Inner),
-	}
-	return true, nil
-}
-
-// inheritedNamespaces collects the prefix bindings inner references but
-// does not declare itself, resolving them against the element's own
-// attributes first and the document's prefix table second — the same
-// order resolveQNameIn uses.
-func inheritedNamespaces(d *xml.Decoder, elemAttrs []xml.Attr, inner []byte) map[string]string {
-	used := prefixesUsedIn(inner)
-	if len(used) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(used))
-	for prefix := range used {
-		if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
-			out[prefix] = uri
-			continue
-		}
-		if uri, ok := documentPrefix(d, prefix); ok {
-			out[prefix] = uri
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// prefixesUsedIn lists the element and attribute prefixes appearing in a
-// captured fragment, minus the ones the fragment declares itself.
-func prefixesUsedIn(inner []byte) map[string]struct{} {
-	used := map[string]struct{}{}
-	declared := map[string]struct{}{}
-	d := xml.NewDecoder(bytes.NewReader(inner))
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			break
-		}
-		se, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		// encoding/xml reports an unresolvable prefix by leaving it in
-		// Name.Space, which is exactly the case being repaired here.
-		if se.Name.Space != "" {
-			used[se.Name.Space] = struct{}{}
-		}
-		for _, a := range se.Attr {
-			if a.Name.Space == "xmlns" {
-				declared[a.Name.Local] = struct{}{}
-				continue
-			}
-			if a.Name.Space != "" && a.Name.Space != "xmlns" {
-				used[a.Name.Space] = struct{}{}
-			}
-		}
-	}
-	for p := range declared {
-		delete(used, p)
-	}
-	return used
-}
-
-// documentPrefix resolves prefix against the whole-document table
-// registered for d, if there is one.
+// documentPrefix resolves prefix against the declarations in scope at d's
+// position in the document registered for it, if there is one.
 func documentPrefix(d *xml.Decoder, prefix string) (string, bool) {
 	v, ok := decoderScopes.Load(d)
 	if !ok {
 		return "", false
 	}
-	uri, ok := v.(*prefixScope).table[prefix]
-	return uri, ok
+	return v.(*prefixScope).table.lookup(prefix, d.InputOffset())
 }
