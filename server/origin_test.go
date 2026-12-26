@@ -73,6 +73,7 @@ func TestCrossSiteRequests(t *testing.T) {
 		"rebound name":                    {written: true, header: map[string]string{"Origin": evil, "Host": "evil.example"}},
 		"rebound name, hosts are limited": {cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Origin": evil, "Host": "evil.example"}},
 		"allowed host on any port":        {written: true, cfg: Config{AllowedHosts: []string{"Plant.Example"}}},
+		"allowed host, in capitals":       {written: true, cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Host": "PLANT.example:8080"}},
 		"allowed host on its port":        {written: true, cfg: Config{AllowedHosts: []string{"plant.example:8080"}}},
 		"allowed host on another port":    {cfg: Config{AllowedHosts: []string{"plant.example:80"}}},
 		"allowed host without a port":     {written: true, cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Host": "plant.example"}},
