@@ -373,45 +373,43 @@ func (m *Manager) testSuspects(s *subState, inc *incident, g *suspectGroup) {
 // applyPoll records the outcome of a read of items, or of a read that was
 // not made (err).
 func (m *Manager) applyPoll(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], err error) {
-	// missing is what an item without a Result of its own reports.
-	missing := xmlda.ErrFail
-	switch {
-	case err != nil:
-		// The whole read failed, so the server no longer knows the state
-		// of any item in it. That is a change the client must learn about
-		// (§2.5.1: "value and/or quality changes"): leaving the items
-		// alone kept presenting their last value as good for as long as
-		// the device stayed unreachable. The same mapping turns this
-		// error into a fault for Read and into the item's condition for a
-		// push-mode ChangeEvent.Err.
-		results, missing = nil, backend.ErrorCodeFor(err)
-	case len(results) < len(items):
-		// A conforming backend returns exactly one Result per requested
-		// item (docs/backend-implementation.md). Report the missing tail
-		// as E_FAIL rather than silently leaving those items untouched and
-		// their last value looking current.
-		m.log.Warn("subscription poll returned fewer results than items requested",
-			"handle", string(s.handle), "requested", len(items), "returned", len(results))
+	miscounted := err == nil && len(results) != len(items)
+	if miscounted {
+		err = errResultCount
+	}
+	// failed is what every item reports if there is an error.
+	//
+	// The server then no longer knows the state of any item in the read.
+	// That is a change the client must learn about (§2.5.1: "value and/or
+	// quality changes"): leaving the items alone kept presenting their last
+	// value as good for as long as the device stayed unreachable. The same
+	// mapping turns this error into a fault for Read and into the item's
+	// condition for a push-mode ChangeEvent.Err.
+	var failed backend.Result[backend.ItemSample]
+	if err != nil {
+		failed.ResultID = backend.ErrorCodeFor(err)
 	}
 
 	changed := false
 	for i, it := range items {
-		res := backend.Result[backend.ItemSample]{ResultID: missing}
-		if i < len(results) {
+		res := failed
+		if err == nil {
 			res = results[i]
 		}
 		if applyUpdateMetered(it, res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
 			changed = true
 		}
 	}
-	if err != nil {
-		// A warning when the condition appears, not again on every tick
-		// for as long as the device stays away.
-		logf := m.log.Debug
-		if changed {
-			logf = m.log.Warn
-		}
-		logf("subscription poll failed", "handle", string(s.handle), "resultID", missing.Local, "error", err.Error())
+	switch {
+	case err == nil:
+	case !changed:
+		// Logged as a problem when the condition appears, not again on every
+		// tick for as long as it lasts.
+		m.log.Debug("subscription poll failed", "handle", string(s.handle), "resultID", failed.ResultID.Local, "error", err.Error())
+	case miscounted:
+		m.logResultCount(opPoll, len(items), len(results))
+	default:
+		m.log.Warn("subscription poll failed", "handle", string(s.handle), "resultID", failed.ResultID.Local, "error", err.Error())
 	}
 	if changed {
 		s.notifyChanged()

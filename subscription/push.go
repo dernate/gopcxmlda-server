@@ -246,6 +246,10 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 	}
 	defer release()
 	results, _, err := m.readForPoll(s, items, false)
+	if err == nil && len(results) != len(items) {
+		m.logResultCount(opPoll, len(items), len(results))
+		return nil
+	}
 	if err != nil {
 		m.log.Debug("subscription: reading the watched items failed", "handle", string(s.handle), "error", err.Error())
 		return nil
@@ -260,7 +264,7 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
 	changed := false
 	for i, res := range results {
-		if i >= len(items) || seen[items[i].ref] || res.ResultID.IsError() || !items[i].expectRead(res.Value) {
+		if seen[items[i].ref] || res.ResultID.IsError() || !items[i].expectRead(res.Value) {
 			continue
 		}
 		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {

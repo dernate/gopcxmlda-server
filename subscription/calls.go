@@ -343,6 +343,21 @@ func createCall[T any](ctx context.Context, m *Manager, key callKey, gate *callG
 	return callBackend(ctx, c, opSubscribe, func() (T, error) { return call(ctx) })
 }
 
+// errResultCount reports that a Read did not return one result per item.
+//
+// Results are matched to items by position alone (backend.Result). With
+// one missing or one too many, it is unknowable from which position on
+// they are shifted, and using those that are there can deliver one item's
+// value, of good quality, as another's. So every item of the call fails,
+// as it does for Read and Write.
+var errResultCount = errors.New("the backend returned the wrong number of results")
+
+// logResultCount logs an errResultCount with what is needed to find it.
+func (m *Manager) logResultCount(operation string, requested, returned int) {
+	m.log.Error("backend returned the wrong number of results; failing every item of the call",
+		"operation", operation, "requested", requested, "returned", returned)
+}
+
 // errPollPanicked is what a poll read that panicked is reported as; the
 // panic itself is logged where it is recovered.
 var errPollPanicked = errors.New("subscription: the backend panicked")

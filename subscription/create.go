@@ -117,6 +117,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		return CreateResult{}, err
 	}
 
+	if len(results) != len(readItems) {
+		m.logResultCount(opSubscribe, len(readItems), len(results))
+		results = make([]backend.Result[backend.ItemSample], len(readItems))
+		for i := range results {
+			results[i].ResultID = backend.ErrorCodeFor(errResultCount)
+		}
+	}
+
 	pingRate := req.SubscriptionPingRate
 	if pingRate <= 0 {
 		pingRate = m.cfg.DefaultSubscriptionPingRate
@@ -137,10 +145,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	var items []*itemState
 	out := CreateResult{Items: make([]CreateItemResult, len(req.Items))}
 	for i, it := range req.Items {
-		var res backend.Result[backend.ItemSample]
-		if i < len(results) {
-			res = results[i]
-		}
+		res := results[i]
 		rate := revisedRates[i]
 		// A success-with-caveat code from the initial read (S_CLAMP,
 		// S_DATAQUEUEOVERFLOW) still describes a readable item, so it is
