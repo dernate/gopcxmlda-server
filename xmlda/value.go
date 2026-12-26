@@ -1807,6 +1807,12 @@ func (v Value) marshalQNameScalar(e *xml.Encoder, start xml.StartElement) error 
 		start.Attr = mergeAttrs(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: qn.Space})
 		text = prefix + ":" + qn.Local
 	} else {
+		// The declaration below also applies to this element's own name.
+		// In a response, whose default namespace it would leave, the name
+		// therefore takes the prefix an ancestor bound to it.
+		if p, ok := ancestorPrefix(e, Namespace); ok && start.Name.Space == "" && !strings.Contains(start.Name.Local, ":") {
+			start.Name.Local = p + ":" + start.Name.Local
+		}
 		// Explicitly declare "no default namespace" in this scope so an
 		// unprefixed QName value round-trips unambiguously even when
 		// nothing else in the document happens to declare a default

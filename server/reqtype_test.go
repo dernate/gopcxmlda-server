@@ -198,3 +198,20 @@ func TestReqType_DecimalToIntegerIsExact(t *testing.T) {
 		}
 	}
 }
+
+// TestUnqualifiedQNameValue_StaysInItsNamespace pins that a QName without
+// a namespace can be sent. Saying so takes xmlns="", which must not move
+// the <Value> element itself out of the response's namespace.
+func TestUnqualifiedQNameValue_StaysInItsNamespace(t *testing.T) {
+	be, _, reader := newMinimalBackend()
+	bare := xmlda.NewQNameValue(xmlda.QName{Local: "foo"})
+	reader.Set(backend.ItemRef{ItemName: "scalar"}, bare)
+	reader.Set(backend.ItemRef{ItemName: "array"}, xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{bare})))
+	h := newTestHandler(t, be, Config{}, clock.Real{})
+	raw := readBody(t, postSOAP(t, h, readRequestBody([]string{"scalar", "array"})))
+	checkWellFormed(t, []byte(raw))
+	got := decodeResponseFrom[xmlda.ReadResponse](t, raw)
+	if v := got.RItemList.Items[0].Value; v == nil || !v.Equal(bare) {
+		t.Errorf("the QName came back as %+v:\n%s", v, raw)
+	}
+}
