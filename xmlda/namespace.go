@@ -137,6 +137,13 @@ func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) 
 // address).
 var decoderScopes sync.Map // map[*xml.Decoder]*prefixScope
 
+// maxNamespaceLength is the most bytes a namespace name in a document may
+// have. Like DefaultMaxElementDepth it is a resource limit and not one of
+// the protocol. A document writes the name once and refers to it by a
+// prefix of one letter as often as it likes, but a type name in an error
+// or a declaration in a response contains all of it each time.
+const maxNamespaceLength = 1024
+
 // buildPrefixTable scans raw for every namespace declaration
 // (xmlns="uri", the default namespace, and xmlns:prefix="uri") and records
 // it with its scope. It also returns the name of the SOAP Body's first
@@ -242,6 +249,10 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 			prefix, ok := declaredPrefix(a.Name)
 			if !ok {
 				continue
+			}
+			if len(a.Value) > maxNamespaceLength {
+				return nil, xml.Name{}, "", fmt.Errorf("xmlda: the namespace name of prefix %q has %d bytes, more than the maximum of %d",
+					prefix, len(a.Value), maxNamespaceLength)
 			}
 			inScope[prefix] = append(inScope[prefix], a.Value)
 			table.bindings[prefix] = append(table.bindings[prefix],

@@ -62,3 +62,32 @@ func TestServeHTTP_ContentAfterTheEnvelope(t *testing.T) {
 		})
 	}
 }
+
+// TestServeHTTP_LongNamespaceName pins that a namespace name is limited in
+// length. It is written once and used by reference, but every place that
+// names a type in it spells it out: 1 MB of namespace name and 1000 items
+// using it made the server allocate 10 GB and answer with 1 GB.
+func TestServeHTTP_LongNamespaceName(t *testing.T) {
+	be, _, _ := newRWBackend(t)
+	h := newTestHandler(t, be, Config{}, clock.Real{})
+	request := func(length, items int) string {
+		return soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" xmlns:xsi="` + xmlda.XSINamespace +
+			`" xmlns:v="` + strings.Repeat("x", length) + `" ReturnValuesOnReply="true">` +
+			`<Options ReturnDiagnosticInfo="true"/><ItemList>` +
+			strings.Repeat(`<Items ItemName="i"><Value xsi:type="v:T"><unbound:a/></Value></Items>`, items) +
+			`</ItemList></Write>` + soapEnvelopeClose
+	}
+	body := request(100_000, 100)
+	allocated := allocatedDuring(func() {
+		if f := decodeFault(t, doPostSOAP(h, body)); f == nil || f.Code.Local != "Client" {
+			t.Errorf("got fault %+v, want one with the SOAP Client code", f)
+		}
+	})
+	if limit := uint64(20 * len(body)); allocated > limit {
+		t.Errorf("a request of %d bytes allocated %d bytes, want at most %d", len(body), allocated, limit)
+	}
+	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, request(1024, 1)))
+	if id := got.RItemList.Items[0].ResultID; id != xmlda.ErrBadType {
+		t.Errorf("a name of 1024 bytes: ResultID %v, want the item's own %v", id, xmlda.ErrBadType)
+	}
+}
