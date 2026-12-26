@@ -294,3 +294,35 @@ func TestHandleSubscribe_ImpossibleReqTypeRejectsTheItem(t *testing.T) {
 		}
 	}
 }
+
+// TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry pins §3.6.2 (p. 65):
+// "OPCError elements are only present if Item Elements contain result codes
+// or if 1 or more ServerSubHandles were invalid."
+func TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry(t *testing.T) {
+	be, _, r := newMinimalBackend()
+	r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, be, Config{ReapInterval: time.Hour}, nil)
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
+
+	post := func(options, handles string) *xmlda.SubscriptionPolledRefreshResponse {
+		return decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+			`<SubscriptionPolledRefresh xmlns="`+xmlda.Namespace+`" WaitTime="0">`+options+handles+
+			`</SubscriptionPolledRefresh>`+soapEnvelopeClose))
+	}
+	valid := `<ServerSubHandles>` + sub.ServerSubHandle + `</ServerSubHandles>`
+	invalid := `<ServerSubHandles>gone1</ServerSubHandles><ServerSubHandles>gone2</ServerSubHandles>`
+
+	got := post("", valid+invalid)
+	if len(got.InvalidServerSubHandles) != 2 {
+		t.Errorf("InvalidServerSubHandles = %v, want both", got.InvalidServerSubHandles)
+	}
+	if len(got.Errors) != 1 || got.Errors[0].ID != xmlda.ErrNoSubscription || got.Errors[0].Text == "" {
+		t.Errorf("Errors = %+v, want one E_NOSUBSCRIPTION with its text", got.Errors)
+	}
+	if got := post(`<Options ReturnErrorText="false"/>`, valid+invalid); len(got.Errors) != 0 {
+		t.Errorf("Errors = %+v although the client switched the texts off", got.Errors)
+	}
+	if got := post("", valid); len(got.Errors) != 0 {
+		t.Errorf("Errors = %+v without an invalid handle", got.Errors)
+	}
+}

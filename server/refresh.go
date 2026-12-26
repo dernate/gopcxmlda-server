@@ -89,6 +89,11 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 
 	var rItemLists []xmlda.SubscriptionPolledRefreshReplyItemList
 	var codes []xmlda.ErrorCode
+	if len(invalidHandles) > 0 {
+		// §3.6.2: Errors are present "if Item Elements contain result codes
+		// or if 1 or more ServerSubHandles were invalid".
+		codes = append(codes, xmlda.ErrNoSubscription)
+	}
 	for _, subRes := range res.Subscriptions {
 		items := make([]xmlda.ItemValue, len(subRes.Items))
 		for i, it := range subRes.Items {
