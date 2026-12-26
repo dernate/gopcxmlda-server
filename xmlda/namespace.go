@@ -369,6 +369,8 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 	}
 	if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
 		switch {
+		case uri == xmlnsNamespace:
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", raw, prefix, uri)
 		case uri != "":
 			return QName{Space: uri, Local: local}, nil
 		case prefix == "":
@@ -416,6 +418,9 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: no default namespace in scope", raw)
 		}
 		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", raw, prefix)
+	}
+	if uri == xmlnsNamespace {
+		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", raw, prefix, uri)
 	}
 	return QName{Space: uri, Local: local}, nil
 }

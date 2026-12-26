@@ -6,8 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -175,7 +173,9 @@ type RawValue struct {
 	// preserved verbatim for round-trip").
 	Namespaces map[string]string
 	// InnerXML is the exact captured child content (text and/or nested
-	// elements), re-emitted unmodified on MarshalXML.
+	// elements). MarshalXML writes its elements, attributes and text back
+	// with the names as they are here; comments, processing instructions
+	// and directives are not relayed.
 	InnerXML []byte
 }
 
@@ -1612,6 +1612,8 @@ func prefixForNamespace(space string) string {
 		return "xsd"
 	case Namespace:
 		return "opc"
+	case xmlNamespace:
+		return "xml" // no other prefix may be bound to it
 	default:
 		return "ext"
 	}
@@ -1679,6 +1681,9 @@ func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		}
 		return q.MarshalXML(e, start)
 	}
+	if v.kind == KindUnknown && !v.isNil {
+		return v.marshalUnknown(e, start)
+	}
 	base := append([]xml.Attr{}, start.Attr...)
 	start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
 	if v.isNil {
@@ -1689,118 +1694,11 @@ func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		return e.EncodeToken(start.End())
 	}
 	switch v.kind {
-	case KindUnknown:
-		return v.marshalUnknown(e, start)
 	case KindArray:
 		return v.marshalArray(e, start)
 	default:
 		return v.marshalScalar(e, start)
 	}
-}
-
-func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
-	// Re-declare whatever the captured content references but does not
-	// declare itself, so the fragment means the same thing on the way out
-	// as it did on the way in.
-	for _, prefix := range slices.Sorted(maps.Keys(v.raw.Namespaces)) {
-		start.Attr = mergeAttrs(start.Attr,
-			xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: v.raw.Namespaces[prefix]})
-	}
-	if err := e.EncodeToken(start); err != nil {
-		return err
-	}
-	if err := writeRawInnerXML(e, v.raw.InnerXML); err != nil {
-		return err
-	}
-	return e.EncodeToken(start.End())
-}
-
-func writeRawInnerXML(e *xml.Encoder, raw []byte) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	d := xml.NewDecoder(strings.NewReader(string(raw)))
-	// Declarations the fragment makes itself, so a name whose prefix the
-	// tokenizer resolved can be written back under that same prefix.
-	uriToPrefix := map[string]string{}
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return fmt.Errorf("xmlda: re-encoding unknown value's inner XML: %w", err)
-		}
-		// Only content tokens are relayed. This inner XML came verbatim
-		// from a peer (ADR-003 preserves an unrecognized xsi:type's bytes
-		// exactly), and a Write with ReturnValuesOnReply echoes it
-		// straight back into a response — so an xml.Directive or
-		// xml.ProcInst in the request would be re-emitted mid-document,
-		// producing invalid XML with no error to signal it, since the
-		// encode itself succeeds. Comments are dropped for the same
-		// reason: they carry no value and only widen the pass-through.
-		switch t := tok.(type) {
-		case xml.StartElement:
-			for _, a := range t.Attr {
-				if a.Name.Space == "xmlns" {
-					uriToPrefix[a.Value] = a.Name.Local
-				}
-			}
-			tok = flattenNames(t, uriToPrefix)
-		case xml.EndElement:
-			tok = xml.EndElement{Name: flatName(t.Name, uriToPrefix)}
-		case xml.CharData:
-		default:
-			continue
-		}
-		if err := e.EncodeToken(xml.CopyToken(tok)); err != nil {
-			return err
-		}
-	}
-}
-
-// flattenNames rewrites an element's own name and its attribute names into
-// the flat "prefix:local" form this package uses everywhere it writes XML
-// by hand.
-//
-// Relaying the decoded token unchanged corrupted the very bytes ADR-003
-// exists to preserve. encoding/xml puts a resolved namespace URI in
-// Name.Space — and an UNRESOLVED prefix there too, verbatim — while its
-// encoder turns any non-empty Space into an xmlns declaration of its own.
-// So <v:inner> from a document whose xmlns:v sat on an ancestor came back
-// out as <inner xmlns="v">: the prefix promoted to a namespace URI, the
-// real URI gone, and the value no longer the one the peer sent.
-func flattenNames(t xml.StartElement, uriToPrefix map[string]string) xml.StartElement {
-	out := xml.StartElement{Name: flatName(t.Name, uriToPrefix)}
-	out.Attr = make([]xml.Attr, 0, len(t.Attr))
-	for _, a := range t.Attr {
-		switch {
-		case a.Name.Space == "xmlns":
-			out.Attr = append(out.Attr, xml.Attr{
-				Name:  xml.Name{Local: "xmlns:" + a.Name.Local},
-				Value: a.Value,
-			})
-		case a.Name.Space == "" && a.Name.Local == "xmlns":
-			out.Attr = append(out.Attr, a)
-		default:
-			out.Attr = append(out.Attr, xml.Attr{Name: flatName(a.Name, uriToPrefix), Value: a.Value})
-		}
-	}
-	return out
-}
-
-// flatName renders one name as it was written: a URI the fragment itself
-// declared maps back to that declaration's prefix, and an unresolved
-// prefix left in Space by the tokenizer IS the prefix.
-func flatName(n xml.Name, uriToPrefix map[string]string) xml.Name {
-	if n.Space == "" {
-		return xml.Name{Local: n.Local}
-	}
-	prefix := n.Space
-	if p, ok := uriToPrefix[n.Space]; ok {
-		prefix = p
-	}
-	return xml.Name{Local: prefix + ":" + n.Local}
 }
 
 func (v Value) marshalScalar(e *xml.Encoder, start xml.StartElement) error {
@@ -2255,84 +2153,6 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]Value, error) {
 			return elems, nil
 		}
 	}
-}
-
-// decodeUnknown always reports consumed=true, for the same reason
-// decodeScalar does: an innerxml decode reads through the end tag.
-func (v *Value) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) (bool, error) {
-	var holder struct {
-		Inner []byte `xml:",innerxml"`
-	}
-	if err := d.DecodeElement(&holder, &start); err != nil {
-		return true, fmt.Errorf("xmlda: decoding unrecognized-type value %s: %w", tn, err)
-	}
-	v.kind, v.typeName, v.raw = KindUnknown, tn, RawValue{
-		TypeName:   tn,
-		InnerXML:   holder.Inner,
-		Namespaces: inheritedNamespaces(d, start.Attr, holder.Inner),
-	}
-	return true, nil
-}
-
-// inheritedNamespaces collects the prefix bindings inner references but
-// does not declare itself, resolving them against the element's own
-// attributes first and the document's prefix table second — the same
-// order resolveQNameIn uses.
-func inheritedNamespaces(d *xml.Decoder, elemAttrs []xml.Attr, inner []byte) map[string]string {
-	used := prefixesUsedIn(inner)
-	if len(used) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(used))
-	for prefix := range used {
-		if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
-			out[prefix] = uri
-			continue
-		}
-		if uri, ok := documentPrefix(d, prefix); ok {
-			out[prefix] = uri
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// prefixesUsedIn lists the element and attribute prefixes appearing in a
-// captured fragment, minus the ones the fragment declares itself.
-func prefixesUsedIn(inner []byte) map[string]struct{} {
-	used := map[string]struct{}{}
-	declared := map[string]struct{}{}
-	d := xml.NewDecoder(bytes.NewReader(inner))
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			break
-		}
-		se, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		// encoding/xml reports an unresolvable prefix by leaving it in
-		// Name.Space, which is exactly the case being repaired here.
-		if se.Name.Space != "" {
-			used[se.Name.Space] = struct{}{}
-		}
-		for _, a := range se.Attr {
-			if a.Name.Space == "xmlns" {
-				declared[a.Name.Local] = struct{}{}
-				continue
-			}
-			if a.Name.Space != "" && a.Name.Space != "xmlns" {
-				used[a.Name.Space] = struct{}{}
-			}
-		}
-	}
-	for p := range declared {
-		delete(used, p)
-	}
-	return used
 }
 
 // documentPrefix resolves prefix against the declarations in scope at d's
