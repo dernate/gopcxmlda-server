@@ -51,9 +51,8 @@ func coercionError(v xmlda.Value, reqType xmlda.QName) xmlda.ErrorCode {
 	return xmlda.ErrBadType
 }
 
-// applyReqType applies a subscribed item's requested type to one outcome
-// on its way to the wire, mirroring what handleRead does inline for a
-// Read result.
+// applyReqType applies an item's requested type to one outcome on its way
+// to the wire, for Read as for subscriptions.
 //
 // Coercion lives here rather than in the subscription engine on purpose:
 // it is pure xmlda.Value logic with no bearing on scheduling, buffering
@@ -74,7 +73,8 @@ func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.Err
 	// missing value and report E_BADTYPE, telling the client "wrong type"
 	// where "sensor unreadable" is the truth, and discarding the Quality
 	// that carried it. The requested type is simply not applicable here.
-	if !sample.Value.IsValid() || sample.Value.IsNil() {
+	// Nor is it to a value that stays here because of its quality.
+	if !valueIsSent(sample) || sample.Value.IsNil() {
 		return sample, haveSample, resultID
 	}
 	coerced, ok := coerceToReqType(sample.Value, reqType)

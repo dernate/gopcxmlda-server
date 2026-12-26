@@ -116,3 +116,57 @@ func TestWrite_UndefinedQuality(t *testing.T) {
 		}
 	}
 }
+
+// qualifiedWriter reports the same outcome for every item.
+type qualifiedWriter struct{ outcome backend.WriteOutcome }
+
+func (w qualifiedWriter) Write(_ context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	out := make([]backend.Result[backend.WriteOutcome], len(items))
+	for i := range out {
+		out[i].Value = w.outcome
+	}
+	return out, nil
+}
+
+// TestBadQuality_UnsentValueHasNoSay: a value that is not sent because of its
+// quality can neither fail to convert nor fail to encode. The client is told
+// what the backend said, "Variation of Bad" and "NO value returned" (p.32),
+// and not that the type is wrong.
+func TestBadQuality_UnsentValueHasNoSay(t *testing.T) {
+	for name, tc := range map[string]struct {
+		value   xmlda.Value
+		field   xmlda.QualityField
+		reqType string
+	}{
+		"not convertible": {xmlda.NewString("n/a"), xmlda.QualityBadSensorFailure, ` ReqType="xsd:int"`},
+		"out of range":    {xmlda.NewFloat64(1e300), xmlda.QualityBadCommFailure, ` ReqType="xsd:int"`},
+		"not encodable":   {xmlda.NewString("a\x00"), xmlda.QualityBadCommFailure, ``},
+	} {
+		quality := xmlda.NewQuality(tc.field, xmlda.LimitNone, 0)
+		be, _, _ := newMinimalBackend()
+		be.Reader = sampleReader{backend.ItemSample{Value: tc.value, Quality: quality, Timestamp: testEpoch}}
+		be.Writer = qualifiedWriter{backend.WriteOutcome{Value: &tc.value, Quality: &quality}}
+		h := newTestHandler(t, be, Config{}, clock.Real{})
+		request := func(op, content string) string {
+			return soapEnvelopeOpen + `<` + op + ` xmlns="` + xmlda.Namespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` +
+				xmlda.XSINamespace + `" ReturnValuesOnReply="true"><ItemList><Items ItemName="x"` + content + `</Items></ItemList></` + op + `>` + soapEnvelopeClose
+		}
+		sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, request("Subscribe", tc.reqType+`>`)))
+		refresh := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, polledRefreshRequestBody(sub.ServerSubHandle, "", 0, true)))
+		items := map[string]xmlda.ItemValue{
+			"Read":      decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, request("Read", tc.reqType+`>`))).RItemList.Items[0],
+			"Subscribe": sub.RItemList.Items[0].ItemValue,
+			"Refresh":   refresh.RItemList[0].Items[0],
+		}
+		if tc.reqType == "" { // a Write has none
+			items["Write"] = decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h,
+				request("Write", `><Value xsi:type="xsd:int">1</Value>`))).RItemList.Items[0]
+		}
+		for op, got := range items {
+			if !got.ResultID.IsZero() || got.Value != nil || got.QualityOrDefault().QualityField() != tc.field {
+				t.Errorf("%s, %s: ResultID %v, Value %v, quality %s; want only the quality %s",
+					name, op, got.ResultID, got.Value, got.QualityOrDefault().QualityField(), tc.field)
+			}
+		}
+	}
+}

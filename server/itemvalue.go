@@ -28,6 +28,14 @@ func hasUsableValue(c xmlda.ErrorCode) bool {
 // that a test can see what happens to a value the check misses.
 var checkEncodable = xmlda.Value.CheckEncodable
 
+// valueIsSent reports whether a client gets sample's value: whether there is
+// one, and its quality allows it (xmlda.ResolveValuePresence). It has to be
+// asked before anything else is done with the value, because one that is not
+// sent must not be the reason for a result code either.
+func valueIsSent(sample backend.ItemSample) bool {
+	return sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, !sample.Value.IsNil())
+}
+
 // buildItemValue is the function of the same name for an outcome that came
 // from the backend: a value or quality no response can carry becomes the item's own
 // E_FAIL, logged for the operator, instead of failing the encoding of the
@@ -40,7 +48,7 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 	// buildItemValue reports such an item without a value.
 	if haveSample {
 		what, err := "quality", sample.Quality.CheckEncodable()
-		if err == nil && sample.Value.IsValid() {
+		if err == nil && valueIsSent(sample) {
 			what, err = "value", checkEncodable(sample.Value)
 		}
 		if err != nil {
@@ -140,8 +148,7 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 	// A value next to any bad quality but badLastKnownValue is not sent, and
 	// neither is its timestamp ("If ReturnItemTime, and 'Last Known Value' is
 	// available, the time corresponding to the returned value", p.33).
-	haveLastKnown := sample.Value.IsValid() && !sample.Value.IsNil()
-	if sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, haveLastKnown) {
+	if valueIsSent(sample) {
 		v := sample.Value
 		iv.Value = &v
 		// The attribute is optional. A Timestamp that was never set would
