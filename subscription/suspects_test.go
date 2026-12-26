@@ -496,6 +496,34 @@ func TestSuspects_SlowTestDoesNotEndTheSearch(t *testing.T) {
 	}
 }
 
+// TestSuspects_TestOfAllKeepsReturnedItems: a slow item whose call has
+// returned is due at its sampling rate. A test of all suspects that hangs
+// because of a dead one must not give it that one's wait.
+func TestSuspects_TestOfAllKeepsReturnedItems(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour, PollTimeout: time.Second})
+	defer shutdownManager(t, m)
+	x := newSearch(t, 2, []int{0, 1})
+	x.s.mgr, x.s.ctx = m, context.Background()
+	dead, slow := x.items[0], x.items[1]
+	x.poll(dead)
+	for range 6 { // so that its wait is long
+		x.step()
+	}
+	x.poll(slow)
+	delete(x.dead, slow)
+	x.s.callGate.leave(callKey{}, false, true)
+	x.s.stuckCallReturned([]*itemState{slow})
+
+	x.s.suspects.all = true
+	if items, _ := x.s.nextTest(x.now); len(items) != 2 {
+		t.Fatalf("the next test is of %d items, want both", len(items))
+	}
+	x.step()
+	if items, due := x.s.nextTest(x.now); items[0] != slow || due.Sub(x.now) > time.Millisecond {
+		t.Errorf("the slow item has to wait for %v", due.Sub(x.now))
+	}
+}
+
 // TestSpread: every item once, and neighbours apart.
 func TestSpread(t *testing.T) {
 	for _, n := range []int{0, 1, 2, 3, 10, 100, 618, 1000, 1024} {
@@ -585,6 +613,11 @@ func TestSuspects_SlowReadAfterExhaustion(t *testing.T) {
 	}
 
 	r.pauseOnce(timeout * 3 / 2)
-	eventually(t, 60*timeout, "the healthy items to fail with it", func() bool { return failing(t, m, h) == 100 })
+	eventually(t, 60*timeout, "a read of the healthy items", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.pause == 0
+	})
+	time.Sleep(2 * timeout) // that read has been given up, and has returned
 	eventually(t, 60*timeout, "them to be cleared again", func() bool { return isolated(t, m, h, dead) })
 }

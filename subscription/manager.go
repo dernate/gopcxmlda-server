@@ -348,7 +348,7 @@ type itemState struct {
 	reading bool // a poll that includes this item is in flight
 	suspect bool // its read hung; read only by testSuspects
 	// dead says that a read of only this suspect hung, returned that a hung
-	// read of it has returned since the last one that is stuck.
+	// read of it has returned, and none of only this item is stuck since.
 	dead, returned bool
 }
 

@@ -161,9 +161,13 @@ func (s *subState) testHung(items []*itemState, c *pendingCall, now time.Time) {
 		return
 	}
 	q.all, q.hungInRow = false, 0
-	for _, it := range items {
-		it.returned = returned
+	if returned {
+		for _, it := range items {
+			it.returned = true
+		}
 	}
+	// Otherwise nothing changes for any of them: which one the call is stuck
+	// for is not known, and it need not be one whose own call has returned.
 }
 
 // foundDead records that a read of nothing but it hung.
