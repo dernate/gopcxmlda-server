@@ -419,6 +419,20 @@ func (a Array) equal(other Array) bool {
 // typeName actually denotes (array, scalar, or unrecognized), matching
 // the xsi:nil decode path (decodeNilKind) — a nil ArrayOf<X>-typed value
 // must still report KindArray, not be silently flattened to KindScalar.
+//
+// If the type is not known, or not to be told, use xsd:anyType:
+//
+//	xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})
+//
+// is written as <Value xsi:nil="true"/> without an xsi:type, and is what
+// such an element is decoded to.
+//
+// The specification requires such values: of a write-only item, "The
+// response will provide an empty value element and its type will be xsi:nil"
+// (§3.3.2 p.49, §3.4.2 p.52), and likewise "if the server does not have a
+// value" at the time of a Subscribe (§3.5.2 p.60). Its schema contradicts that by
+// not declaring the Value of an ItemValue nillable (Appendix B), so a
+// validating client may object to one. This library follows the text.
 func NewNil(typeName QName) Value {
 	kind, typ := decodeNilKind(typeName)
 	return Value{kind: kind, typ: typ, typeName: typeName, isNil: true}
@@ -437,8 +451,14 @@ func decodeNilKind(typeName QName) (Kind, ScalarType) {
 	if typeName == qualityTypeName {
 		return KindQuality, ""
 	}
+	if typeName == anyTypeName {
+		return KindUnknown, TypeAnyType
+	}
 	return KindUnknown, ""
 }
+
+// anyTypeName is the type of a value nothing is known about.
+var anyTypeName = QName{Space: XSDNamespace, Local: "anyType"}
 
 // qualityTypeName is the xsi:type an OPCQuality-typed Value declares.
 var qualityTypeName = QName{Space: Namespace, Local: "OPCQuality"}
@@ -1849,14 +1869,23 @@ func (v Value) marshalXML(e *xml.Encoder, start xml.StartElement) error {
 		return v.marshalUnknown(e, start)
 	}
 	base := append([]xml.Attr{}, start.Attr...)
-	start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
 	if v.isNil {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xsi:nil"}, Value: "true"})
+		xsi, inherited := ancestorPrefix(e, XSINamespace)
+		if !inherited {
+			xsi = "xsi"
+		}
+		if v.typeName != anyTypeName {
+			base = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
+		} else if !inherited {
+			base = mergeAttrs(base, xml.Attr{Name: xml.Name{Local: "xmlns:xsi"}, Value: XSINamespace})
+		}
+		start.Attr = append(base, xml.Attr{Name: xml.Name{Local: xsi + ":nil"}, Value: "true"})
 		if err := e.EncodeToken(start); err != nil {
 			return err
 		}
 		return e.EncodeToken(start.End())
 	}
+	start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
 	switch v.kind {
 	case KindArray:
 		return v.marshalArray(e, start)
@@ -2081,7 +2110,7 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 		// xsd:anyType is the honest declared type here — it is what the
 		// schema says the element is — and IsNil() reports the absence.
 		if isNil {
-			v.kind, v.typ, v.typeName, v.isNil = KindUnknown, TypeAnyType, QName{XSDNamespace, "anyType"}, true
+			v.kind, v.typ, v.typeName, v.isNil = KindUnknown, TypeAnyType, anyTypeName, true
 			return true, d.Skip()
 		}
 		return false, fmt.Errorf("xmlda: <%s> is missing a required xsi:type attribute", start.Name.Local)
