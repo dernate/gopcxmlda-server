@@ -2,20 +2,77 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"net"
 	"net/http"
+	"sync"
 )
 
 // Server is an optional convenience wrapper around net/http.Server for
-// applications that don't want to assemble their own. Applications that
-// already have an http.Server/router can instead call New directly and
-// mount the resulting Handler wherever they choose.
+// applications that don't want to assemble their own: it adds the
+// connection timeouts of Config and the right order for stopping.
+// Applications that already have an http.Server or need control over more
+// of it than the fields below can instead call New directly and mount the
+// resulting Handler wherever they choose.
+//
+// The fields must be set before Start or Serve is called and not be
+// changed afterwards.
 type Server struct {
+	// TLSConfig, if not nil, makes Start and Serve speak HTTPS. It needs a
+	// certificate (Certificates, GetCertificate or GetConfigForClient). To
+	// admit only clients with a certificate of their own, set ClientCAs and
+	// ClientAuth; Middleware then finds it in http.Request.TLS.
+	TLSConfig *tls.Config
+
+	// Middleware, if not nil, is called once, with the Handler, and what it
+	// returns serves all requests. It is the place for authentication, and
+	// for a mux if this server is to answer on more than one path:
+	//
+	//	srv.Middleware = func(opc http.Handler) http.Handler {
+	//		mux := http.NewServeMux()
+	//		mux.Handle("/opcxmlda", authenticate(opc))
+	//		mux.Handle("/healthz", srv.HealthHandler())
+	//		return mux
+	//	}
+	//
+	// To tell the backend who is asking, put the authenticated user into
+	// the request's context (http.Request.WithContext). The context passed
+	// to the backend by a request's own Read, Write, Browse and
+	// GetProperties calls is derived from it, see "Identity" below.
+	//
+	// A middleware that wraps the http.ResponseWriter has to give the
+	// wrapper an Unwrap method, or Config.BodyReadTimeout and
+	// Config.ResponseWriteTimeout have no effect.
+	//
+	// # Identity
+	//
+	// Not every backend call belongs to the user whose request is being
+	// served, so a backend must not take the user in the context for that
+	// of every client that gets to see the result:
+	//
+	//   - GetStatus: its result is cached for Config.StatusCacheTTL and
+	//     shared. The context is that of whichever request came first.
+	//   - The polls and watches of a subscription run with the values of
+	//     the context of the Subscribe request, for as long as the
+	//     subscription lives, whether or not that user still has access.
+	//   - SubscriptionPolledRefresh and SubscriptionCancel do not call the
+	//     backend. Whoever knows the ServerSubHandle, which cannot be
+	//     guessed, can use the subscription.
+	Middleware func(http.Handler) http.Handler
+
 	httpServer *http.Server
 	handler    *Handler
+
+	prepareOnce sync.Once
+	prepareErr  error
 }
 
-// NewServer constructs a Server listening on addr.
+// NewServer constructs a Server listening on addr, in the form
+// http.Server.Addr takes: "127.0.0.1:8080" accepts connections from the
+// same machine only, ":8080" from everywhere. It speaks plain HTTP and asks
+// for no authentication unless Server.TLSConfig and Server.Middleware say
+// otherwise.
 func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 	h, err := New(deps, cfg)
 	if err != nil {
@@ -33,14 +90,70 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 	}, nil
 }
 
-// Handler returns the underlying http.Handler.
+// Handler returns the underlying http.Handler, without Middleware.
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// Start begins serving and blocks until the server stops (typically via
-// Shutdown) or a listener error occurs. A graceful Shutdown is reported
-// as a nil error, not http.ErrServerClosed.
+// HealthHandler returns a handler for liveness and readiness probes, see
+// Handler.HealthHandler. The Server does not serve it by itself; mount it
+// in Middleware or on a listener of its own.
+func (s *Server) HealthHandler() http.Handler { return s.handler.HealthHandler() }
+
+// Stats returns a snapshot of the server's live state.
+func (s *Server) Stats() Stats { return s.handler.Stats() }
+
+// Start listens on the address given to NewServer and blocks until the
+// server stops (typically via Shutdown) or a listener error occurs. A
+// graceful Shutdown is reported as a nil error, not http.ErrServerClosed;
+// Start then returns at once, while Shutdown may still be waiting for
+// requests to finish.
 func (s *Server) Start() error {
-	err := s.httpServer.ListenAndServe()
+	if err := s.prepare(); err != nil {
+		return err
+	}
+	if s.httpServer.TLSConfig != nil {
+		return closedIsNil(s.httpServer.ListenAndServeTLS("", ""))
+	}
+	return closedIsNil(s.httpServer.ListenAndServe())
+}
+
+// Serve is Start on a listener the caller created, such as one on a port
+// chosen by the system or one passed on by a service manager. The address
+// given to NewServer is not used. If TLSConfig is set, ln must be a plain
+// listener, not one of crypto/tls. Serve closes ln.
+func (s *Server) Serve(ln net.Listener) error {
+	if err := s.prepare(); err != nil {
+		_ = ln.Close()
+		return err
+	}
+	if s.httpServer.TLSConfig != nil {
+		return closedIsNil(s.httpServer.ServeTLS(ln, "", ""))
+	}
+	return closedIsNil(s.httpServer.Serve(ln))
+}
+
+// prepare applies the exported fields.
+func (s *Server) prepare() error {
+	s.prepareOnce.Do(func() {
+		if c := s.TLSConfig; c != nil {
+			if len(c.Certificates) == 0 && c.GetCertificate == nil && c.GetConfigForClient == nil {
+				s.prepareErr = errors.New("server: Server.TLSConfig has no certificate")
+				return
+			}
+			// net/http adds its protocols to the config it is given.
+			s.httpServer.TLSConfig = c.Clone()
+		}
+		if s.Middleware != nil {
+			s.httpServer.Handler = s.Middleware(s.handler)
+			if s.httpServer.Handler == nil {
+				// net/http would serve http.DefaultServeMux.
+				s.prepareErr = errors.New("server: Server.Middleware returned no handler")
+			}
+		}
+	})
+	return s.prepareErr
+}
+
+func closedIsNil(err error) error {
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -53,9 +166,17 @@ func (s *Server) Start() error {
 // in-flight handlers, so shutdown does not hang for the duration of a
 // client's requested Hold+Wait window. See
 // docs/architecture/subscription-model.md.
+//
+// When ctx ends first, the connections still open are closed, whatever is
+// happening on them, and the error is that of ctx.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.handler.BeginShutdown()
 	httpErr := s.httpServer.Shutdown(ctx)
+	if httpErr != nil {
+		// It has given up waiting and left the connections as they are. The
+		// error of closing them adds nothing.
+		_ = s.httpServer.Close()
+	}
 	subErr := s.handler.subs.Wait(ctx)
 	return errors.Join(httpErr, subErr)
 }
