@@ -225,6 +225,20 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 	}
 	done := make(chan fetch, 1)
 	go func() {
+		var f fetch
+		// This goroutine is outside ServeHTTP's recover, so a panic in the
+		// backend — which observeBackend re-raises here — would end the
+		// whole process. It becomes an error for whoever is waiting, and
+		// it is logged here because by now that may be nobody. Whatever
+		// happens, the waiter is answered and the lock released.
+		defer func() {
+			if rec := recover(); rec != nil {
+				h.logPanic("GetStatus", rec)
+				f = fetch{err: errBackendPanicked}
+			}
+			done <- f
+			<-h.statusLock
+		}()
 		// Detached from the request's deadline on purpose. This fetch
 		// serves whoever asks next as much as the request that started
 		// it, and — more importantly — the lock must stay held until the
@@ -234,16 +248,14 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		// another fetch, and the count of permanently-blocked goroutines
 		// grew with the request rate. BackendTimeout is what bounds it.
 		fetchCtx := context.WithoutCancel(ctx)
-		st, err := observeBackend(fetchCtx, h.metrics, h.clk, "GetStatus", h.cfg.BackendTimeout,
+		f.st, f.err = observeBackend(fetchCtx, h.metrics, h.clk, "GetStatus", h.cfg.BackendTimeout,
 			func() (backend.ServerStatus, error) {
 				return h.backend.Status.GetStatus(fetchCtx, "")
 			})
-		if err == nil {
-			st = h.normalizeStatus(st)
-			h.statusVal, h.statusFresh, h.statusOK = st, now, true
+		if f.err == nil {
+			f.st = h.normalizeStatus(f.st)
+			h.statusVal, h.statusFresh, h.statusOK = f.st, now, true
 		}
-		done <- fetch{st, err}
-		<-h.statusLock
 	}()
 
 	select {
@@ -374,6 +386,23 @@ func (h *Handler) BeginShutdown() {
 	h.subs.BeginShutdown()
 }
 
+// errBackendPanicked is what statusFor's waiters get when the fetch they
+// waited for panicked. The panic itself has been logged by then.
+var errBackendPanicked = errors.New("server: the backend panicked")
+
+// logPanic logs a recovered panic; it must be called from the deferred
+// function that recovered it. A panic raised inside a backend call was
+// re-raised by callBounded and carries the stack it actually happened on;
+// debug.Stack() would only show the re-raise.
+func (h *Handler) logPanic(operation string, rec any) {
+	stack := debug.Stack()
+	if bp, ok := rec.(backendPanic); ok {
+		rec, stack = bp.value, bp.stack
+	}
+	h.log.Error("panic recovered while handling request",
+		"operation", operation, "panic", rec, "stack", string(stack))
+}
+
 // ServeHTTP implements http.Handler.
 //
 // A panic anywhere below (most plausibly inside an application-supplied
@@ -400,15 +429,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	defer func() {
 		if rec := recover(); rec != nil {
-			// A panic raised inside a backend call is re-raised here by
-			// callBounded, carrying the stack it actually happened on;
-			// debug.Stack() at this point would only show the re-raise.
-			stack := debug.Stack()
-			if bp, ok := rec.(backendPanic); ok {
-				rec, stack = bp.value, bp.stack
-			}
-			h.log.Error("panic recovered while handling request",
-				"operation", opName, "panic", rec, "stack", string(stack))
+			h.logPanic(opName, rec)
 			h.metrics.IncRequestError(opName, "panic")
 			writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
 		}
@@ -536,7 +557,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// for — see handleGetStatus.
 	status, err := h.statusFor(ctx, opName)
 	if err != nil {
-		h.metrics.IncRequestError(opName, "backend_error")
+		reason := "backend_error"
+		if errors.Is(err, errBackendPanicked) {
+			reason = "panic"
+		}
+		h.metrics.IncRequestError(opName, reason)
 		writeFault(w, version, backendErrorFault(err))
 		return
 	}
