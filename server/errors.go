@@ -45,6 +45,12 @@ func backendErrorFault(err error) *soap.Fault {
 // The client gets the generic text of the mapped code (backendErrorFault),
 // so the log is where the cause can be found, and the only place.
 func (h *Handler) backendFailed(w http.ResponseWriter, version soap.Version, opName string, err error) {
+	h.noteBackendFailure(opName, err)
+	writeFault(w, version, backendErrorFault(err))
+}
+
+// noteBackendFailure logs and counts the failure of a backend call.
+func (h *Handler) noteBackendFailure(opName string, err error) {
 	reason := "backend_error"
 	switch {
 	case errors.Is(err, errBackendPanicked):
@@ -56,7 +62,6 @@ func (h *Handler) backendFailed(w http.ResponseWriter, version soap.Version, opN
 		h.log.Error("backend call failed", "operation", opName, "error", err.Error())
 	}
 	h.metrics.IncRequestError(opName, reason)
-	writeFault(w, version, backendErrorFault(err))
 }
 
 // checkedResults returns the backend's results for want items, or, if

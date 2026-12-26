@@ -12,6 +12,15 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
+// What the client is told of items that were not reported on in time. It is
+// part of the text of E_TIMEDOUT, which a client gets unless it declines
+// error texts, while DiagnosticInfo has to be asked for: one that takes the
+// code alone for "not written" would write a second time.
+const (
+	writeOutcomeUnknown = "The items may or may not have been written; read them to find out."
+	writeNotStarted     = "The items were not written."
+)
+
 func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
 	var env soap.Envelope[xmlda.WriteRequest]
 	if err := doc.Decode(&env); err != nil {
@@ -167,14 +176,17 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		// back was too late. All others are E_TIMEDOUT, "The operation took
 		// too long to complete" (§3.1.9), which is the code p.34 prescribes
 		// and leaves open what became of the write. Two cases differ in
-		// that, and DiagnosticInfo tells them apart. If the deadline passed
+		// that, and the texts tell them apart. If the deadline passed
 		// before the backend was called, nothing was written. If it passed
 		// during the call, the device may have been written to, now or even
 		// after this reply, because a call cannot be taken back; the client
-		// has to read the item to find out.
+		// has to read the item to find out. The same is unknown if one of
+		// the server's own timeouts ended the call, or the backend gave up.
+		// Then "the whole request will fail" (p.34), and the fault says it.
 		switch {
 		case len(writeItems) == 0:
 		case requestDeadlineExpired(ctx):
+			reply.timedOut = writeNotStarted
 			for _, i := range origIdx {
 				results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrTimedOut,
 					DiagnosticInfo: "the RequestDeadline passed before the item could be written; it was not written"}
@@ -183,13 +195,22 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 			backendResults, err := observeBackend(ctx, h.metrics, h.clk, "Write", h.cfg.BackendTimeout, func() ([]backend.Result[backend.WriteOutcome], error) {
 				return h.backend.Writer.Write(ctx, writeItems)
 			})
+			timedOut := err != nil && (requestDeadlineExpired(ctx) || backend.ErrorCodeFor(err) == xmlda.ErrTimedOut)
+			if timedOut {
+				h.log.Warn("time ran out while writing; whether the items were written is unknown",
+					"operation", "Write", "items", len(writeItems), "error", err.Error())
+			}
 			if err != nil && requestDeadlineExpired(ctx) {
-				h.log.Warn("RequestDeadline passed while writing; whether the items were written is unknown",
-					"operation", "Write", "items", len(writeItems))
+				reply.timedOut = writeOutcomeUnknown
 				backendResults = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: xmlda.ErrTimedOut,
 					DiagnosticInfo: "the RequestDeadline passed while the item was being written; it may or may not have been written"}}, len(writeItems))
 			} else if err != nil {
-				h.backendFailed(w, soapVersion(doc), "Write", err)
+				h.noteBackendFailure("Write", err)
+				f := backendErrorFault(err)
+				if timedOut {
+					f.Text = "The write did not complete within the allowed time. " + writeOutcomeUnknown
+				}
+				writeFault(w, soapVersion(doc), f)
 				return
 			}
 			backendResults = checkedResults(h, "Write", backendResults, len(writeItems))
@@ -216,6 +237,8 @@ type writeReply struct {
 	// is nil if none were asked for.
 	results []backend.Result[backend.WriteOutcome]
 	values  []writtenValue
+	// timedOut is what to add to the text of E_TIMEDOUT, if anything.
+	timedOut string
 }
 
 // response builds the response from what r holds.
@@ -263,10 +286,20 @@ func (r writeReply) response() xmlda.WriteResponse {
 		}
 		items[i], codes[i] = iv, resultID
 	}
+	textOf := r.h.errorTextFunc(r.req.Options, r.oc)
+	if textOf != nil && r.timedOut != "" {
+		plain := textOf
+		textOf = func(c xmlda.ErrorCode) string {
+			if c == xmlda.ErrTimedOut {
+				return plain(c) + " " + r.timedOut
+			}
+			return plain(c)
+		}
+	}
 	resp := xmlda.WriteResponse{
 		Result:    r.h.replyBase(r.oc, r.req.Options.ClientRequestHandle, r.req.Options.LocaleID),
 		RItemList: xmlda.ItemValueList{Items: items},
-		Errors:    buildErrors(codes, r.h.errorTextFunc(r.req.Options, r.oc)),
+		Errors:    buildErrors(codes, textOf),
 	}
 	return resp
 }

@@ -242,3 +242,96 @@ func TestRequestTimeout_IsAFault(t *testing.T) {
 		t.Errorf("got %+v, want an E_TIMEDOUT fault", f)
 	}
 }
+
+// TestInterruptedWrite_SaysWhatIsUnknown: a write that was cut off may have
+// taken effect, now or later. The client learns that from what it gets
+// without asking: from the text of the fault if it was one of the server's
+// own timeouts, "the whole request will fail" (§3.1.6, p.34), and from the
+// Errors if it was the RequestDeadline.
+func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
+	const unknown, unwritten = "may or may not have been written", "not written"
+	interrupted := funcWriter(func(ctx context.Context, _ []backend.WriteRequestItem) (writeResults, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	itsOwn := funcWriter(func(context.Context, []backend.WriteRequestItem) (writeResults, error) {
+		return nil, &backend.BackendError{Fault: backend.FaultTimedOut}
+	})
+	stuck := make(chan struct{})
+	defer close(stuck)
+	never := funcWriter(func(context.Context, []backend.WriteRequestItem) (writeResults, error) { <-stuck; return nil, nil })
+	german := func(code xmlda.ErrorCode, _ string) string { return "Zeit abgelaufen." }
+
+	for name, tc := range map[string]struct {
+		w       backend.Writer
+		cfg     Config
+		options string
+	}{
+		"RequestTimeout": {interrupted, Config{RequestTimeout: 20 * time.Millisecond}, ""},
+		"RequestTimeout before the RequestDeadline": {interrupted, Config{RequestTimeout: 20 * time.Millisecond}, deadlineOptions(time.Hour)},
+		"BackendTimeout":    {never, Config{BackendTimeout: 20 * time.Millisecond}, ""},
+		"the backend's own": {itsOwn, Config{}, ""},
+		"with a hook":       {itsOwn, Config{ErrorText: german}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: tc.w}, tc.cfg, clocktest.New(testEpoch))
+			log := &recordingLogger{}
+			h.log = log
+			f := decodeFault(t, postSOAP(t, h, writeBody("true", tc.options, writeItem("A", intValue))))
+			if f == nil || f.Code.Local != "E_TIMEDOUT" || !strings.Contains(f.Text, unknown) {
+				t.Errorf("got %+v, want an E_TIMEDOUT fault saying that the items %s", f, unknown)
+			}
+			if f != nil && strings.HasPrefix(f.Text, "Zeit abgelaufen. ") != (tc.cfg.ErrorText != nil) {
+				t.Errorf("text %q", f.Text)
+			}
+			if logged := strings.Join(log.Lines(), "\n"); !strings.Contains(logged, "WARN ") || !strings.Contains(logged, "unknown") {
+				t.Errorf("log %q, want a warning", logged)
+			}
+		})
+	}
+	// Any other failure keeps its text.
+	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: failingBackend{&backend.BackendError{Fault: backend.FaultAccessDenied}}}
+	if f := decodeFault(t, postSOAP(t, newTestHandler(t, be, Config{}, nil), writeBody("true", "", writeItem("A", intValue)))); f == nil || strings.Contains(f.Text, "written") {
+		t.Errorf("got %+v, want E_ACCESS_DENIED with its own text", f)
+	}
+
+	for name, tc := range map[string]struct {
+		passes time.Duration // of the time to the deadline, before the write
+		hook   func(xmlda.ErrorCode, string) string
+		want   string
+	}{
+		"deadline while writing":              {0, nil, unknown},
+		"deadline while writing, with a hook": {0, german, unknown},
+		"deadline before writing":             {deadlineIn, nil, unwritten},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := clocktest.New(testEpoch)
+			be := backend.Backend{Status: slowStatus{newTestStatus(), clk, 0}, Reader: newTestReader(),
+				Writer: funcWriter(func(ctx context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+					clk.Advance(deadlineIn)
+					return nil, ctx.Err()
+				})}
+			h := newTestHandler(t, be, Config{ErrorText: tc.hook, StatusCacheTTL: -1}, clk)
+			postSOAP(t, h, getStatusRequestBody("c"))
+			be.Status = slowStatus{newTestStatus(), clk, tc.passes}
+			h.backend = be
+			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false",
+				`<Options RequestDeadline="`+testEpoch.Add(deadlineIn).Format(time.RFC3339)+`"/>`, writeItem("A", intValue)+badItem)))
+			texts := 0
+			for _, e := range got.Errors {
+				if strings.Contains(e.Text, unknown) || strings.Contains(e.Text, unwritten) {
+					texts++
+				}
+				if e.ID != xmlda.ErrTimedOut {
+					continue
+				}
+				if !strings.Contains(e.Text, tc.want) || strings.HasPrefix(e.Text, "Zeit abgelaufen. ") != (tc.hook != nil) {
+					t.Errorf("E_TIMEDOUT has the text %q, want it to say %q", e.Text, tc.want)
+				}
+			}
+			if texts != 1 {
+				t.Errorf("Errors %+v, want that said of E_TIMEDOUT only", got.Errors)
+			}
+		})
+	}
+}
