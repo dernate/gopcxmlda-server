@@ -299,7 +299,7 @@ type Config struct {
 	// limit has to be enforced in front of this server.
 	//
 	// Raise it together with MaxRequestBodyBytes, or for clients on very
-	// slow links. Zero applies the built-in default (10s); a negative
+	// slow links. Zero applies the built-in default (30s); a negative
 	// value sets no deadline.
 	BodyReadTimeout time.Duration
 	// ResponseWriteTimeout bounds how long a client may take none of its
@@ -427,7 +427,7 @@ func (c Config) WithDefaults() Config {
 		c.MaxPolledRefreshWait = 120 * time.Second
 	}
 	if c.BodyReadTimeout == 0 {
-		c.BodyReadTimeout = 10 * time.Second
+		c.BodyReadTimeout = 30 * time.Second
 	}
 	if c.ResponseWriteTimeout == 0 {
 		c.ResponseWriteTimeout = 30 * time.Second

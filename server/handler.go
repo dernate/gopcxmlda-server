@@ -483,6 +483,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	// Set before the first response that can be sent without reading the
+	// body: net/http drains what is left of it, and would otherwise wait
+	// for a stalled sender there.
+	conn := http.NewResponseController(connWriter)
+	if h.cfg.BodyReadTimeout > 0 {
+		// The error is http.ErrNotSupported — a middleware without Unwrap,
+		// or a test recorder. Config.BodyReadTimeout documents that.
+		_ = conn.SetReadDeadline(time.Now().Add(h.cfg.BodyReadTimeout))
+	}
+
 	// Transport-level rejections below emit no SOAP envelope at all, so
 	// they use the HTTP status code that actually describes them. Every
 	// response that *does* carry a SOAP Fault goes through writeFault,
@@ -492,16 +502,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed: OPC XML-DA is POST-only", http.StatusMethodNotAllowed)
 		return
-	}
-
-	// Set before the first response that can be sent without reading the
-	// body: net/http drains what is left of it, and would otherwise wait
-	// for a stalled sender there.
-	conn := http.NewResponseController(connWriter)
-	if h.cfg.BodyReadTimeout > 0 {
-		// The error is http.ErrNotSupported — a middleware without Unwrap,
-		// or a test recorder. Config.BodyReadTimeout documents that.
-		_ = conn.SetReadDeadline(time.Now().Add(h.cfg.BodyReadTimeout))
 	}
 
 	// Admission control before the body is even read: a request this

@@ -303,11 +303,31 @@ func TestDeadlineWriter_Budget(t *testing.T) {
 
 func TestConfig_ConnectionTimeoutDefaults(t *testing.T) {
 	d := Config{}.WithDefaults()
-	if d.BodyReadTimeout != 10*time.Second || d.ResponseWriteTimeout != 30*time.Second {
+	if d.BodyReadTimeout != 30*time.Second || d.ResponseWriteTimeout != 30*time.Second {
 		t.Errorf("defaults: BodyReadTimeout=%v ResponseWriteTimeout=%v", d.BodyReadTimeout, d.ResponseWriteTimeout)
 	}
 	n := Config{BodyReadTimeout: -1, ResponseWriteTimeout: -1}.WithDefaults()
 	if n.BodyReadTimeout >= 0 || n.ResponseWriteTimeout >= 0 {
 		t.Error("a negative value must survive WithDefaults as \"no deadline\"")
+	}
+}
+
+// TestRejectedMethod_DoesNotWaitForTheBody: net/http reads what is left of
+// a body before it finishes an early answer, so the deadline has to be set
+// even for a request that is rejected at once.
+func TestRejectedMethod_DoesNotWaitForTheBody(t *testing.T) {
+	h := newTestHandler(t, amplifyingBackend(), Config{BodyReadTimeout: 300 * time.Millisecond}, nil)
+	c := dialTCP(t, serveTCP(t, h))
+	if _, err := io.WriteString(c, "PUT / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nx"); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("no answer while the body is incomplete: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("status %d, want 405", resp.StatusCode)
 	}
 }
