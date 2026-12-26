@@ -72,7 +72,11 @@ func (h *Handler) readBack(ctx context.Context, reqs []backend.ReadRequestItem) 
 	values := make([]writtenValue, len(reqs))
 	results, err := h.readRecovered(ctx, reqs)
 	if err != nil {
-		h.log.Error("the items could not be read back after a write; replying without their values",
+		log := h.log.Error
+		if requestDeadlineExpired(ctx) {
+			log = h.log.Debug // the client's doing, and it is told
+		}
+		log("the items could not be read back after a write; replying without their values",
 			"operation", "Write", "items", len(reqs), "error", err.Error())
 		for i := range values {
 			values[i].problem = "the item was written, but could not be read back"
@@ -107,6 +111,9 @@ func (h *Handler) readBack(ctx context.Context, reqs []backend.ReadRequestItem) 
 // ServeHTTP would answer it with a fault, which says that the operation
 // failed entirely.
 func (h *Handler) readRecovered(ctx context.Context, reqs []backend.ReadRequestItem) (results []backend.Result[backend.ItemSample], err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		if rec := recover(); rec != nil {
 			h.logPanic("Write", rec)

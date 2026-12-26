@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/soap"
@@ -20,7 +21,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	}
 	req := env.Body.Content
 
-	if deadlinePassed(req.Options, h.clk.Now()) {
+	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Write", "deadline_exceeded")
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
@@ -89,6 +90,8 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		return
 	}
 
+	ctx, cancel := h.withRequestDeadline(ctx, req.Options)
+	defer cancel()
 	results := make([]backend.Result[backend.WriteOutcome], len(req.ItemList.Items))
 	if readOnly {
 		for i := range results {
@@ -159,11 +162,33 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 			writeItems = append(writeItems, wi)
 			origIdx = append(origIdx, i)
 		}
-		if len(writeItems) > 0 {
+		// What RequestDeadline means for the items: those the backend
+		// answered for in time have its results, also if only the reading
+		// back was too late. All others are E_TIMEDOUT, "The operation took
+		// too long to complete" (§3.1.9), which is the code p.34 prescribes
+		// and leaves open what became of the write. Two cases differ in
+		// that, and DiagnosticInfo tells them apart. If the deadline passed
+		// before the backend was called, nothing was written. If it passed
+		// during the call, the device may have been written to, now or even
+		// after this reply, because a call cannot be taken back; the client
+		// has to read the item to find out.
+		switch {
+		case len(writeItems) == 0:
+		case requestDeadlineExpired(ctx):
+			for _, i := range origIdx {
+				results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrTimedOut,
+					DiagnosticInfo: "the RequestDeadline passed before the item could be written; it was not written"}
+			}
+		default:
 			backendResults, err := observeBackend(ctx, h.metrics, h.clk, "Write", h.cfg.BackendTimeout, func() ([]backend.Result[backend.WriteOutcome], error) {
 				return h.backend.Writer.Write(ctx, writeItems)
 			})
-			if err != nil {
+			if err != nil && requestDeadlineExpired(ctx) {
+				h.log.Warn("RequestDeadline passed while writing; whether the items were written is unknown",
+					"operation", "Write", "items", len(writeItems))
+				backendResults = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: xmlda.ErrTimedOut,
+					DiagnosticInfo: "the RequestDeadline passed while the item was being written; it may or may not have been written"}}, len(writeItems))
+			} else if err != nil {
 				h.backendFailed(w, soapVersion(doc), "Write", err)
 				return
 			}

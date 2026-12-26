@@ -1005,19 +1005,3 @@ func (h *Handler) checkItemCount(n int) bool {
 func (h *Handler) checkSubscriptionItemCount(n int) bool {
 	return h.cfg.MaxItemsPerSubscription <= 0 || n <= h.cfg.MaxItemsPerSubscription
 }
-
-// deadlinePassed reports whether opts.RequestDeadline is set and has
-// already elapsed as of now — REQ-TIME-002: a deadline already past at
-// receipt is a whole-operation E_TIMEDOUT fault. (The spec's other
-// RequestDeadline case — the deadline elapsing mid-processing, which
-// then produces per-item E_TIMEDOUT results for whatever wasn't yet
-// processed — is not separately implemented: this library's request
-// handling is synchronous per call, making that window negligible in
-// practice; documented in docs/limitations.md.) Read, Write, Subscribe,
-// and SubscriptionPolledRefresh are the only operations whose request
-// shape carries RequestDeadline at all; Browse and GetProperties's own
-// E_TIMEDOUT fault (which they do list) arises from the general
-// request-timeout-to-backend-error mapping instead (backendErrorFault).
-func deadlinePassed(opts xmlda.RequestOptions, now time.Time) bool {
-	return opts.RequestDeadline != nil && !opts.RequestDeadline.After(now)
-}

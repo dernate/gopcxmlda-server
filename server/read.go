@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -19,7 +20,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 	}
 	req := env.Body.Content
 
-	if deadlinePassed(req.Options, h.clk.Now()) {
+	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Read", "deadline_exceeded")
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
@@ -87,11 +88,25 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 	// The slot of an item rejected at decode time stays empty: that item's
 	// own condition is reported below without looking at it.
 	results := make([]backend.Result[backend.ItemSample], len(req.ItemList.Items))
-	if len(readItems) > 0 {
+	ctx, cancel := h.withRequestDeadline(ctx, req.Options)
+	defer cancel()
+	timedOut := backend.Result[backend.ItemSample]{ResultID: xmlda.ErrTimedOut,
+		DiagnosticInfo: "the value was not available by the RequestDeadline"}
+	switch {
+	case len(readItems) == 0:
+	case requestDeadlineExpired(ctx):
+		for _, i := range readIdx {
+			results[i] = timedOut
+		}
+	default:
 		backendResults, err := observeBackend(ctx, h.metrics, h.clk, "Read", h.cfg.BackendTimeout, func() ([]backend.Result[backend.ItemSample], error) {
 			return h.backend.Reader.Read(ctx, readItems)
 		})
-		if err != nil {
+		if err != nil && requestDeadlineExpired(ctx) {
+			// The items were read in one call, so none is processed.
+			h.log.Debug("RequestDeadline passed while reading", "operation", "Read", "items", len(readItems))
+			backendResults = slices.Repeat([]backend.Result[backend.ItemSample]{timedOut}, len(readItems))
+		} else if err != nil {
 			h.backendFailed(w, soapVersion(doc), "Read", err)
 			return
 		}
