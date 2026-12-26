@@ -68,7 +68,7 @@ func (r BrowseRequest) RequestedLocaleID() (id string, ok bool) {
 	return requestedLocale(r.LocaleID, r.localeIDSet)
 }
 
-// ReturnErrorTextOrDefault returns ReturnErrorText, or its default (true)
+// ReturnErrorTextOrDefault returns ReturnErrorText, or its default (false)
 // if unset.
 func (r BrowseRequest) ReturnErrorTextOrDefault() bool {
 	// false, not RequestOptions' true: the schema gives this attribute a
