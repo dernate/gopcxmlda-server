@@ -22,7 +22,27 @@ func (m *Manager) startRefreshing(ctx context.Context, s *subState) {
 		m.startPush(ctx, s, cn)
 		return
 	}
-	m.schedulePoll(s, s.minSamplingRate())
+	m.startPolling(s)
+}
+
+// startPolling begins (or, on a push-mode fallback, takes over) polling
+// for s: every item is first due one tick of the fastest item's rate from
+// now, and on its own revisedSamplingRate grid from there on.
+func (m *Manager) startPolling(s *subState) {
+	in := s.minSamplingRate()
+	s.setFirstDue(m.clock.Now().Add(in))
+	m.schedulePoll(s, in)
+}
+
+// setFirstDue places every item's first sample at first.
+func (s *subState) setFirstDue(first time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		it.mu.Lock()
+		it.nextDue = first
+		it.mu.Unlock()
+	}
 }
 
 func (s *subState) minSamplingRate() time.Duration {
@@ -38,6 +58,52 @@ func (s *subState) minSamplingRate() time.Duration {
 		minRate = time.Second
 	}
 	return minRate
+}
+
+// earliestDue returns the point in time at which s's next item is due.
+func (s *subState) earliestDue() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var earliest time.Time
+	for i, it := range s.items {
+		it.mu.Lock()
+		if i == 0 || it.nextDue.Before(earliest) {
+			earliest = it.nextDue
+		}
+		it.mu.Unlock()
+	}
+	return earliest
+}
+
+// takeIfDue reports whether it is due at now and, if so, moves its
+// nextDue on along the item's own sampling grid.
+//
+// The grid is anchored to when samples were DUE, never to when they
+// actually ran. Deriving "due" from the time of the previous read instead
+// compared one jittered timestamp with another: a tick that fired a few
+// microseconds less late than its predecessor found the item "not due
+// yet" and skipped it for a whole interval, which on a real clock lost
+// around 40 % of all samples.
+//
+// An item that has fallen behind by more than a whole interval drops the
+// slots it missed and keeps at most one that is immediately due: reading
+// the same device several times in a row recovers no missed value, and a
+// backend slower than the sampling rate must not build up a backlog.
+func (it *itemState) takeIfDue(now time.Time) bool {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if now.Before(it.nextDue) {
+		return false
+	}
+	rate := it.revisedSamplingRate
+	if rate <= 0 {
+		rate = time.Second // the same floor minSamplingRate applies
+	}
+	it.nextDue = it.nextDue.Add(rate)
+	if behind := now.Sub(it.nextDue); behind >= rate {
+		it.nextDue = it.nextDue.Add(behind.Truncate(rate))
+	}
+	return true
 }
 
 // schedulePoll arranges for s to be polled after in, via a
@@ -75,21 +141,17 @@ func (m *Manager) schedulePoll(s *subState, in time.Duration) {
 		}
 		m.pollOnceBounded(s)
 		if s.ctx.Err() == nil {
-			// The next tick is placed relative to when this one was DUE,
-			// not to when its work finished. Rescheduling "one full
-			// interval from now" made the effective period rate + backend
-			// duration + semaphore wait, so a slow backend silently
-			// stretched every item's real sampling interval past the
-			// RevisedSamplingRate the client was promised. A backend
-			// slower than the interval itself would drift without bound.
+			// The next tick is placed at the earliest point any item is
+			// due on its own grid, not "one interval after this tick's
+			// work finished": the latter made the effective period rate +
+			// backend duration + semaphore wait, so a slow backend
+			// silently stretched every item's real sampling interval past
+			// the RevisedSamplingRate the client was promised.
 			//
 			// max(..., 0) collapses a missed deadline into "fire again
-			// immediately" rather than a negative delay: falling behind
-			// must not turn into a busy loop that also never catches up.
-			next := s.minSamplingRate()
-			if elapsed := m.clock.Now().Sub(due); elapsed > 0 {
-				next = max(next-elapsed, 0)
-			}
+			// immediately"; takeIfDue is what keeps that from turning into
+			// a backlog.
+			next := max(s.earliestDue().Sub(m.clock.Now()), 0)
 			m.schedulePoll(s, next)
 		}
 	})
@@ -143,15 +205,13 @@ func (m *Manager) pollOnceBounded(s *subState) {
 	m.pollOnce(s)
 }
 
-// pollOnce fires on the subscription's single shared timer, which ticks
-// at minSamplingRate() — the fastest rate any one item requested, since
-// one shared timer can only ever be as fast as its most demanding item
-// (ADR-008: no per-item goroutine/timer). Reading and evaluating every
-// item on every such tick would poll a slower item far more often than
-// its own RevisedSamplingRate promises the client. Instead, each item's
-// own lastPolledAt gates whether it's actually due on this particular
-// tick — a slower item is skipped (not read, not evaluated for change)
-// on ticks that land before its own interval has elapsed.
+// pollOnce fires on the subscription's single shared timer, which is
+// always armed for the earliest point any one item is due (ADR-008: no
+// per-item goroutine/timer). Only the items actually due at this tick are
+// read and evaluated: each keeps its own grid of due times
+// (itemState.nextDue), so a slower item is neither read more often than
+// its RevisedSamplingRate promises nor rounded up to a multiple of the
+// fastest item's rate.
 func (m *Manager) pollOnce(s *subState) {
 	defer m.recoverBackgroundPanic("pollOnce")
 	s.mu.Lock()
@@ -164,10 +224,7 @@ func (m *Manager) pollOnce(s *subState) {
 	now := m.clock.Now()
 	due := make([]*itemState, 0, len(items))
 	for _, it := range items {
-		it.mu.Lock()
-		isDue := it.lastPolledAt.IsZero() || !now.Before(it.lastPolledAt.Add(it.revisedSamplingRate))
-		it.mu.Unlock()
-		if isDue {
+		if it.takeIfDue(now) {
 			due = append(due, it)
 		}
 	}
@@ -190,10 +247,8 @@ func (m *Manager) pollOnce(s *subState) {
 	if len(results) < len(due) {
 		// A conforming backend returns exactly one Result per requested
 		// item (docs/backend-implementation.md). Report the missing tail
-		// as E_FAIL rather than silently leaving those items untouched:
-		// leaving them alone would also leave lastPolledAt unset, making
-		// them due again on every single tick — a silent busy-poll against
-		// a backend that is already misbehaving.
+		// as E_FAIL rather than silently leaving those items untouched and
+		// their last value looking current.
 		m.log.Warn("subscription poll returned fewer results than items requested",
 			"handle", string(s.handle), "requested", len(due), "returned", len(results))
 	}
@@ -204,9 +259,6 @@ func (m *Manager) pollOnce(s *subState) {
 		if i < len(results) {
 			res = results[i]
 		}
-		it.mu.Lock()
-		it.lastPolledAt = now
-		it.mu.Unlock()
 		if applyUpdateMetered(it, res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
 			changed = true
 		}

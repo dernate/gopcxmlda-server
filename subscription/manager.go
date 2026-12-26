@@ -283,14 +283,12 @@ type itemState struct {
 	// leaking those slots permanently, until the budget refuses buffering
 	// to live subscriptions on behalf of dead ones.
 	released bool
-	// lastPolledAt is the last time THIS item was actually read from the
-	// backend in poll mode — distinct from subState.lastPolledAt (which
-	// tracks client PolledRefresh calls for the reaper). Zero until the
-	// first poll. Used by pollOnce to honor each item's own
-	// revisedSamplingRate within the subscription's single shared timer
-	// chain (ADR-008) instead of reading/evaluating every item at
-	// whichever item happens to have the fastest rate.
-	lastPolledAt time.Time
+	// nextDue is when this item is next to be read from the backend in
+	// poll mode (startPolling, takeIfDue). It advances by
+	// revisedSamplingRate from one DUE time to the next, never from the
+	// time a read actually ran, which is what keeps every item on its own
+	// rate within the subscription's single shared timer chain (ADR-008).
+	nextDue time.Time
 }
 
 // subState is one subscription's full state.

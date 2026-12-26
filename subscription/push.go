@@ -87,7 +87,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	case res := <-resCh:
 		if res.err != nil {
 			m.log.Warn("subscription: WatchItems failed, falling back to polling", "handle", string(s.handle), "error", res.err.Error())
-			m.schedulePoll(s, s.minSamplingRate())
+			m.startPolling(s)
 			return
 		}
 		m.goTracked(func() {
@@ -96,7 +96,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		})
 	case <-timeout.C():
 		m.log.Warn("subscription: WatchItems did not respond within PollTimeout, falling back to polling", "handle", string(s.handle))
-		m.schedulePoll(s, s.minSamplingRate())
+		m.startPolling(s)
 	case <-s.ctx.Done():
 		// The subscription was cancelled, or the server began shutting
 		// down, while waiting on the backend. Returning here rather than
@@ -114,7 +114,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		// poll mode rather than leaving it with no refresh source at all.
 		m.log.Warn("subscription: Subscribe request ended while awaiting WatchItems, falling back to polling",
 			"handle", string(s.handle))
-		m.schedulePoll(s, s.minSamplingRate())
+		m.startPolling(s)
 	}
 }
 
@@ -134,7 +134,7 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 			if !ok {
 				if s.ctx.Err() == nil {
 					m.log.Warn("subscription: push channel closed unexpectedly, falling back to polling", "handle", string(s.handle))
-					m.schedulePoll(s, s.minSamplingRate())
+					m.startPolling(s)
 				}
 				return
 			}

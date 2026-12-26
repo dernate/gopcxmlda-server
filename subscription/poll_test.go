@@ -15,7 +15,7 @@ import (
 // slower item in a subscription got read/evaluated at the fastest item's
 // rate, since both share one timer chain (ADR-008: one shared timer per
 // subscription, not one per item). fastRef requests 1s, slowRef requests
-// 10s; the shared timer necessarily ticks at the faster rate (1s), but
+// 10s; the shared timer necessarily ticks at least every 1s, but
 // slowRef must only actually be read from the backend roughly once per
 // 10s, not on every 1s tick.
 func TestPollOnce_HonorsPerItemSamplingRate(t *testing.T) {
@@ -110,9 +110,8 @@ func TestPollOnce_MissingResultForItem_MarksFailAndAdvancesLastPolledAt(t *testi
 		t.Fatalf("Create: %v", err)
 	}
 
-	// itemState.lastPolledAt starts zero (Create does not set it), so both
-	// items are due on their very first poll opportunity regardless of
-	// their own rate: at t=1s, due=[fast,slow] — batch size 2, the first
+	// Every item's first sample is due on the subscription's first tick,
+	// whatever its own rate (startPolling): at t=1s, due=[fast,slow] — batch size 2, the first
 	// one after Create's own (skip=1 let that one through), so this is the
 	// tick dropLastItemReader truncates, dropping Slow's result. That's
 	// Slow's second read overall (Create's + this one).
@@ -138,12 +137,12 @@ func TestPollOnce_MissingResultForItem_MarksFailAndAdvancesLastPolledAt(t *testi
 		t.Fatalf("got %+v, want (ResultID=E_FAIL, HaveSample=false) for the item the backend didn't return a Result for", slowResult)
 	}
 
-	// The critical regression check: lastPolledAt must have been advanced
-	// to t=1s despite the missing result, so the slow item is NOT due
+	// The critical regression check: the item's next due time must have
+	// moved on despite the missing result, so the slow item is NOT due
 	// again until its own 10s interval elapses from there (t=11s), not on
 	// every subsequent 1s fast tick. Before the fix, the due-gating loop
-	// exited early on the missing result and never touched Slow's
-	// lastPolledAt, leaving it at its zero value — so Slow stayed "due"
+	// exited early on the missing result and never recorded that Slow had
+	// been polled — so Slow stayed "due"
 	// (and got requested, and truncated again) on every single tick from
 	// here on.
 	for range 9 { // t=2s..10s
