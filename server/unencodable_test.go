@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -183,4 +185,59 @@ func TestUnsendableNames(t *testing.T) {
 	if n := len(log.Lines()); n != 3 {
 		t.Errorf("%d log entries, want 3:\n%s", n, logged)
 	}
+}
+
+// TestAlteredTexts_LogIsBounded: an address space with names in another
+// encoding must not fill the log on every Browse, and the log must not show
+// a DiagnosticInfo, which can contain process data.
+func TestAlteredTexts_LogIsBounded(t *testing.T) {
+	elements := make([]backend.BrowseElement, 1000)
+	for i := range elements {
+		name := "K\xF6ln " + strconv.Itoa(i)
+		elements[i] = backend.BrowseElement{Name: name, IsItem: true, Ref: &backend.ItemRef{ItemName: name}}
+	}
+	be, _, _ := newMinimalBackend()
+	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: elements}}
+	be.Reader = diagnosticReader{"secret \x01"}
+	fake := clocktest.New(testEpoch)
+	log := &recordingLogger{}
+	h := newTestHandler(t, be, Config{}, fake)
+	h.log = log
+	browse := func() {
+		decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Browse xmlns="`+xmlda.Namespace+`"/>`+soapEnvelopeClose))
+	}
+	browse()
+	browse()
+	lines := log.Lines()
+	if len(lines) != 2 { // ItemName and Name
+		t.Fatalf("%d log entries, want one for each kind of text:\n%s", len(lines), strings.Join(lines[:min(5, len(lines))], "\n"))
+	}
+	if !strings.Contains(lines[0], `K\xf6ln 0`) {
+		t.Errorf("the entry does not name the item: %s", lines[0])
+	}
+	fake.Advance(alteredTextLogInterval)
+	browse()
+	lines = log.Lines()[2:]
+	if len(lines) != 2 || !strings.Contains(lines[0], " 2000") {
+		t.Errorf("later: want one more entry for each kind, with the number of texts since the first:\n%s", strings.Join(lines, "\n"))
+	}
+
+	before := len(log.Lines())
+	readAndSubscribe(t, h)
+	lines = log.Lines()[before:]
+	if len(lines) != 1 || !strings.Contains(lines[0], "DiagnosticInfo") || strings.Contains(lines[0], "secret") || !strings.Contains(lines[0], " 8") {
+		t.Errorf("want one entry about DiagnosticInfo with its length only:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// diagnosticReader returns a value with the same DiagnosticInfo for all items.
+type diagnosticReader struct{ info string }
+
+func (r diagnosticReader) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out := make([]backend.Result[backend.ItemSample], len(items))
+	for i := range out {
+		out[i].Value = backend.ItemSample{Value: xmlda.NewInt32(1), Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}
+		out[i].DiagnosticInfo = r.info
+	}
+	return out, nil
 }

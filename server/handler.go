@@ -65,6 +65,8 @@ type Handler struct {
 	// droppedValueWarnOnce does the same for values that are not sent
 	// because of their quality.
 	droppedValueWarnOnce sync.Once
+	// alteredTexts limits what logAlteredText writes.
+	alteredTexts repeatedEvents
 	// created stands in for a StartTime the backend does not report.
 	created time.Time
 	// invalidState holds the undefined ServerState the backend last
