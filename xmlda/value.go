@@ -328,7 +328,7 @@ func scalarEqual(t ScalarType, a, b any) bool {
 	case TypeDateTime, TypeTime, TypeDate:
 		at, aok := a.(time.Time)
 		bt, bok := b.(time.Time)
-		return aok == bok && at.Equal(bt)
+		return aok == bok && valuePart(t, at).Equal(valuePart(t, bt))
 	case TypeFloat, TypeDouble:
 		// IEEE-754 says NaN != NaN, but the question this function
 		// answers is "is this the same value as before", and two
@@ -349,6 +349,25 @@ func scalarEqual(t ScalarType, a, b any) bool {
 	default:
 		return a == b
 	}
+}
+
+// valuePart returns t without what a value of the given type does not have,
+// the date of a time or the time of day of a date. The caller of NewTime or
+// NewDate may have passed any, and so may a peer that transmits the value as
+// a dateTime.
+func valuePart(typ ScalarType, t time.Time) time.Time {
+	year, month, day := t.Date()
+	_, offset := t.Zone()
+	switch typ {
+	case TypeTime:
+		// In UTC, so that times are equal that differ in the timezone only,
+		// even if one of them is on the day before there.
+		u := t.UTC()
+		return time.Date(1, 1, 1, u.Hour(), u.Minute(), u.Second(), u.Nanosecond(), time.UTC)
+	case TypeDate:
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Add(-time.Duration(offset) * time.Second)
+	}
+	return t
 }
 
 // numericAsFloat reports a's float value for the two floating-point
@@ -567,15 +586,16 @@ func NewDateTime(t time.Time) Value {
 }
 
 // NewTime returns a scalar Value of XSD type time. It is written with t's
-// timezone, or without one if t is in NoTimezone. See
-// docs/specification/open-questions.md OQ-12 for how this differs from the
-// dateTime+ValueTypeQualifier encoding some peers use.
+// timezone, or without one if t is in NoTimezone; its date is ignored. An
+// ItemValue transmits it as a dateTime with a ValueTypeQualifier, see
+// docs/specification/open-questions.md OQ-12.
 func NewTime(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeTime, typeName: QName{XSDNamespace, "time"}, scalar: t}
 }
 
 // NewDate returns a scalar Value of XSD type date. It is written with t's
-// timezone, or without one if t is in NoTimezone. See OQ-12.
+// timezone, or without one if t is in NoTimezone; its time of day is ignored.
+// An ItemValue transmits it as a dateTime with a ValueTypeQualifier.
 func NewDate(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeDate, typeName: QName{XSDNamespace, "date"}, scalar: t}
 }

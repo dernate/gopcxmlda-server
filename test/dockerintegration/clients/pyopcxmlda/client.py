@@ -21,6 +21,11 @@ RUNNING = "Plant/BuildingA/Line1/Motor1/Running"
 LEVEL = "Plant/BuildingB/Tank1/Level"
 LABEL = "Plant/BuildingB/Tank1/Label"
 CAPACITY = "Plant/BuildingB/Tank1/Capacity"
+SHIFT_START = "Plant/BuildingB/Tank1/ShiftStart"
+CLEANED_AT = "Plant/BuildingB/Tank1/CleanedAt"
+INSPECTED_ON = "Plant/BuildingB/Tank1/InspectedOn"
+COMMISSIONED_ON = "Plant/BuildingB/Tank1/CommissionedOn"
+CYCLE_TIME = "Plant/BuildingB/Tank1/CycleTime"
 
 failed = 0
 
@@ -163,6 +168,43 @@ def main():
         len(after_clamp) == 1 and abs(float(after_clamp[0].value) - 3000.0) < 1e-6,
         repr(after_clamp),
     )
+
+    # --- time, date and duration ------------------------------------------
+    # The server transmits them as dateTime and string and names the
+    # intended type in ValueTypeQualifier (§2.7.1 p.24). This client does
+    # not look at that attribute, so what it reports is the transmitted
+    # type, with the text as it was sent.
+    qualified = [SHIFT_START, CLEANED_AT, INSPECTED_ON, COMMISSIONED_ON, CYCLE_TIME]
+    got = [(t.value, t.type) for t in client.read(itemList=[Tag(itemName=n) for n in qualified])]
+    check(
+        "read-time-date-duration",
+        got
+        == [
+            ("1899-12-30T06:30:00", "dateTime"),
+            ("1899-12-30T14:00:00Z", "dateTime"),
+            ("2026-03-14T00:00:00", "dateTime"),
+            ("2020-07-01T00:00:00Z", "dateTime"),
+            ("PT1H30M", "string"),
+        ],
+        repr(got),
+    )
+    # It writes the bare literal, with the type in ValueTypeQualifier only.
+    # The second write restores the item for the clients that run after this.
+    for name, value, type_, back in [
+        (SHIFT_START, "07:15:00", "time", "1899-12-30T07:15:00"),
+        (SHIFT_START, "06:30:00", "time", "1899-12-30T06:30:00"),
+        (INSPECTED_ON, "2026-04-01", "date", "2026-04-01T00:00:00"),
+        (INSPECTED_ON, "2026-03-14", "date", "2026-03-14T00:00:00"),
+        (CYCLE_TIME, "PT2H", "duration", "PT2H"),
+        (CYCLE_TIME, "PT1H30M", "duration", "PT1H30M"),
+    ]:
+        w = client.write(itemList=[Tag(itemName=name, value=value, type=type_)])
+        r = client.read(itemList=[Tag(itemName=name)])
+        check(
+            "write-%s-round-trips" % type_,
+            len(w) == 1 and not w[0].error and len(r) == 1 and r[0].value == back,
+            "%r %r" % (w, r),
+        )
 
     # --- Browse ---------------------------------------------------------
     root = client.browse()

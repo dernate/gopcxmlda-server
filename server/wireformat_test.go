@@ -300,6 +300,11 @@ func newWireHandler(t *testing.T) (*Handler, *clocktest.Fake) {
 				Timestamp: goldenTime,
 			},
 		},
+		// The types that are transmitted as another one, §2.7.1 p.24.
+		{ItemName: "Time"}: {Value: backend.ItemSample{Value: xmlda.NewTime(goldenTime), Timestamp: goldenTime}},
+		{ItemName: "Date"}: {Value: backend.ItemSample{
+			Value: xmlda.NewDate(goldenTime.In(xmlda.NoTimezone)), Timestamp: goldenTime}},
+		{ItemName: "Duration"}: {Value: backend.ItemSample{Value: xmlda.NewDuration("P1DT2H"), Timestamp: goldenTime}},
 		{ItemName: "Unknown"}: {
 			ResultID:       xmlda.ErrUnknownItemName,
 			DiagnosticInfo: "no such tag in the address space",
@@ -395,6 +400,7 @@ func wireCases(t *testing.T, h *Handler) []wireCase {
 			`<ItemList><Items ItemName="Scalar"/><Items ItemName="Array"/>` +
 			`<Items ItemName="Clamped"/><Items ItemName="Unknown"/></ItemList>` +
 			`</Read>` + soapEnvelopeClose},
+		{"read_qualified", readRequestBody([]string{"Time", "Date", "Duration"})},
 		{"write", writeRequestBody("Scalar", "double", "42.5", true)},
 		{"browse", soapEnvelopeOpen + `<Browse xmlns="` + xmlda.Namespace + `" ` +
 			`ClientRequestHandle="CRH-browse" ReturnAllProperties="true" ReturnPropertyValues="true"/>` +

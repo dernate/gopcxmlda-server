@@ -119,6 +119,19 @@ func New() *Backend {
 		xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{0, 0, 0})), true,
 		"Writable array of three sensor setpoints (ArrayOfInt).")
 
+	// The three types that are transmitted as another one, which an
+	// ItemValue names in its ValueTypeQualifier (§2.7.1 p.24). The first
+	// time and the first date have no timezone, so neither has the dateTime.
+	b.addItem("Plant/BuildingB/Tank1/ShiftStart",
+		xmlda.NewTime(time.Date(0, 1, 1, 6, 30, 0, 0, xmlda.NoTimezone)), true, "Writable time of day without a timezone.")
+	b.addItem("Plant/BuildingB/Tank1/CleanedAt",
+		xmlda.NewTime(time.Date(0, 1, 1, 14, 0, 0, 0, time.UTC)), true, "Writable time of day in UTC.")
+	b.addItem("Plant/BuildingB/Tank1/InspectedOn",
+		xmlda.NewDate(time.Date(2026, 3, 14, 0, 0, 0, 0, xmlda.NoTimezone)), true, "Writable date without a timezone.")
+	b.addItem("Plant/BuildingB/Tank1/CommissionedOn",
+		xmlda.NewDate(time.Date(2020, 7, 1, 0, 0, 0, 0, time.UTC)), true, "Writable date in UTC.")
+	b.addItem("Plant/BuildingB/Tank1/CycleTime", xmlda.NewDuration("PT1H30M"), true, "Writable duration.")
+
 	b.wg.Go(func() { b.simulate(ctx) })
 	return b
 }

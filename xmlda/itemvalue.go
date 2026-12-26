@@ -135,12 +135,15 @@ func (iv ItemValue) QualityOrDefault() OPCQuality {
 // (ItemValue, OPCQuality, and ReplyBase are all emitted this way — likely
 // because the schema declares them as members of a polymorphic type,
 // which strict/.NET-generated clients may expect xsi:type to disambiguate).
+//
+// A Value of type time, date or duration is transmitted the way §2.7.1 p.24
+// words it, see withQualifier.
 func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	// Grown once rather than six times. ItemValue is the per-item hot path
 	// — a 1000-item Read writes a thousand of these — and encoding/xml
 	// hands over a nil or short Attr slice, so each conditional append
 	// below reallocated and copied.
-	start.Attr = slices.Grow(start.Attr, 7)
+	start.Attr = slices.Grow(start.Attr, 8)
 	start.Attr = mergeAttrs(start.Attr, typeAttrs(e, start.Attr, QName{Space: Namespace, Local: "ItemValue"})...)
 	if iv.ItemName != "" {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "ItemName"}, Value: iv.ItemName})
@@ -156,6 +159,17 @@ func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	}
 	if iv.Timestamp != nil {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "Timestamp"}, Value: formatWireTime(*iv.Timestamp)})
+	}
+	value := iv.Value
+	if value != nil {
+		transmitted, qualifier, err := value.withQualifier()
+		if err != nil {
+			return err
+		}
+		if !qualifier.IsZero() {
+			value = &transmitted
+			start.Attr = mergeAttrs(start.Attr, qnameAttr(e, start.Attr, "ValueTypeQualifier", qualifier)...)
+		}
 	}
 	if err := e.EncodeToken(start); err != nil {
 		return err
@@ -175,8 +189,8 @@ func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 			return err
 		}
 	}
-	if iv.Value != nil {
-		if err := e.EncodeElement(*iv.Value, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
+	if value != nil {
+		if err := e.EncodeElement(*value, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
 			return err
 		}
 	}
@@ -203,11 +217,10 @@ func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 // the surrounding loop depends on (Value.UnmarshalXML and
 // OPCQuality.UnmarshalXML guarantee the same for themselves).
 //
-// It additionally tolerates a peer that encodes time/date/duration as
-// dateTime/string plus a ValueTypeQualifier attribute (an interop
-// accommodation some toolchains use, per §2.7.1) rather than this
-// library's own direct xsi:type encoding — see
-// docs/specification/open-questions.md OQ-12.
+// A time, date or duration is accepted in both forms: as the
+// specification has it transmitted, which is a dateTime or string with a
+// ValueTypeQualifier attribute (§2.7.1 p.24), and with its own type as the
+// xsi:type of <Value>. See docs/specification/open-questions.md OQ-12.
 func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	// --- attributes: all read from start.Attr, so nothing here can leave
 	// the decoder in an unexpected position. ---
@@ -323,7 +336,13 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 
 	if hasQualifier && iv.Value != nil {
 		err := qualifierErr
-		if err == nil {
+		switch {
+		case iv.Value.kind != KindScalar || iv.Value.typ != TypeDateTime && iv.Value.typ != TypeString:
+			// "For all values of types other than time, date and duration,
+			// this attribute will be missing or if not missing, then
+			// ignored" (§3.1.5 p.31), so it may as well be unreadable.
+			err = nil
+		case err == nil:
 			err = applyValueTypeQualifier(iv.Value, qualifier)
 		}
 		if err != nil {
@@ -332,6 +351,56 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	}
 	iv.DecodeErr = decodeErr
 	return nil
+}
+
+// timeOfDayDate is the date in the xsd:dateTime that a time is transmitted
+// as. The specification does not name one. §2.7.1 (p.24) maps time to
+// VT_DATE, which counts days from this date, so it is the one a time of day
+// without a date has there, and in .NET what DateTime.FromOADate returns for
+// it. The other obvious candidate is the first day of year 1, the date of
+// .NET's DateTime.MinValue. A client that converts such a dateTime to a
+// timezone west of the one it was sent in would leave the range of DateTime.
+const timeOfDayDate = "1899-12-30"
+
+// withQualifier returns v in the form in which an ItemValue transmits it and
+// the ValueTypeQualifier that belongs to it, which is the zero QName for
+// most types. "time, and date are transmitted as dateTime while duration is
+// transmitted as a string. A ValueTypeQualifier attribute is included when
+// values of this type are transmitted" (§2.7.1 p.24).
+//
+// Only ItemValue has that attribute (§3.1.5 p.30, Appendix B). The value of
+// an ItemProperty and an element of an ArrayOfAnyType have nothing that could
+// say that a dateTime is a time, and keep the type's own name as xsi:type.
+//
+// The timezone, or the lack of one (NoTimezone), is the same in both forms.
+func (v Value) withQualifier() (Value, QName, error) {
+	if v.kind != KindScalar || v.typ != TypeTime && v.typ != TypeDate && v.typ != TypeDuration {
+		return v, QName{}, nil
+	}
+	as := TypeDateTime
+	if v.typ == TypeDuration {
+		as = TypeString
+	}
+	typeName := QName{XSDNamespace, string(as)}
+	if v.isNil {
+		return NewNil(typeName), v.typeName, nil
+	}
+	if err := v.CheckEncodable(); err != nil {
+		return Value{}, QName{}, err
+	}
+	text, err := formatScalar(v.typ, v.scalar)
+	if err != nil {
+		return Value{}, QName{}, err
+	}
+	switch v.typ {
+	case TypeTime:
+		text = timeOfDayDate + "T" + text
+	case TypeDate:
+		t := v.scalar.(time.Time)
+		text = t.Format("2006-01-02") + "T00:00:00" + formatTimezone(t)
+	}
+	// Held as text, because a dateTime would be written in UTC.
+	return Value{kind: KindScalar, typ: TypeString, typeName: typeName, scalar: text}, v.typeName, nil
 }
 
 // valueTypeFromQualifier supplies a missing xsi:type on a <Value> from the
@@ -394,23 +463,19 @@ func applyValueTypeQualifier(v *Value, qn QName) error {
 		return nil
 	}
 	switch qn.Local {
-	case "time":
-		if v.typ == TypeDateTime {
-			v.typ = TypeTime
-			v.typeName = QName{XSDNamespace, "time"}
+	case "time", "date":
+		if v.typ != TypeDateTime {
+			return nil
 		}
-	case "date":
-		if v.typ == TypeDateTime {
-			v.typ = TypeDate
-			v.typeName = QName{XSDNamespace, "date"}
-		}
+		v.typ = ScalarType(qn.Local)
+		v.typeName = QName{XSDNamespace, qn.Local}
 	case "duration":
 		if v.typ == TypeString {
 			lit, ok := v.scalar.(string)
-			if !ok {
+			if !ok && !v.isNil {
 				return fmt.Errorf("xmlda: ValueTypeQualifier %s on a value that holds no literal", qn)
 			}
-			if !ValidDuration(lit) {
+			if !v.isNil && !ValidDuration(lit) {
 				return fmt.Errorf("xmlda: ValueTypeQualifier %s, but %q is not a valid xsd:duration literal", qn, lit)
 			}
 			v.typ = TypeDuration

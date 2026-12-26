@@ -17,6 +17,7 @@ import os
 import sys
 import datetime
 
+from lxml import etree
 from zeep import Client, Settings, xsd
 from zeep.exceptions import Fault, ValidationError
 from zeep.transports import Transport
@@ -29,6 +30,11 @@ TANK_LEVEL = "Plant/BuildingB/Tank1/Level"
 TANK_VALVE = "Plant/BuildingB/Tank1/Valve"
 TANK_LABEL = "Plant/BuildingB/Tank1/Label"
 TANK_SENSORS = "Plant/BuildingB/Tank1/Sensors"
+TANK_SHIFT_START = "Plant/BuildingB/Tank1/ShiftStart"
+TANK_CLEANED_AT = "Plant/BuildingB/Tank1/CleanedAt"
+TANK_INSPECTED_ON = "Plant/BuildingB/Tank1/InspectedOn"
+TANK_COMMISSIONED_ON = "Plant/BuildingB/Tank1/CommissionedOn"
+TANK_CYCLE_TIME = "Plant/BuildingB/Tank1/CycleTime"
 UNKNOWN = "Plant/No/Such/Item"
 
 failures = []
@@ -166,6 +172,51 @@ def run():
     clamped = cl.RItemList.Items[0]
     check("write-clamp-is-success", clamped.ResultID is not None and "S_CLAMP" in str(clamped.ResultID),
           str(clamped.ResultID))
+
+    # ---------------- time, date and duration ----------------
+    # Transmitted as dateTime and string, with the intended type in
+    # ValueTypeQualifier (spec 2.7.1 p.24), and written back the same way.
+    qualified = [TANK_SHIFT_START, TANK_CLEANED_AT, TANK_INSPECTED_ON,
+                 TANK_COMMISSIONED_ON, TANK_CYCLE_TIME]
+
+    def read_qualified():
+        reply = svc.Read(
+            Options=opts(client),
+            ItemList=item_list(client, qualified, "{%s}ReadRequestItemList" % NS, "{%s}ReadRequestItem" % NS),
+        )
+        return [(i.Value, i.ValueTypeQualifier) for i in reply.RItemList.Items]
+
+    before = read_qualified()
+    utc = datetime.timezone.utc
+    check("read-time-date-duration",
+          before == [
+              (datetime.datetime(1899, 12, 30, 6, 30), "xsd:time"),
+              (datetime.datetime(1899, 12, 30, 14, 0, tzinfo=utc), "xsd:time"),
+              (datetime.datetime(2026, 3, 14), "xsd:date"),
+              (datetime.datetime(2020, 7, 1, tzinfo=utc), "xsd:date"),
+              ("PT1H30M", "xsd:duration"),
+          ], repr(before))
+    changed = [
+        (typed("dateTime", datetime.datetime(1899, 12, 30, 7, 15)), "xsd:time"),
+        (typed("dateTime", datetime.datetime(1899, 12, 30, 15, 0, tzinfo=utc)), "xsd:time"),
+        (typed("dateTime", datetime.datetime(2026, 4, 1)), "xsd:date"),
+        (typed("dateTime", datetime.datetime(2021, 7, 1, tzinfo=utc)), "xsd:date"),
+        (typed("string", "PT2H"), "xsd:duration"),
+    ]
+    wq = svc.Write(
+        ReturnValuesOnReply=False,
+        Options=opts(client),
+        ItemList=client.get_type("{%s}WriteRequestItemList" % NS)(Items=[
+            client.get_type("{%s}ItemValue" % NS)(
+                ItemName=name, Value=value,
+                ValueTypeQualifier=etree.QName("http://www.w3.org/2001/XMLSchema", qualifier[4:]))
+            for name, (value, qualifier) in zip(qualified, changed)]),
+    )
+    check("write-time-date-duration", all(i.ResultID is None for i in wq.RItemList.Items),
+          str([str(i.ResultID) for i in wq.RItemList.Items]))
+    after = read_qualified()
+    check("write-time-date-duration-read-back",
+          after == [(v.value, q) for v, q in changed], repr(after))
 
     # ---------------- Browse ----------------
     root = svc.Browse(ClientRequestHandle="fc-browse", ReturnErrorText=True)
