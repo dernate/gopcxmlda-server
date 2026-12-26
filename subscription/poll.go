@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -237,12 +238,15 @@ func (m *Manager) pollOnce(s *subState) {
 		readItems[i] = backend.ReadRequestItem{Ref: it.ref}
 	}
 
-	ctx, cancel := context.WithTimeout(s.ctx, m.cfg.PollTimeout)
-	defer cancel()
-	results, err := m.backend.Reader.Read(ctx, readItems)
+	results, err := m.readForPoll(s, readItems)
 	if s.ctx.Err() != nil {
 		// Cancelled meanwhile: whatever the read returned (most likely the
 		// cancellation itself) says nothing about the items.
+		return
+	}
+	if errors.Is(err, errGateContended) {
+		// Not a failed read but one that was never made: this sample is
+		// skipped, and the read that took its place decides what is next.
 		return
 	}
 	// missing is what an item without a Result of its own reports.
@@ -257,8 +261,6 @@ func (m *Manager) pollOnce(s *subState) {
 		// error into a fault for Read and into the item's condition for a
 		// push-mode ChangeEvent.Err.
 		results, missing = nil, backend.ErrorCodeFor(err)
-		m.log.Warn("subscription poll failed", "handle", string(s.handle),
-			"resultID", missing.Local, "error", err.Error())
 	case len(results) < len(due):
 		// A conforming backend returns exactly one Result per requested
 		// item (docs/backend-implementation.md). Report the missing tail
@@ -278,9 +280,39 @@ func (m *Manager) pollOnce(s *subState) {
 			changed = true
 		}
 	}
+	if err != nil {
+		// A warning when the condition appears, not again on every tick
+		// for as long as the device stays away.
+		logf := m.log.Debug
+		if changed {
+			logf = m.log.Warn
+		}
+		logf("subscription poll failed", "handle", string(s.handle), "resultID", missing.Local, "error", err.Error())
+	}
 	if changed {
 		s.notifyChanged()
 	}
+}
+
+// errPollPanicked is what a poll read that panicked is reported as; the
+// panic itself is logged where it is recovered.
+var errPollPanicked = errors.New("subscription: the backend panicked")
+
+// readForPoll makes one poll's Read call, bounded by callTimeout.
+func (m *Manager) readForPoll(s *subState, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	ctx, cancel := context.WithTimeout(s.ctx, m.cfg.callTimeout())
+	defer cancel()
+	return callBackend(ctx, m, opPoll, func() (results []backend.Result[backend.ItemSample], err error) {
+		// Recovered here, on the goroutine it happens on: a panicking read
+		// is a failed read, and its items must say so like after any other.
+		defer func() {
+			if r := recover(); r != nil {
+				m.reportPanic("pollOnce", r)
+				results, err = nil, errPollPanicked
+			}
+		}()
+		return m.backend.Reader.Read(ctx, items)
+	}, s.readGate, m.pollGate)
 }
 
 // applyUpdate records one poll/push outcome for it if it represents a

@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"errors"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -33,79 +34,93 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	}
 
 	// cn.WatchItems is a call into third-party backend code with no
-	// documented time bound, made synchronously from Create. s.ctx (not a
-	// request-scoped, short-lived context) must be the ctx passed to it,
-	// since ChangeNotifier's own contract ties the returned channel's
-	// lifetime to that same ctx ("backend ... must close it when ctx is
-	// done") — a context that later expired on its own would incorrectly
-	// tell the backend to close a channel meant to live for the whole
-	// subscription. So the timeout below bounds only how long Create
-	// waits for WatchItems to respond, not s.ctx itself: a hanging
-	// backend no longer blocks the calling Subscribe request forever,
-	// and if it eventually does respond after the wait gave up, that
-	// late channel is simply not wired up (this subscription has already
-	// committed to poll-mode by then, and running both modes at once
-	// would risk duplicate/conflicting updates) — s.ctx still governs its
-	// real lifetime either way, so the backend's own close-on-ctx-done
-	// contract obligation is unaffected.
+	// documented time bound, made while the client's Subscribe request is
+	// waiting. The context handed to it must not be a short-lived one:
+	// ChangeNotifier's contract ties the returned channel's lifetime to
+	// that same ctx ("backend ... must close it when ctx is done"). So the
+	// timeout below bounds how long Create WAITS, and watchCtx — a child
+	// of s.ctx — is cancelled only if that wait is given up: this
+	// subscription polls from then on, and a watch that comes about later
+	// has to be told it is not wanted.
+	watchCtx, stopWatch := context.WithCancel(s.ctx)
+	call, err := m.beginCall(m.createGate)
+	if err != nil {
+		stopWatch()
+		// startPolling is a no-op if the reason is a shutdown.
+		m.log.Warn("subscription: WatchItems not attempted, falling back to polling",
+			"handle", string(s.handle), "error", err.Error())
+		m.startPolling(s)
+		return
+	}
 	type watchResult struct {
 		ch  <-chan backend.ChangeEvent
 		err error
 	}
-	resCh := make(chan watchResult, 1)
-	// m.goTracked, not a bare "go func" and not m.wg.Go: a backend slower
-	// than PollTimeout leaves this goroutine running past the select
-	// below, which falls back to poll-mode without it. Manager.Wait/
-	// Shutdown must still know about it and wait for it to actually
-	// return — otherwise shutdown could complete while a call into
-	// third-party backend code is still in flight, silently violating
-	// Wait's documented "every background goroutine has exited"
-	// guarantee. goTracked (rather than wg.Go) takes the WaitGroup slot
-	// under m.mu together with the shutdown check, which is what keeps
-	// the Add from racing a concurrent Wait — see its doc comment.
-	if !m.goTracked(func() {
-		// WatchItems is third-party backend code on a bare goroutine —
-		// no net/http per-request recover exists here, so an unrecovered
-		// panic would take the whole process down.
-		defer m.recoverBackgroundPanic("WatchItems")
-		ch, err := cn.WatchItems(s.ctx, watchItems)
-		resCh <- watchResult{ch, err}
-	}) {
-		// Shutdown has already begun; s.ctx is cancelled and there is
-		// nothing left to watch. Starting a poll chain instead would only
-		// create a timer for stopPolling to tear down again.
-		return
-	}
+	resCh := make(chan watchResult)
+	// beginCall took a WaitGroup slot, which call.finish returns: a backend
+	// slower than the wait below leaves this goroutine running past it, and
+	// Manager.Wait must still know about it.
+	go func() {
+		if !call.start() {
+			return // given up already, and settle has returned the slot
+		}
+		defer call.finish()
+		res := watchResult{err: errWatchPanicked}
+		func() {
+			// WatchItems is third-party backend code on a bare goroutine —
+			// no net/http per-request recover exists here, so an
+			// unrecovered panic would take the whole process down.
+			defer m.recoverBackgroundPanic("WatchItems")
+			res.ch, res.err = cn.WatchItems(watchCtx, watchItems)
+		}()
+		select {
+		case resCh <- res:
+		case <-watchCtx.Done():
+			// Nobody is waiting any more. The backend may already be
+			// sending, and a send nobody receives would block it: take
+			// everything until it closes the channel, as watchCtx tells it
+			// to, or until the subscription ends.
+			if res.err == nil {
+				discardEvents(s.ctx, res.ch)
+			}
+		}
+	}()
 
 	// NewTimer + Stop rather than clock.After: the losing branch's timer
-	// would otherwise stay armed for the rest of PollTimeout with nothing
+	// would otherwise stay armed for the rest of the wait with nothing
 	// left to receive it.
-	timeout := m.clock.NewTimer(m.cfg.PollTimeout)
+	timeout := m.clock.NewTimer(m.cfg.callTimeout())
 	defer timeout.Stop()
 
 	select {
 	case res := <-resCh:
+		call.delivered()
 		if res.err != nil {
+			stopWatch()
 			m.log.Warn("subscription: WatchItems failed, falling back to polling", "handle", string(s.handle), "error", res.err.Error())
 			m.startPolling(s)
 			return
 		}
-		m.goTracked(func() {
+		if !m.goTracked(func() {
+			defer stopWatch()
 			defer m.recoverBackgroundPanic("drainPush")
 			m.drainPush(s, res.ch, byRef)
-		})
+		}) {
+			stopWatch()
+		}
+		return
 	case <-timeout.C():
-		m.log.Warn("subscription: WatchItems did not respond within PollTimeout, falling back to polling", "handle", string(s.handle))
-		m.startPolling(s)
+		m.log.Warn("subscription: WatchItems did not respond in time, falling back to polling", "handle", string(s.handle))
 	case <-s.ctx.Done():
 		// The subscription was cancelled, or the server began shutting
-		// down, while waiting on the backend. Returning here rather than
-		// falling through to schedulePoll matters twice over: this call
-		// runs synchronously inside Create (and so inside the client's
-		// Subscribe request), which would otherwise sit here for the
-		// whole PollTimeout with nobody left to answer; and starting a
-		// poll chain for an already-cancelled subscription only creates
-		// a timer for stopPolling to tear down again.
+		// down, while waiting on the backend. Not falling through to
+		// startPolling matters twice over: this call runs synchronously
+		// inside the client's Subscribe request, which would otherwise sit
+		// here for the whole wait with nobody left to answer; and a poll
+		// chain for an already-cancelled subscription only creates a timer
+		// for stopPolling to tear down again.
+		stopWatch()
+		call.settle()
 		return
 	case <-ctx.Done():
 		// The Subscribe request itself was abandoned (client hung up, or
@@ -114,7 +129,28 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		// poll mode rather than leaving it with no refresh source at all.
 		m.log.Warn("subscription: Subscribe request ended while awaiting WatchItems, falling back to polling",
 			"handle", string(s.handle))
-		m.startPolling(s)
+	}
+	stopWatch()
+	call.settle()
+	m.startPolling(s)
+}
+
+// errWatchPanicked is reported for a WatchItems call that panicked; the
+// panic itself is logged where it is recovered.
+var errWatchPanicked = errors.New("subscription: WatchItems panicked")
+
+// discardEvents receives and drops from ch until it is closed or ctx is
+// done.
+func discardEvents(ctx context.Context, ch <-chan backend.ChangeEvent) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+		}
 	}
 }
 

@@ -341,7 +341,9 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		pollSem = make(chan struct{}, cfg.MaxConcurrentPolledRefresh)
 	}
 
-	subs := subscription.NewManager(deps.Backend, clk, log, metrics, cfg.subscriptionConfig())
+	subCfg := cfg.subscriptionConfig()
+	subCfg.CallBackend = subscriptionBackendCaller(metrics, clk, cfg.BackendTimeout)
+	subs := subscription.NewManager(deps.Backend, clk, log, metrics, subCfg)
 
 	return &Handler{
 		cfg:        cfg,

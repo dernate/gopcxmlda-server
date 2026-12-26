@@ -391,6 +391,7 @@ func (c Config) subscriptionConfig() subscription.Config {
 		DefaultSamplingRate:         c.DefaultSamplingRate,
 		MaxBufferedSamplesPerItem:   c.MaxBufferedSamplesPerItem,
 		PollTimeout:                 c.PollTimeout,
+		BackendTimeout:              c.BackendTimeout,
 		MaxTotalSubscribedItems:     c.MaxTotalSubscribedItems,
 		MaxTotalBufferedSamples:     c.MaxTotalBufferedSamples,
 	}

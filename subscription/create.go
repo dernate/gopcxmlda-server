@@ -103,7 +103,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	for i, it := range req.Items {
 		readItems[i] = backend.ReadRequestItem{Ref: it.Ref}
 	}
-	results, err := m.backend.Reader.Read(ctx, readItems)
+	results, err := callBackend(ctx, m, opSubscribe, func() ([]backend.Result[backend.ItemSample], error) {
+		return m.backend.Reader.Read(ctx, readItems)
+	}, m.createGate)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -209,6 +211,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		pingRate:            pingRate,
 		lastPolledAt:        m.clock.Now(),
 		changedCh:           make(chan struct{}),
+		readGate:            &callGate{limit: 1, base: m.cfg.callTimeout()},
 	}
 
 	// The shutdown check and the limit re-check must both happen in the
@@ -289,7 +292,9 @@ func (m *Manager) reviseSamplingRates(ctx context.Context, reqItems []CreateItem
 	for i, it := range reqItems {
 		rateReqs[i] = backend.RateRequest{Ref: it.Ref, RequestedSamplingRate: requested[i]}
 	}
-	rates, err := reviser.ReviseSamplingRates(ctx, rateReqs)
+	rates, err := callBackend(ctx, m, opSubscribe, func() ([]time.Duration, error) {
+		return reviser.ReviseSamplingRates(ctx, rateReqs)
+	}, m.createGate)
 	if err != nil {
 		m.log.Warn("subscription: ReviseSamplingRates failed, honoring the requested rates",
 			"error", err.Error())

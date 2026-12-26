@@ -33,6 +33,8 @@ type Config struct {
 	// MaxConcurrentPolls bounds how many poll-mode backend calls may run
 	// at once, regardless of how many subscriptions are due to poll at
 	// the same instant.
+	// A call that was abandoned because it did not return in time no longer
+	// counts; those are limited separately (callGate).
 	MaxConcurrentPolls int
 	// ReapInterval is how often the abandonment reaper sweeps.
 	ReapInterval time.Duration
@@ -51,8 +53,23 @@ type Config struct {
 	// retained regardless of this limit.
 	MaxBufferedSamplesPerItem int
 	// PollTimeout bounds each individual poll-mode backend.Reader.Read
-	// call.
+	// call, and how long Create waits for backend.ChangeNotifier's
+	// WatchItems.
 	PollTimeout time.Duration
+	// BackendTimeout, if positive, lowers PollTimeout to at most this.
+	// server.Config.BackendTimeout is forwarded here.
+	BackendTimeout time.Duration
+	// CallBackend runs one backend call made on behalf of a subscription
+	// and returns its error — or, if it decides to stop waiting (at the
+	// latest when ctx is done), an error of its own while call keeps
+	// running on another goroutine. operation is "Subscribe" or
+	// "SubscriptionPoll", for telemetry. The server layer supplies the
+	// same bounded call it uses for Read and Write.
+	//
+	// nil runs call directly. A backend that ignores its context can then
+	// block Create, and occupy a MaxConcurrentPolls slot, for as long as
+	// it likes.
+	CallBackend func(ctx context.Context, operation string, call func() error) error
 	// MaxTotalSubscribedItems caps the number of subscribed items across
 	// all subscriptions at once; <= 0 means unlimited. It exists because
 	// the per-axis limits multiply: MaxConcurrentSubscriptions and the
@@ -152,7 +169,18 @@ func (c Config) withDefaults() Config {
 	if c.PollTimeout <= 0 {
 		c.PollTimeout = 30 * time.Second
 	}
+	if c.CallBackend == nil {
+		c.CallBackend = func(_ context.Context, _ string, call func() error) error { return call() }
+	}
 	return c
+}
+
+// callTimeout is how long a poll or a WatchItems call may take.
+func (c Config) callTimeout() time.Duration {
+	if c.BackendTimeout > 0 {
+		return min(c.PollTimeout, c.BackendTimeout)
+	}
+	return c.PollTimeout
 }
 
 // Manager owns every active subscription's state: storage, poll/push
@@ -177,6 +205,10 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	pollSem chan struct{}
+	// pollGate and createGate limit the abandoned backend calls left
+	// behind by polls and by Create. They are separate so that Subscribe
+	// requests for a dead item cannot use up what polling needs.
+	pollGate, createGate *callGate
 
 	// budget bounds buffered samples across every subscription
 	// (Config.MaxTotalBufferedSamples).
@@ -214,6 +246,8 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 		rootCtx:    ctx,
 		rootCancel: cancel,
 		pollSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
+		pollGate:   &callGate{limit: stuckCallsPerPoll * cfg.MaxConcurrentPolls, base: cfg.callTimeout()},
+		createGate: &callGate{limit: stuckCallsPerPoll * cfg.MaxConcurrentPolls, base: cfg.callTimeout()},
 		budget:     &sampleBudget{max: int64(cfg.MaxTotalBufferedSamples)},
 	}
 	m.startReaper()
@@ -310,6 +344,11 @@ type subState struct {
 	// terminated subscription is not kept reachable until its next tick
 	// (see schedulePoll/stopPolling in poll.go). nil in push mode.
 	timer clock.Timer
+
+	// readGate allows this subscription one abandoned poll read at a time
+	// (and rare retries while it is stuck), so a dead device costs one
+	// goroutine per subscription rather than one per sampling interval.
+	readGate *callGate
 
 	busyFlag int32 // accessed via sync/atomic; guards E_BUSY (REQ-SUBSCRIPTION-009)
 }
@@ -587,9 +626,14 @@ func (t *trackedTimer) C() <-chan time.Time { return t.inner.C() }
 // at the top of the function whose body should be protected.
 func (m *Manager) recoverBackgroundPanic(op string) {
 	if r := recover(); r != nil {
-		m.metrics.IncSubscriptionError("panic")
-		m.log.Error("subscription: recovered panic in background call", "op", op, "panic", fmt.Sprint(r))
+		m.reportPanic(op, r)
 	}
+}
+
+// reportPanic counts and logs a recovered panic.
+func (m *Manager) reportPanic(op string, r any) {
+	m.metrics.IncSubscriptionError("panic")
+	m.log.Error("subscription: recovered panic in background call", "op", op, "panic", fmt.Sprint(r))
 }
 
 // terminate removes handle from the manager and cancels its context, the
