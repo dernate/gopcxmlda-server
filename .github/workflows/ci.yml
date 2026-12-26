@@ -24,7 +24,8 @@ name: CI
 # needs, not what CI runs: patch releases carry standard library security
 # fixes, so every job takes the newest patch of its Go line
 # (check-latest) instead of go-version-file. The test jobs cover both
-# 1.26.x and 1.27.x; lint and schema-validate run on 1.26.x only.
+# 1.26.x and 1.27.x, as does govulncheck; lint and schema-validate run on
+# 1.26.x only.
 
 on:
   push:
@@ -173,6 +174,43 @@ jobs:
         working-directory: test/dockerintegration
         timeout-minutes: 75
         run: go test -timeout 70m ./...
+
+  # Known vulnerabilities reachable from any of the three modules, tests
+  # included. A finding fails the job. govulncheck is built with the Go
+  # version it analyses: one built with an older Go cannot read a newer
+  # standard library.
+  govulncheck:
+    runs-on: ubuntu-latest
+    strategy:
+      # One Go line failing must not hide the other one's result.
+      fail-fast: false
+      matrix:
+        go-version: ['1.26.x', '1.27.x']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go-version }}
+          check-latest: true
+          # No go.sum at the root to key a cache on; see build-and-test.
+          cache: false
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      - name: Check for vulnerabilities (root module)
+        run: govulncheck -test ./...
+
+      - name: Check for vulnerabilities (test/clientintegration)
+        working-directory: test/clientintegration
+        run: govulncheck -test ./...
+
+      - name: Check for vulnerabilities (test/dockerintegration)
+        working-directory: test/dockerintegration
+        run: govulncheck -test ./...
 
   # go vet in build-and-test catches a narrow, high-confidence set. This
   # job adds the checks that vet does not make: errcheck (an unhandled
