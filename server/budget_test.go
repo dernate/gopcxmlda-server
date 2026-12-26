@@ -111,6 +111,7 @@ func TestMemoryBudget_Bodies(t *testing.T) {
 	go func() {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
+		_ = pr.Close() // or the writes below would wait forever
 		done <- w.Result()
 	}()
 	_, _ = io.WriteString(pw, "<")
@@ -207,6 +208,18 @@ func TestReadAccounted(t *testing.T) {
 	}
 }
 
+// firstWrite calls do before it accepts the first write.
+type firstWrite struct {
+	*httptest.ResponseRecorder
+	once sync.Once
+	do   func()
+}
+
+func (w *firstWrite) Write(p []byte) (int, error) {
+	w.once.Do(w.do)
+	return w.ResponseRecorder.Write(p)
+}
+
 // TestResponseBuffer_SentInPieces: the pieces are the content, each is
 // given up when sent, and the client has as long as for a single write.
 func TestResponseBuffer_SentInPieces(t *testing.T) {
@@ -223,11 +236,17 @@ func TestResponseBuffer_SentInPieces(t *testing.T) {
 	if over := mem.held - int64(want.Len()); b.Len() != want.Len() || over < 0 || over > maxBufferChunk {
 		t.Errorf("%d bytes accounted for %d, len %d", mem.held, want.Len(), b.Len())
 	}
-	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	rec := &firstWrite{ResponseRecorder: httptest.NewRecorder()}
 	const rate = 1 << 20
 	w := &deadlineWriter{ResponseWriter: rec, timeout: time.Hour, minRate: rate}
+	var budget time.Time
+	rec.do = func() { budget = w.budget }
 	start := time.Now()
 	b.sendTo(w)
+	if !w.budget.Equal(budget) {
+		t.Errorf("the client was given %v at first and %v in the end, want all of it from the start",
+			budget.Sub(start), w.budget.Sub(start))
+	}
 	if !bytes.Equal(rec.Body.Bytes(), want.Bytes()) {
 		t.Error("the content was altered")
 	}
