@@ -61,6 +61,23 @@ func (h *Handler) refuseOverlong(w http.ResponseWriter, version soap.Version, op
 	writeFault(w, version, fault(code, h.overlongText(field)))
 }
 
+// refuseTooLarge answers a request larger than Config.MaxRequestBodyBytes,
+// whether as it was sent or once decoded to UTF-8.
+//
+// It is a SOAP fault rather than a bare 413, because that is what a SOAP
+// client can hand on to its application: SOAP 1.1 §6.2 has it look for a
+// fault in a 500, while a 413 is a failure of the transport, like a wrong
+// address. The code is that of the server's other limits (§3.1.9,
+// "Ran out of memory"), and not Client: the request is well-formed, and
+// another server might serve it.
+func (h *Handler) refuseTooLarge(w http.ResponseWriter, version soap.Version) {
+	h.metrics.IncRequestError("unknown", "request_too_large")
+	h.log.Warn("request refused by a configured limit", "operation", "unknown",
+		"limit", "Config.MaxRequestBodyBytes", "value", h.cfg.MaxRequestBodyBytes)
+	writeFault(w, version, limitExceededFault(fmt.Sprintf(
+		"the request is larger than the %d bytes this server is configured to accept", h.cfg.MaxRequestBodyBytes)))
+}
+
 // rejectOverlongOptions is rejectOverlong for the operations that carry a
 // RequestOptions element: its two strings plus any others given.
 func (h *Handler) rejectOverlongOptions(w http.ResponseWriter, doc *xmlda.Document, opName string, opts xmlda.RequestOptions, more ...clientString) bool {

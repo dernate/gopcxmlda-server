@@ -64,10 +64,20 @@ func normalizeDocument(raw []byte, maxSize int64) ([]byte, error) {
 		}
 	}
 	if maxSize > 0 && int64(len(raw)) > maxSize {
-		return nil, fmt.Errorf("xmlda: the document has %d bytes once decoded to UTF-8, more than the maximum of %d",
-			len(raw), maxSize)
+		return nil, &DocumentTooLargeError{Size: int64(len(raw)), Limit: maxSize}
 	}
 	return raw, nil
+}
+
+// DocumentTooLargeError reports a document larger than
+// DocumentLimits.MaxSize.
+type DocumentTooLargeError struct {
+	Size, Limit int64 // bytes, in UTF-8
+}
+
+// Error implements the error interface.
+func (e *DocumentTooLargeError) Error() string {
+	return fmt.Sprintf("xmlda: the document has %d bytes once decoded to UTF-8, more than the maximum of %d", e.Size, e.Limit)
 }
 
 // readXMLDeclaration reports the length of the XML declaration raw begins

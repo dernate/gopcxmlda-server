@@ -212,8 +212,8 @@ func TestServeHTTP_BodyTooLarge(t *testing.T) {
 	h := newTestHandler(t, be, Config{MaxRequestBodyBytes: 10}, clock.Real{})
 
 	resp := postSOAP(t, h, strings.Repeat("x", 1000))
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("got status %d, want %d", resp.StatusCode, http.StatusRequestEntityTooLarge)
+	if f := decodeFault(t, resp); resp.StatusCode != http.StatusInternalServerError || f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+		t.Fatalf("got status %d and fault %v, want 500 with E_OUTOFMEMORY", resp.StatusCode, f)
 	}
 }
 

@@ -579,12 +579,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		h.metrics.IncParseError()
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			http.Error(w, "request body exceeds the configured maximum size", http.StatusRequestEntityTooLarge)
+			h.refuseTooLarge(w, declaredVersion(r))
 			return
 		}
+		h.metrics.IncParseError()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			w.Header().Set("Connection", "close")
 			http.Error(w, "the request body did not arrive in time", http.StatusRequestTimeout)
@@ -632,6 +632,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.metrics.IncRequest(opName)
 			}
 			h.refuseOverlong(w, version, opName, "namespace name", xmlda.ErrOutOfMemory)
+			return
+		}
+		var tooLarge *xmlda.DocumentTooLargeError
+		if errors.As(err, &tooLarge) {
+			h.refuseTooLarge(w, declaredVersion(r))
 			return
 		}
 		// Bucket 1: not well-formed XML/SOAP at all.
@@ -983,8 +988,9 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 // the response non-conformant, and a strict SOAP 1.1 client is entitled
 // to treat a 4xx as a transport failure and never parse the Fault body
 // at all — losing the very error code the fault existed to convey.
-// Failures that emit no SOAP envelope (wrong HTTP method, oversized body)
-// are not SOAP faults and keep their own status codes; see ServeHTTP.
+// Failures that emit no SOAP envelope (wrong HTTP method or media type, a
+// body that does not arrive) are not SOAP faults and keep their own status
+// codes; see ServeHTTP.
 //
 // Encoding goes into a buffer first for the same reason writeResponse
 // does it: WriteHeader cannot be taken back, so an encode failure partway

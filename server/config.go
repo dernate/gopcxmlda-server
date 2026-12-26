@@ -40,7 +40,8 @@ type Config struct {
 	// MaxRequestBodyBytes bounds the size of an incoming HTTP request
 	// body, enforced via http.MaxBytesReader before any XML parsing, and
 	// again of the document decoded from it, which is larger if it came in
-	// another encoding than UTF-8. Zero applies the built-in default
+	// another encoding than UTF-8. A larger request is answered with an
+	// E_OUTOFMEMORY fault. Zero applies the built-in default
 	// (4 MiB, some thirty times a Write of MaxItemsPerRequest scalars); it
 	// cannot be switched off.
 	MaxRequestBodyBytes int64
