@@ -105,30 +105,27 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		return
 	}
 
-	// A backend that returned more than it was asked for is truncated
-	// here rather than trusted: MoreElements then tells the client the
-	// result set is incomplete, which is exactly what it is. Without this
-	// the ceiling above would be advisory only.
-	moreElements := bres.MoreElements
-	if maxElements > 0 && len(bres.Elements) > maxElements {
-		returned := len(bres.Elements)
+	// A cursor exists to fetch the rest, so there is one, whatever the
+	// backend's own flag says.
+	cursor := bres.ContinuationPoint
+	moreElements := bres.MoreElements || cursor != ""
+
+	// A backend that returned more than it was asked for is truncated here
+	// rather than trusted ("Server must not return any more elements than
+	// this value", §3.8.1), or the ceiling above would be advisory only.
+	// Its cursor goes with the surplus: it points behind everything the
+	// backend returned, so continuing there would skip the elements cut
+	// off here without the client ever knowing. MoreElements without a
+	// continuation point is the reply of a server that cannot page — the
+	// client learns that the result is incomplete and can narrow its
+	// filter or raise its limit.
+	if returned := len(bres.Elements); maxElements > 0 && returned > maxElements {
 		bres.Elements = bres.Elements[:maxElements]
 		moreElements = true
-		if bres.ContinuationPoint == "" {
-			// MoreElements without a continuation point is a dead end: the
-			// client is told the result set is incomplete and given no way
-			// to fetch the rest, and the truncated elements are simply
-			// unreachable. Only a backend that ignored MaxElementsReturned
-			// can produce this, so say so plainly rather than shipping a
-			// silently unpageable response.
-			h.log.Error("backend returned more Browse elements than requested AND no continuation point; "+
-				"the truncated elements are unreachable — honor BrowseRequest.MaxElementsReturned "+
-				"and return a cursor when more elements remain",
-				"requested", maxElements, "returned", returned)
-		} else {
-			h.log.Warn("backend returned more Browse elements than requested; truncating",
-				"requested", maxElements, "returned", returned)
-		}
+		cursor = ""
+		h.log.Error("backend returned more Browse elements than requested; the surplus is unreachable for the client — "+
+			"honor BrowseRequest.MaxElementsReturned and return a cursor when more elements remain",
+			"requested", maxElements, "returned", returned)
 	}
 
 	includeValues := req.ReturnPropertyValues
@@ -171,7 +168,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	}
 	resp := xmlda.BrowseResponse{
 		MoreElements:      moreElements,
-		ContinuationPoint: h.buildContinuationToken(*req, bres.ContinuationPoint),
+		ContinuationPoint: h.buildContinuationToken(*req, cursor),
 		Result:            h.replyBase(oc, req.ClientRequestHandle, req.LocaleID),
 		Elements:          elements,
 		Errors:            buildErrors(codes, h.errorTextFunc(opts, oc)),
