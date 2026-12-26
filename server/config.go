@@ -36,8 +36,8 @@ type Config struct {
 	// that the server stores, passes to the backend as an identifier, or
 	// repeats in its reply: ItemPath, ItemName, ClientItemHandle,
 	// ClientRequestHandle, LocaleID, ReqType, property names and the type
-	// names and namespaces a written <Value> refers to. A qualified name
-	// counts as two strings, its local name and its namespace URI.
+	// names a written <Value> refers to. A qualified name counts as two
+	// strings, its local name and its namespace URI.
 	//
 	// MaxRequestBodyBytes does not cover this. An ItemPath given once on
 	// <ItemList> is inherited by every item and, with ReturnItemPath, sent
@@ -47,7 +47,9 @@ type Config struct {
 	// An over-long string belonging to one item fails that item
 	// (E_INVALIDITEMNAME, E_INVALIDITEMPATH, E_BADTYPE for a type, or
 	// E_OUTOFMEMORY for its ClientItemHandle); one belonging to the whole
-	// request fails the request.
+	// request fails the request (E_OUTOFMEMORY). Every namespace URI
+	// counts as the latter wherever it is declared, whether it is used or
+	// not; those of SOAP, XML Schema and OPC XML-DA itself are exempt.
 	//
 	// Not limited here, but only by MaxRequestBodyBytes: the content of a
 	// <Value>; a ServerSubHandle or ContinuationPoint, since one this
@@ -56,7 +58,10 @@ type Config struct {
 	// and are neither stored nor repeated.
 	//
 	// Zero applies the built-in default (1024); a negative value
-	// explicitly requests no limit.
+	// explicitly requests no limit, neither on namespace URIs nor on the
+	// rest. That is for trusted clients only: a request can then use a URI
+	// of megabytes any number of times, at the price of that many bytes of
+	// memory and time each.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
 	// while it is being encoded into memory: a reply that would exceed it

@@ -137,23 +137,35 @@ func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) 
 // address).
 var decoderScopes sync.Map // map[*xml.Decoder]*prefixScope
 
-// maxNamespaceLength is the most bytes a namespace name in a document may
-// have. Like DefaultMaxElementDepth it is a resource limit and not one of
-// the protocol. A document writes the name once and refers to it by a
-// prefix of one letter as often as it likes, but a type name in an error
-// or a declaration in a response contains all of it each time.
-const maxNamespaceLength = 1024
+// protocolNamespaces are the names a conforming request has to declare, or
+// that SOAP toolkits declare in every one. They are fixed by the
+// specifications and not chosen by a client, so
+// DocumentLimits.MaxNamespaceLength does not apply to them: a limit that
+// suits short item names would otherwise refuse every request.
+var protocolNamespaces = map[string]bool{
+	Namespace:      true,
+	XSDNamespace:   true,
+	XSINamespace:   true,
+	xmlNamespace:   true,
+	xmlnsNamespace: true, // refused where it is used
+	"http://schemas.xmlsoap.org/soap/envelope/": true,
+	"http://schemas.xmlsoap.org/soap/encoding/": true,
+	"http://www.w3.org/2003/05/soap-envelope":   true,
+	"http://www.w3.org/2003/05/soap-encoding":   true,
+}
 
 // buildPrefixTable scans raw for every namespace declaration
 // (xmlns="uri", the default namespace, and xmlns:prefix="uri") and records
 // it with its scope. It also returns the name of the SOAP Body's first
-// child and the namespace of the root element.
+// child and the namespace of the root element, both also with an error, as
+// far as they are known by then: whoever reports it has to know in which
+// SOAP version, and for which operation.
 //
 // The scopes are kept as input offsets because that is what ties them to
 // the later, typed decode: it reads the same bytes, and a nested
 // UnmarshalXML can ask its decoder for the offset but not for the elements
 // it is in.
-func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string, error) {
+func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name, string, error) {
 	table := &prefixTable{bindings: map[string][]prefixBinding{}}
 	// inScope holds, per prefix, the URIs the open elements bind it to, the
 	// innermost last.
@@ -174,19 +186,27 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 	var op xml.Name
 	var envNS string
 	rootSeen := false
+	// tooLong is set once a namespace name exceeds the limit. From then on
+	// the scan only looks for the operation. In particular it does not
+	// compare attribute names any more, which takes time proportional to
+	// the namespace names in them.
+	var tooLong error
 	for {
+		if tooLong != nil && op.Local != "" {
+			return nil, op, envNS, tooLong
+		}
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, xml.Name{}, "", fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
+			return nil, op, envNS, fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
 		}
 		if pi, ok := tok.(xml.ProcInst); ok && strings.EqualFold(pi.Target, "xml") {
 			// normalizeDocument has removed the one that is allowed. This
 			// covers the declarations that name no encoding, or UTF-8;
 			// refuseCharset covers the others.
-			return nil, xml.Name{}, "", errMisplacedDeclaration
+			return nil, op, envNS, errMisplacedDeclaration
 		}
 		if _, ok := tok.(xml.EndElement); ok {
 			depth--
@@ -204,7 +224,7 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 			continue
 		}
 		if text, ok := tok.(xml.CharData); ok && depth == 0 && len(bytes.TrimSpace(text)) > 0 {
-			return nil, xml.Name{}, "", errors.New("xmlda: text outside the document's root element")
+			return nil, op, envNS, errors.New("xmlda: text outside the document's root element")
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
@@ -218,7 +238,7 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 			// check the operation below could come from a later root, and
 			// its handler would run on a payload that was never decoded.
 			if rootSeen {
-				return nil, xml.Name{}, "", fmt.Errorf("xmlda: second root element <%s>", se.Name.Local)
+				return nil, op, envNS, fmt.Errorf("xmlda: second root element <%s>", se.Name.Local)
 			}
 			rootSeen = true
 			envNS = se.Name.Space
@@ -238,21 +258,24 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 		// second of CPU, which is an amplification MaxRequestBodyBytes
 		// cannot see. No conforming OPC XML-DA document comes close to
 		// the default ceiling.
-		if maxDepth > 0 && depth > maxDepth {
-			return nil, xml.Name{}, "", fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", maxDepth)
+		if limits.MaxElementDepth > 0 && depth > limits.MaxElementDepth {
+			return nil, op, envNS, fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", limits.MaxElementDepth)
+		}
+		if tooLong == nil {
+			tooLong = limits.checkNamespaces(se)
+		}
+		if tooLong != nil {
+			path = append(path, openElement{local: se.Name.Local})
+			continue
 		}
 		if err := checkUniqueAttrs(se); err != nil {
-			return nil, xml.Name{}, "", err
+			return nil, op, envNS, err
 		}
 		var declared []string
 		for _, a := range se.Attr {
 			prefix, ok := declaredPrefix(a.Name)
 			if !ok {
 				continue
-			}
-			if len(a.Value) > maxNamespaceLength {
-				return nil, xml.Name{}, "", fmt.Errorf("xmlda: the namespace name of prefix %q has %d bytes, more than the maximum of %d",
-					prefix, len(a.Value), maxNamespaceLength)
 			}
 			inScope[prefix] = append(inScope[prefix], a.Value)
 			table.bindings[prefix] = append(table.bindings[prefix],
@@ -261,8 +284,11 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 		}
 		path = append(path, openElement{local: se.Name.Local, declared: declared})
 	}
+	if tooLong != nil {
+		return nil, op, envNS, tooLong
+	}
 	if !rootSeen {
-		return nil, xml.Name{}, "", errors.New("xmlda: the document has no root element")
+		return nil, op, envNS, errors.New("xmlda: the document has no root element")
 	}
 	return table, op, envNS, nil
 }
@@ -514,10 +540,14 @@ func NewDocument(raw []byte) (*Document, error) {
 // what the input costs.
 const DefaultMaxElementDepth = 64
 
+// DefaultMaxNamespaceLength is the limit NewDocument applies to the length
+// of a namespace name, in bytes. The names in use have well below 200.
+const DefaultMaxNamespaceLength = 1024
+
 // NewDocumentLimited is NewDocument with an explicit nesting ceiling.
 // A maxDepth of zero or less disables the check.
 func NewDocumentLimited(raw []byte, maxDepth int) (*Document, error) {
-	return NewDocumentWithLimits(raw, DocumentLimits{MaxElementDepth: maxDepth})
+	return NewDocumentWithLimits(raw, DocumentLimits{MaxElementDepth: maxDepth, MaxNamespaceLength: DefaultMaxNamespaceLength})
 }
 
 // DocumentLimits are the resource limits NewDocumentWithLimits enforces. A
@@ -530,17 +560,76 @@ type DocumentLimits struct {
 	// UTF-8. That can be more than was received: a character that takes
 	// one byte in ISO-8859-1 takes two in UTF-8.
 	MaxSize int64
+	// MaxNamespaceLength bounds each namespace name the document declares,
+	// in bytes. A document writes the name once and refers to it by a
+	// prefix of one letter as often as it likes, but a type name in an
+	// error or a declaration in a response contains all of it each time.
+	// The namespaces of SOAP, XML Schema and OPC XML-DA are exempt. A
+	// document over this limit is refused with a *NamespaceTooLongError.
+	MaxNamespaceLength int
 }
 
-// NewDocumentWithLimits is NewDocument with explicit resource limits.
+// checkNamespaces checks the namespaces se declares.
+func (l DocumentLimits) checkNamespaces(se xml.StartElement) error {
+	if l.MaxNamespaceLength <= 0 {
+		return nil
+	}
+	for _, a := range se.Attr {
+		if len(a.Value) <= l.MaxNamespaceLength {
+			continue
+		}
+		if _, ok := declaredPrefix(a.Name); ok && !protocolNamespaces[a.Value] {
+			return &NamespaceTooLongError{Length: len(a.Value), Limit: l.MaxNamespaceLength}
+		}
+	}
+	return nil
+}
+
+// NamespaceTooLongError reports a document that declares a namespace name
+// longer than DocumentLimits.MaxNamespaceLength.
+type NamespaceTooLongError struct {
+	Length, Limit int // bytes
+}
+
+// Error implements the error interface.
+func (e *NamespaceTooLongError) Error() string {
+	return fmt.Sprintf("xmlda: a namespace name has %d bytes, more than the maximum of %d", e.Length, e.Limit)
+}
+
+// DocumentError is the error of NewDocumentWithLimits and the functions
+// based on it: why the document was refused, and what was known about it at
+// that point, which is what answering it takes.
+type DocumentError struct {
+	// EnvelopeNamespace is the namespace of the root element, as
+	// Document.EnvelopeNamespace returns it; "" if none was reached.
+	EnvelopeNamespace string
+	// Operation is the operation the document asks for; the zero Operation
+	// if that was not reached or is not one of the eight.
+	Operation Operation
+	// Err is the reason.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *DocumentError) Error() string { return e.Err.Error() }
+
+// Unwrap supports errors.Is and errors.As against the reason.
+func (e *DocumentError) Unwrap() error { return e.Err }
+
+// NewDocumentWithLimits is NewDocument with explicit resource limits. Its
+// error is always a *DocumentError.
 func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error) {
 	raw, err := normalizeDocument(raw, limits.MaxSize)
 	if err != nil {
-		return nil, err
+		return nil, &DocumentError{Err: err}
 	}
-	table, op, envNS, err := buildPrefixTable(raw, limits.MaxElementDepth)
+	table, op, envNS, err := buildPrefixTable(raw, limits)
 	if err != nil {
-		return nil, err
+		return nil, &DocumentError{
+			EnvelopeNamespace: envNS,
+			Operation:         operations[QName{Space: op.Space, Local: op.Local}],
+			Err:               err,
+		}
 	}
 	return &Document{raw: raw, table: table, operation: op, envelopeNS: envNS}, nil
 }

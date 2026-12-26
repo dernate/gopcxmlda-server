@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -44,13 +45,21 @@ func (h *Handler) rejectOverlong(w http.ResponseWriter, doc *xmlda.Document, opN
 		if code.IsZero() {
 			code = xmlda.ErrOutOfMemory
 		}
-		h.metrics.IncRequestError(opName, "identifier_too_long")
-		h.log.Warn("request refused by a configured limit", "operation", opName,
-			"limit", "Config.MaxIdentifierLength", "value", h.cfg.MaxIdentifierLength, "field", f.field)
-		writeFault(w, soapVersion(doc), fault(code, h.overlongText(f.field)))
+		h.refuseOverlong(w, soapVersion(doc), opName, f.field, code)
 		return true
 	}
 	return false
+}
+
+// refuseOverlong answers a request with a fault because field is longer
+// than Config.MaxIdentifierLength. Every such answer to a whole request is
+// given here, so that the client, the log and the metric are told the same
+// no matter where the string was found.
+func (h *Handler) refuseOverlong(w http.ResponseWriter, version soap.Version, opName, field string, code xmlda.ErrorCode) {
+	h.metrics.IncRequestError(opName, "identifier_too_long")
+	h.log.Warn("request refused by a configured limit", "operation", opName,
+		"limit", "Config.MaxIdentifierLength", "value", h.cfg.MaxIdentifierLength, "field", field)
+	writeFault(w, version, fault(code, h.overlongText(field)))
 }
 
 // rejectOverlongOptions is rejectOverlong for the operations that carry a
@@ -83,7 +92,7 @@ func (h *Handler) itemIdentifierError(itemName string, itemPath *string, clientI
 		return h.overlongItemField("ItemPath", xmlda.ErrInvalidItemPath)
 	case !h.identifierFits(clientItemHandle):
 		return h.overlongItemField("ClientItemHandle", xmlda.ErrOutOfMemory)
-	case reqType != nil && !h.qnameFits(*reqType):
+	case reqType != nil && !h.identifierFits(reqType.Local):
 		return h.overlongItemField("ReqType", xmlda.ErrBadType)
 	}
 	return nil
@@ -91,10 +100,9 @@ func (h *Handler) itemIdentifierError(itemName string, itemPath *string, clientI
 
 // valueIdentifierError checks the names a <Value> to be written refers
 // to: its xsi:type, those of nested elements, an xsd:QName it consists of,
-// and the namespaces its content uses. They are identifiers rather than
-// content — their namespaces can be declared once, on an ancestor, and are
-// written out again with every item. The content itself is not limited
-// here; MaxRequestBodyBytes covers it.
+// and the prefixes its content uses. They are identifiers rather than
+// content. The content itself is not limited here; MaxRequestBodyBytes
+// covers it.
 func (h *Handler) valueIdentifierError(v *xmlda.Value) error {
 	if v == nil || h.valueNamesFit(*v) {
 		return nil
@@ -103,19 +111,19 @@ func (h *Handler) valueIdentifierError(v *xmlda.Value) error {
 }
 
 func (h *Handler) valueNamesFit(v xmlda.Value) bool {
-	if !h.qnameFits(v.TypeName()) {
+	if !h.identifierFits(v.TypeName().Local) {
 		return false
 	}
 	// The accessors fail for a value of another kind, which then has
 	// nothing further to check.
 	if raw, err := v.Raw(); err == nil {
-		for prefix, uri := range raw.Namespaces {
-			if !h.identifierFits(prefix) || !h.identifierFits(uri) {
+		for prefix := range raw.Namespaces {
+			if !h.identifierFits(prefix) {
 				return false
 			}
 		}
 	}
-	if q, err := v.QNameValue(); err == nil && !h.qnameFits(q) {
+	if q, err := v.QNameValue(); err == nil && !h.identifierFits(q.Local) {
 		return false
 	}
 	if arr, err := v.Array(); err == nil {
@@ -128,10 +136,6 @@ func (h *Handler) valueNamesFit(v xmlda.Value) bool {
 		}
 	}
 	return true
-}
-
-func (h *Handler) qnameFits(q xmlda.QName) bool {
-	return h.identifierFits(q.Local) && h.identifierFits(q.Space)
 }
 
 // ownedQName returns a copy of q for a subscription to keep. A decoded
@@ -163,7 +167,10 @@ func (h *Handler) overlongText(field string) string {
 	return fmt.Sprintf("%s is longer than the %d bytes this server is configured to accept", field, h.cfg.MaxIdentifierLength)
 }
 
-// identifierFits checks s against Config.MaxIdentifierLength; negative
+// identifierFits checks s against Config.MaxIdentifierLength. For a
+// qualified name that is its local name: the limit on namespace names is
+// enforced where the document is read (xmlda.DocumentLimits), for all of
+// them. Negative
 // means unlimited (see checkItemCount on why zero does not reach here).
 func (h *Handler) identifierFits(s string) bool {
 	return h.cfg.MaxIdentifierLength <= 0 || len(s) <= h.cfg.MaxIdentifierLength
@@ -176,9 +183,7 @@ func itemParamStrings(levels ...xmlda.ItemParams) []clientString {
 	for _, p := range levels {
 		out = append(out, clientString{field: "ItemPath", value: deref(p.ItemPath)})
 		if p.ReqType != nil {
-			out = append(out,
-				clientString{field: "ReqType", value: p.ReqType.Local},
-				clientString{field: "ReqType namespace", value: p.ReqType.Space})
+			out = append(out, clientString{field: "ReqType", value: p.ReqType.Local})
 		}
 	}
 	return out
@@ -188,11 +193,9 @@ func itemParamStrings(levels ...xmlda.ItemParams) []clientString {
 // rejectOverlong. An unknown name is repeated for every item or element
 // of the reply, so it is a request-level string, not one item's.
 func propertyNameStrings(names []xmlda.QName) []clientString {
-	out := make([]clientString, 0, 2*len(names))
+	out := make([]clientString, 0, len(names))
 	for _, n := range names {
-		out = append(out,
-			clientString{field: "PropertyNames", value: n.Local},
-			clientString{field: "PropertyNames namespace", value: n.Space})
+		out = append(out, clientString{field: "PropertyNames", value: n.Local})
 	}
 	return out
 }

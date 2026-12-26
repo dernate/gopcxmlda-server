@@ -477,7 +477,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w = dw
 
 	opName := "unknown"
-	// Until the document has been parsed there is nothing to mirror, and
+	// Until the root element has been read there is nothing to mirror, and
 	// SOAP 1.1 is what OPC XML-DA 1.0 is defined over.
 	version := soap.Version11
 	// Measured for EVERY request, including the ones rejected before an
@@ -583,10 +583,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// built once here and reused by the typed decode in each handler,
 	// instead of being rebuilt from scratch per decode.
 	doc, err := xmlda.NewDocumentWithLimits(body, xmlda.DocumentLimits{
-		MaxElementDepth: h.cfg.MaxElementDepth,
-		MaxSize:         h.cfg.MaxRequestBodyBytes,
+		MaxElementDepth:    h.cfg.MaxElementDepth,
+		MaxSize:            h.cfg.MaxRequestBodyBytes,
+		MaxNamespaceLength: h.cfg.MaxIdentifierLength,
 	})
 	if err != nil {
+		var refused *xmlda.DocumentError
+		if errors.As(err, &refused) {
+			// Known as soon as the root element was read, whatever is wrong
+			// behind it.
+			version = soap.VersionOf(refused.EnvelopeNamespace)
+		}
+		var tooLong *xmlda.NamespaceTooLongError
+		if errors.As(err, &tooLong) {
+			// Not a malformed document but one of the strings
+			// Config.MaxIdentifierLength is about. Checking it there, once,
+			// covers every place a name can be used in.
+			if name := refused.Operation.Name.Local; name != "" {
+				opName = name
+				h.metrics.IncRequest(opName)
+			}
+			h.refuseOverlong(w, version, opName, "namespace name", xmlda.ErrOutOfMemory)
+			return
+		}
 		// Bucket 1: not well-formed XML/SOAP at all.
 		h.metrics.IncParseError()
 		writeFault(w, version, soapClientFault("malformed request: "+err.Error()))

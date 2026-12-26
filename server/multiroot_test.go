@@ -79,8 +79,8 @@ func TestServeHTTP_LongNamespaceName(t *testing.T) {
 	}
 	body := request(100_000, 100)
 	allocated := allocatedDuring(func() {
-		if f := decodeFault(t, doPostSOAP(h, body)); f == nil || f.Code.Local != "Client" {
-			t.Errorf("got fault %+v, want one with the SOAP Client code", f)
+		if f := decodeFault(t, doPostSOAP(h, body)); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+			t.Errorf("got fault %+v, want E_OUTOFMEMORY as for every other string over the limit", f)
 		}
 	})
 	if limit := uint64(20 * len(body)); allocated > limit {

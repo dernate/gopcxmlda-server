@@ -105,11 +105,10 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		attr string
 		want xmlda.ErrorCode
 	}{
-		"ItemName":          {`ItemName="` + long + `"`, xmlda.ErrInvalidItemName},
-		"ItemPath":          {`ItemName="A" ItemPath="` + long + `"`, xmlda.ErrInvalidItemPath},
-		"ClientItemHandle":  {`ItemName="A" ClientItemHandle="` + long + `"`, xmlda.ErrOutOfMemory},
-		"ReqType":           {`ItemName="A" ReqType="xsd:` + long + `"`, xmlda.ErrBadType},
-		"ReqType namespace": {`ItemName="A" xmlns:v="` + long + `" ReqType="v:t"`, xmlda.ErrBadType},
+		"ItemName":         {`ItemName="` + long + `"`, xmlda.ErrInvalidItemName},
+		"ItemPath":         {`ItemName="A" ItemPath="` + long + `"`, xmlda.ErrInvalidItemPath},
+		"ClientItemHandle": {`ItemName="A" ClientItemHandle="` + long + `"`, xmlda.ErrOutOfMemory},
+		"ReqType":          {`ItemName="A" ReqType="xsd:` + long + `"`, xmlda.ErrBadType},
 	}
 	good := `ItemName="` + fits + `" ItemPath="` + fits + `"`
 	goodWithHandle := good + ` ClientItemHandle="` + fits + `"`
@@ -234,9 +233,9 @@ func TestOverlongRequestString_Faults(t *testing.T) {
 
 	// The hierarchical parameters, each at both levels it can be given on.
 	for field, attr := range map[string]func(s string) string{
-		"ItemPath":          func(s string) string { return `ItemPath="` + s + `"` },
-		"ReqType":           func(s string) string { return `ReqType="xsd:` + s + `"` },
-		"ReqType namespace": func(s string) string { return `xmlns:v="` + s + `" ReqType="v:t"` },
+		"ItemPath":       func(s string) string { return `ItemPath="` + s + `"` },
+		"ReqType":        func(s string) string { return `ReqType="xsd:` + s + `"` },
+		"namespace name": func(s string) string { return `xmlns:v="` + s + `" ReqType="v:t"` },
 	} {
 		add("Read/request "+field, field, oom, func(s string) string { return opElement("Read", attr(s), item) })
 		add("Read/list "+field, field, oom, func(s string) string { return opElement("Read", "", inList(attr(s), `<Items ItemName="A"/>`)) })
@@ -258,9 +257,19 @@ func TestOverlongRequestString_Faults(t *testing.T) {
 		add(op+"/PropertyNames", "PropertyNames", oom, func(s string) string {
 			return opElement(op, "", inner+`<PropertyNames>`+s+`</PropertyNames>`)
 		})
-		add(op+"/PropertyNames namespace", "PropertyNames namespace", oom, func(s string) string {
+		add(op+"/PropertyNames namespace", "namespace name", oom, func(s string) string {
 			return opElement(op, `xmlns:v="`+s+`"`, inner+`<PropertyNames>v:n</PropertyNames>`)
 		})
+	}
+
+	// A namespace name counts wherever it is declared, on an item too, and
+	// whatever it is used for.
+	for where, items := range map[string]func(s string) string{
+		"item ReqType": func(s string) string { return `<Items ItemName="A" xmlns:v="` + s + `" ReqType="v:t"/>` },
+		"unused":       func(s string) string { return `<Items ItemName="A"/><Items ItemName="B" xmlns="` + s + `"/>` },
+	} {
+		add("Read/"+where+" namespace", "namespace name", oom, func(s string) string { return opElement("Read", "", inList("", items(s))) })
+		add("Subscribe/"+where+" namespace", "namespace name", oom, func(s string) string { return opElement("Subscribe", noValues, inList("", items(s))) })
 	}
 
 	for _, c := range cases {
@@ -523,6 +532,9 @@ func TestLimitRefusals_TellTheOperatorWhichLimit(t *testing.T) {
 		"request identifier": {opElement("Browse", `ItemPath="`+long+`"`, ""), "Browse:identifier_too_long",
 			"WARN request refused by a configured limit operation Browse limit Config.MaxIdentifierLength value 100 field ItemPath",
 			"ItemPath is longer than the 100 bytes this server is configured to accept"},
+		"namespace name": {opElement("Browse", `xmlns:v="`+long+`"`, ""), "Browse:identifier_too_long",
+			"WARN request refused by a configured limit operation Browse limit Config.MaxIdentifierLength value 100 field namespace name",
+			"namespace name is longer than the 100 bytes this server is configured to accept"},
 		"item identifier": {opElement("Read", "", `<ItemList><Items ItemName="`+long+`"/><Items ItemName="`+long+`"/><Items ItemName="B"/></ItemList>`), "",
 			"WARN items refused by a configured limit operation Read limit Config.MaxIdentifierLength value 100 items 2", ""},
 	}

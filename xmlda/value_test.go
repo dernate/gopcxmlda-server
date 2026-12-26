@@ -1046,7 +1046,7 @@ func checkConsumesElement(t *testing.T, doc string) error {
 // newScopedDecoder builds a decoder over raw with raw's own prefix table
 // registered, the way xmlda's entry points do.
 func newScopedDecoder(raw []byte) (*xml.Decoder, func(), error) {
-	table, _, _, err := buildPrefixTable(raw, DefaultMaxElementDepth)
+	table, _, _, err := buildPrefixTable(raw, DocumentLimits{MaxElementDepth: DefaultMaxElementDepth})
 	if err != nil {
 		return nil, nil, err
 	}

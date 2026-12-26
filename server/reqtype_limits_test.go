@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/http"
 	"runtime"
 	"strings"
 	"testing"
@@ -53,7 +54,8 @@ func liveHeap() uint64 {
 
 // TestWrite_ValueTypeNamespacesAreIdentifiers: the namespaces a <Value>
 // refers to can be declared once, on an ancestor, and are written out
-// again with every item's value.
+// again with every item's value. An over-long one is the request's
+// condition, not the item's; the local names are the item's.
 func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 	long, fits := strings.Repeat("n", 65), strings.Repeat("n", 64)
 	values := map[string]string{
@@ -65,20 +67,46 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 	}
 	for name, value := range values {
 		t.Run(name, func(t *testing.T) {
-			write := func(ns string) xmlda.ItemValue {
-				h := newTestHandler(t, amplifyingBackend(), Config{MaxIdentifierLength: 64, MaxResponseBytes: -1}, nil)
-				return decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write",
+			write := func(ns string, limit int) (*http.Response, *countingBackend) {
+				w := &countingBackend{}
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: w, Writer: w},
+					Config{MaxIdentifierLength: limit, MaxResponseBytes: -1}, nil)
+				return postSOAP(t, h, opElement("Write",
 					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="`+ns+`"`,
-					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`))).RItemList.Items[0]
+					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`)), w
 			}
-			if got := write(long); got.ResultID != xmlda.ErrBadType || got.Value != nil {
-				t.Errorf("over-long namespace: ResultID %v, Value %v; want E_BADTYPE and none", got.ResultID, got.Value)
+			resp, w := write(long, 64)
+			if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" || w.items != 0 {
+				t.Errorf("over-long namespace: got %+v and %d items written, want E_OUTOFMEMORY and none", f, w.items)
 			}
-			if got := write(fits); !got.ResultID.IsZero() {
-				t.Errorf("namespace at the limit: ResultID %v, want none", got.ResultID)
+			for limit, ns := range map[int]string{64: fits, -1: strings.Repeat("n", 5000)} {
+				resp, _ := write(ns, limit)
+				// Not decoded: xmlda.Decode has a limit of its own.
+				raw := readBody(t, resp)
+				if resp.StatusCode != http.StatusOK || strings.Contains(raw, "ResultID") || !strings.Contains(raw, `="`+ns+`"`) {
+					t.Errorf("namespace of %d bytes with a limit of %d: status %d, want the value back: %.1000s", len(ns), limit, resp.StatusCode, raw)
+				}
 			}
 		})
 	}
+	t.Run("local names", func(t *testing.T) {
+		for name, value := range map[string]string{
+			"xsi:type":           `<Value xsi:type="v:` + long + `">1</Value>`,
+			"content prefix":     `<Value xmlns:` + long + `="urn:x" xsi:type="v:t"><` + long + `:inner/></Value>`,
+			"QName value":        `<Value xsi:type="xsd:QName">v:` + long + `</Value>`,
+			"array element type": `<Value xsi:type="opc:ArrayOfAnyType"><anyType xsi:type="v:` + long + `">1</anyType></Value>`,
+		} {
+			for limit, want := range map[int]xmlda.ErrorCode{64: xmlda.ErrBadType, -1: {}} {
+				h := newTestHandler(t, amplifyingBackend(), Config{MaxIdentifierLength: limit}, nil)
+				got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write",
+					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v"`,
+					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`))).RItemList.Items[0]
+				if got.ResultID != want {
+					t.Errorf("%s with a limit of %d: ResultID %v, want %v", name, limit, got.ResultID, want)
+				}
+			}
+		}
+	})
 	t.Run("the content itself is not an identifier", func(t *testing.T) {
 		w := &countingBackend{}
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: w, Writer: w}, Config{MaxIdentifierLength: 64}, nil)
