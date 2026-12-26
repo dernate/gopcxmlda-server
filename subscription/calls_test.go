@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -168,4 +170,74 @@ func TestCreate_PanicReachesTheCaller(t *testing.T) {
 	}()
 	_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{}}})
 	t.Errorf("Create returned (%v)", err)
+}
+
+// TestCallBackend_ExpiredCallIsNotMade: a call whose caller has given up
+// before it got to run must not enter the backend any more.
+func TestCallBackend_ExpiredCallIsNotMade(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	var entered atomic.Int32
+	for range 100 { // the caller may or may not have given up by then
+		c, err := m.beginCall(callKey{}, false, nil, m.pollGate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = callBackend(expired, c, opPoll, func() (int, error) { entered.Add(1); return 0, nil })
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("callBackend = %v, want the context's error", err)
+		}
+	}
+	shutdownManager(t, m) // waits for the calls' goroutines
+	if n := entered.Load(); n != 0 {
+		t.Errorf("%d of 100 expired calls were made", n)
+	}
+}
+
+// TestGates_Limits pins the limits documented on Config.MaxConcurrentPolls
+// and in calls.go as a Manager really sets them up, by filling them with
+// calls that never return.
+func TestGates_Limits(t *testing.T) {
+	const polls = 3
+	r := newFakeReader()
+	r.Set(tableRef, xmlda.NewInt32(1))
+	m := newTestManager(r, clocktest.New(testEpoch), Config{ReapInterval: time.Hour, MaxConcurrentPolls: polls})
+	defer shutdownManager(t, m)
+	h := createOneItem(t, m, tableRef, time.Hour, false)
+	m.mu.RLock()
+	s := m.subs[h]
+	m.mu.RUnlock()
+	for _, tc := range []struct {
+		name           string
+		gate           *callGate
+		repeats, calls int
+	}{
+		{"one subscription", s.callGate, 18, 24},
+		{"all polls", m.pollGate, 64 * polls, 128 * polls},
+		{"Subscribe reads", m.createGate, 512, 1024},
+		{"Subscribe rates and watches", m.optionalGate, 512, 1024},
+	} {
+		now, admitted := testEpoch, 0
+		fill := func(repeat bool) {
+			for refused := 0; refused < 3; {
+				if _, err := tc.gate.admit(callKey{}, repeat, now, telemetry.NoopLogger()); err != nil {
+					refused++
+					now = now.Add(365 * 24 * time.Hour) // past any ration
+					continue
+				}
+				refused = 0
+				tc.gate.abandon(callKey{})
+				admitted++
+			}
+		}
+		fill(true)
+		if admitted != tc.repeats {
+			t.Errorf("%s: %d repeated calls were admitted, want %d", tc.name, admitted, tc.repeats)
+		}
+		fill(false)
+		if admitted != tc.calls {
+			t.Errorf("%s: %d calls were admitted, want %d", tc.name, admitted, tc.calls)
+		}
+	}
 }

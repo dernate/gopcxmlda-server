@@ -77,6 +77,10 @@ func TestPush_LaggingEventsStayInOrder(t *testing.T) {
 		{"behind Subscribe's read", []backend.ItemSample{at(3, 2)},
 			[]backend.ChangeEvent{push(at(2, 1)), push(at(3, 2)), push(at(4, 3))},
 			[]string{"", "", "", "4, t3"}},
+		// It is the re-read that lags behind: a cache, for example.
+		{"re-read behind Subscribe's read", []backend.ItemSample{at(3, 2), at(1, 1)},
+			[]backend.ChangeEvent{push(at(4, 3))},
+			[]string{"", "4, t3"}},
 		// Neither is known to be the later one. Leaving the event out could
 		// hide the item's present value for good.
 		{"same timestamp, other value", []backend.ItemSample{at(1, 0), at(3, 2)},
