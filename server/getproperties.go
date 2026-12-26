@@ -144,6 +144,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		}
 		for _, p := range res.Value {
 			list.Properties = append(list.Properties, h.toItemProperty(p, req.ReturnPropertyValues))
+			codes = append(codes, p.ResultID)
 		}
 		// Only for an item the backend could resolve at all: an item that
 		// itself failed (e.g. E_UNKNOWNITEMNAME) reports no properties,
