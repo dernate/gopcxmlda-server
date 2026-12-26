@@ -144,7 +144,10 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 			be.ItemName = el.Ref.ItemName
 			path := el.Ref.ItemPath
 			be.ItemPath = &path
+			h.logAlteredText("Browse element ItemName", be.ItemName)
+			h.logAlteredText("Browse element ItemPath", path)
 		}
+		h.logAlteredText("Browse element Name", el.Name)
 		if len(el.Properties) > 0 {
 			be.Properties = make([]xmlda.ItemProperty, len(el.Properties))
 			for j, p := range el.Properties {
@@ -206,10 +209,13 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 		Description: p.Description,
 		ResultID:    p.ResultID,
 	}
+	h.logAlteredText("property Description", p.Description)
 	if p.Ref != nil {
 		ip.ItemName = p.Ref.ItemName
 		path := p.Ref.ItemPath
 		ip.ItemPath = &path
+		h.logAlteredText("property ItemName", ip.ItemName)
+		h.logAlteredText("property ItemPath", path)
 	}
 	// IsValid, not just includeValues: a property the backend could not
 	// read (ResultID set, e.g. E_INVALIDPID) leaves Value at its zero,

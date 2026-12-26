@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strconv"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -53,7 +54,22 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 			diagnosticInfo = reason
 		}
 	}
+	if opts.ReturnDiagnosticInfoOrDefault() {
+		h.logAlteredText("DiagnosticInfo", diagnosticInfo)
+	}
 	return buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
+}
+
+// logAlteredText tells the operator that a text from the backend does not
+// reach clients as it is, because XML cannot contain it: the encoder replaces
+// what is not possible by U+FFFD. Unlike a value, such a text has no result
+// code of its own to report that with. A name altered this way cannot be used
+// to address the item.
+func (h *Handler) logAlteredText(field, text string) {
+	if !xmlda.ValidText(text) {
+		h.log.Error("a text from the backend is not valid in XML; clients get it with U+FFFD in place of some characters",
+			"field", field, "text", strconv.QuoteToASCII(text))
+	}
 }
 
 // buildItemValue constructs the wire ItemValue for one item's outcome,

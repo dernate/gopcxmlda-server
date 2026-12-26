@@ -20,11 +20,15 @@ func unencodableValues() map[string]xmlda.Value {
 			[]xmlda.Decimal{"1.5", ""})),
 		"nested value never constructed": xmlda.NewArrayValue(xmlda.NewAnyArray(
 			[]xmlda.Value{xmlda.NewInt32(1), {}})),
-		"year 0":          xmlda.NewDateTime(testEpoch.AddDate(-2024, 0, 0)),
-		"year 0 in array": xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewDate(testEpoch.AddDate(-2024, 0, 0))})),
-		"QName":           xmlda.NewQNameValue(xmlda.QName{Space: "urn:v", Local: "secret garbage"}),
-		"quality":         xmlda.NewQualityValue(xmlda.NewQuality("BAD", xmlda.LimitNone, 0)),
-		"nil of no type":  xmlda.NewNil(xmlda.QName{Space: "urn:v", Local: "no name"}),
+		"year 0":                        xmlda.NewDateTime(testEpoch.AddDate(-2024, 0, 0)),
+		"year 0 in array":               xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewDate(testEpoch.AddDate(-2024, 0, 0))})),
+		"QName":                         xmlda.NewQNameValue(xmlda.QName{Space: "urn:v", Local: "secret garbage"}),
+		"quality":                       xmlda.NewQualityValue(xmlda.NewQuality("BAD", xmlda.LimitNone, 0)),
+		"control character in a string": xmlda.NewString("secret\x01"),
+		"string that is not UTF-8":      xmlda.NewString("secret \xF6l"),
+		"control character in an array": xmlda.NewArrayValue(xmlda.NewStringArray([]string{"a", "secret\x00"})),
+		"control character next to a missing string": xmlda.NewArrayValue(xmlda.NewNullableStringArray([]*string{nil, ptr("secret\x1F")})),
+		"nil of no type": xmlda.NewNil(xmlda.QName{Space: "urn:v", Local: "no name"}),
 	}
 }
 
@@ -149,5 +153,34 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 				t.Errorf("the log does not name the item, or shows its value:\n%s", logged)
 			}
 		})
+	}
+}
+
+// TestUnsendableNames: a name or text with characters XML does not have
+// cannot be reported for an item, but it must not be altered in silence.
+func TestUnsendableNames(t *testing.T) {
+	be, _, reader := newMinimalBackend()
+	reader.Set(backend.ItemRef{ItemName: "x"}, xmlda.NewInt32(1))
+	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{
+		{Name: "fine \uFFFD", IsItem: true, Ref: &backend.ItemRef{ItemName: "fine"}},
+		{Name: "K\xF6ln", IsItem: true, Ref: &backend.ItemRef{ItemName: "bad\x01"},
+			Properties: []backend.Property{{ID: xmlda.PropDescription, Description: "bad\x02"}}},
+	}}}
+	log := &recordingLogger{}
+	h := newTestHandler(t, be, Config{}, clock.Real{})
+	h.log = log
+	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+		`<Browse xmlns="`+xmlda.Namespace+`" ReturnAllProperties="true"/>`+soapEnvelopeClose))
+	if len(got.Elements) != 2 || got.Elements[1].Name != "K\uFFFDln" {
+		t.Errorf("elements: %+v", got.Elements)
+	}
+	logged := strings.Join(log.Lines(), "\n")
+	for _, field := range []string{"Browse element Name", "Browse element ItemName", "property Description"} {
+		if strings.Count(logged, field) != 1 {
+			t.Errorf("want one log entry about the %s:\n%s", field, logged)
+		}
+	}
+	if n := len(log.Lines()); n != 3 {
+		t.Errorf("%d log entries, want 3:\n%s", n, logged)
 	}
 }
