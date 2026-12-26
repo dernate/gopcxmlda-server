@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -56,7 +58,6 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	}
 	h.logRefusedItems("Write", refused)
 
-	now := h.clk.Now()
 	readOnly := h.cfg.ReadOnly || h.backend.Writer == nil
 
 	refs := make([]backend.ItemRef, len(req.ItemList.Items))
@@ -76,6 +77,16 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 			ref.ItemPath = *p.ItemPath
 		}
 		refs[i] = ref
+	}
+
+	reply := writeReply{h: h, oc: oc, req: req, refs: refs}
+	if !readOnly && !reply.resultsFit(soapVersion(doc)) {
+		h.metrics.IncRequestError("Write", "response_too_large")
+		h.log.Warn("request refused by a configured limit", "operation", "Write",
+			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		writeFault(w, soapVersion(doc), limitExceededFault(fmt.Sprintf(
+			"nothing was written: the results alone would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)))
+		return
 	}
 
 	results := make([]backend.Result[backend.WriteOutcome], len(req.ItemList.Items))
@@ -153,60 +164,140 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		}
 	}
 
-	items := make([]xmlda.ItemValue, len(req.ItemList.Items))
-	var codes []xmlda.ErrorCode
-	for i, it := range req.ItemList.Items {
-		res := results[i]
-		var sample backend.ItemSample
-		haveSample := false
-		// hasUsableValue, as for Read: a success code qualifies the value,
-		// it does not replace it.
-		if req.ReturnValuesOnReply && hasUsableValue(res.ResultID) {
-			if it.Value != nil {
-				sample.Value = *it.Value
-			}
-			if res.Value.Value != nil {
-				sample.Value = *res.Value.Value
-			}
-			if res.Value.Quality != nil {
-				sample.Quality = *res.Value.Quality
-			} else {
-				sample.Quality = xmlda.NewGoodQuality()
-			}
-			if res.Value.Timestamp != nil {
-				sample.Timestamp = *res.Value.Timestamp
-			} else {
-				sample.Timestamp = now
-			}
-			haveSample = true
+	reply.results = results
+	if req.ReturnValuesOnReply {
+		reply.values = h.valuesAfterWrite(ctx, refs, req.ItemList.Items, results)
+	}
+	reply.send(w, soapVersion(doc))
+}
+
+// writeReply assembles the response to a Write, several times if need be.
+type writeReply struct {
+	h    *Handler
+	oc   opContext
+	req  *xmlda.WriteRequest
+	refs []backend.ItemRef
+	// results and values belong to the request's items by position; values
+	// is nil if none were asked for.
+	results []backend.Result[backend.WriteOutcome]
+	values  []writtenValue
+}
+
+// response builds the response from what r holds.
+func (r writeReply) response() xmlda.WriteResponse {
+	items := make([]xmlda.ItemValue, len(r.results))
+	codes := make([]xmlda.ErrorCode, len(r.results))
+	for i, res := range r.results {
+		var v writtenValue
+		if r.values != nil {
+			v = r.values[i]
 		}
 		resultID := res.ResultID
 		if resultID.IsZero() && res.Value.Clamped {
 			resultID = xmlda.SuccessClamp
 		}
-		iv := h.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
-		if !haveSample && !resultID.IsError() {
+		if resultID.IsZero() {
+			resultID = v.code
+		}
+		iv := buildItemValue(r.refs[i], r.req.ItemList.Items[i].ClientItemHandle, v.sample, v.have, resultID,
+			joinDiagnostics(res.DiagnosticInfo, v.problem), r.req.Options)
+		if r.values == nil && !resultID.IsError() {
 			// A Write the client did not ask values back from carries no
 			// value, so it has no quality to state either. The explicit
 			// Bad quality buildItemValue supplies for a sample-less item
-			// is about data that is missing (Read's case); here the data
-			// was never requested, and ReturnValuesOnReply defaults to
-			// false, so this is the ordinary Write. Reporting bad quality
-			// on a write that succeeded contradicts the empty ResultID on
-			// the same element, and it is not harmless: an independent
-			// client (NothinRandom/pyopcxmlda) reads the first typed
-			// child of <Items> as the item's data type and reported every
-			// successful write as type opc:OPCQuality.
+			// is about data that is missing (Read's case, and that of a
+			// value that could not be read back); here the data was never
+			// requested, and this is the ordinary Write. Reporting bad
+			// quality on a write that succeeded contradicts the empty
+			// ResultID on the same element, and it is not harmless: an
+			// independent client (NothinRandom/pyopcxmlda) reads the first
+			// typed child of <Items> as the item's data type and reported
+			// every successful write as type opc:OPCQuality.
 			iv.Quality = nil
 		}
-		items[i] = iv
-		codes = append(codes, iv.ResultID)
+		items[i], codes[i] = iv, resultID
 	}
-
-	resp := xmlda.WriteResponse{
-		Result:    h.replyBase(oc, req.Options.ClientRequestHandle, req.Options.LocaleID),
+	return xmlda.WriteResponse{
+		Result:    r.h.replyBase(r.oc, r.req.Options.ClientRequestHandle, r.req.Options.LocaleID),
 		RItemList: xmlda.ItemValueList{Items: items},
-		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
+		Errors:    buildErrors(codes, r.h.errorTextFunc(r.req.Options, r.oc)),
 	}
-	writeResponse(h, w, "Write", soapVersion(doc), resp)
+}
+
+// send writes the response. If it cannot be encoded, above all because it
+// exceeds Config.MaxResponseBytes, the reply is reduced to what the client
+// has to know, the result of each write. The fault other operations answer
+// with means that the operation "fails entirely" (§2.6, p.21); here the
+// items have been written, and the client would write them again.
+func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
+	h := r.h
+	resp := r.response()
+	data, err := encodeResponse(h, version, resp)
+	if err != nil {
+		if errors.Is(err, errResponseTooLarge) {
+			h.log.Warn("Write response reduced by a configured limit; the items were written",
+				"operation", "Write", "limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		} else {
+			h.log.Error("encoding the Write response failed; replying with the results only", "error", err.Error())
+		}
+		if r.values != nil {
+			for i := range r.values {
+				if v := &r.values[i]; v.have {
+					*v = writtenValue{problem: "the item was written, but its value is not returned: the response would be too large"}
+					if !errors.Is(err, errResponseTooLarge) {
+						v.problem = "the item was written, but its value is not returned: the response could not be encoded"
+					}
+				}
+			}
+			resp = r.response()
+			data, err = encodeResponse(h, version, resp)
+		}
+	}
+	if err != nil {
+		// The texts are what remains that has no bound. resultsFit made
+		// sure of the rest.
+		resp.Errors = nil
+		for i := range resp.RItemList.Items {
+			if d := &resp.RItemList.Items[i].DiagnosticInfo; *d != nil {
+				*d = new(string)
+			}
+		}
+		data, err = encodeResponse(h, version, resp)
+	}
+	if err != nil {
+		h.metrics.IncRequestError("Write", "response_not_encoded")
+		h.log.Error("the results of a Write could not be sent", "error", err.Error())
+		writeFault(w, version, fault(xmlda.ErrFail,
+			"the write was carried out, but its results could not be returned; read the items to find out what was written"))
+		return
+	}
+	sendResponse(w, version, data)
+}
+
+// resultsFit reports whether a response with nothing but the results of the
+// writes stays below Config.MaxResponseBytes. It is asked before anything is
+// written, when the request can still be refused.
+func (r writeReply) resultsFit(version soap.Version) bool {
+	limit := r.h.cfg.MaxResponseBytes
+	if limit <= 0 {
+		return true
+	}
+	// Encoding costs time, so not for a request that is far from the limit.
+	// Escaping makes at most six bytes of one.
+	const perItem, envelope, escaped = 512, 4096, 6
+	size := int64(envelope + escaped*len(r.req.Options.ClientRequestHandle))
+	for i, it := range r.req.ItemList.Items {
+		size += int64(perItem + escaped*(len(it.ClientItemHandle)+len(r.refs[i].ItemName)+len(r.refs[i].ItemPath)))
+	}
+	if size <= limit {
+		return true
+	}
+	r.results = make([]backend.Result[backend.WriteOutcome], len(r.refs))
+	for i := range r.results {
+		r.results[i].ResultID = xmlda.ErrUnknownItemName // as long as any
+	}
+	resp := r.response()
+	resp.Errors = nil
+	_, err := encodeResponse(r.h, version, resp)
+	return !errors.Is(err, errResponseTooLarge)
 }

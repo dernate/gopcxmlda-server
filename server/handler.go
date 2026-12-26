@@ -858,6 +858,33 @@ const polledRefreshGrace = 5 * time.Second
 // subscription the client is about to be told about) roll that state back
 // instead of leaving it stranded.
 func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
+	data, err := encodeResponse(h, version, resp)
+	if errors.Is(err, errResponseTooLarge) {
+		// E_OUTOFMEMORY, the code every other limit of this server uses
+		// and one that is in the "Faults" table of every operation: the
+		// request was understood, the server declines the resources its
+		// reply would take (§2.6: an operation that fails entirely is
+		// answered with a fault and no other results).
+		h.metrics.IncRequestError(opName, "response_too_large")
+		h.log.Warn("request refused by a configured limit", "operation", opName,
+			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		writeFault(w, version, limitExceededFault(fmt.Sprintf(
+			"the response would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)))
+		return false
+	}
+	if err != nil {
+		h.log.Error("encoding the response failed; replying with a fault instead",
+			"responseType", fmt.Sprintf("%T", resp), "error", err.Error())
+		writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
+		return false
+	}
+	sendResponse(w, version, data)
+	return true
+}
+
+// encodeResponse returns the document of a successful SOAP response, or
+// errResponseTooLarge if it exceeds Config.MaxResponseBytes.
+func encodeResponse[T any](h *Handler, version soap.Version, resp T) ([]byte, error) {
 	// The three namespaces every response element references are declared
 	// once, on the Envelope, and the payload is told so. Each element
 	// declaring its own is correct XML and is what keeps a standalone
@@ -878,29 +905,21 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 	if err == nil {
 		err = enc.Close()
 	}
-	if out.exceeded {
-		// E_OUTOFMEMORY, the code every other limit of this server uses
-		// and one that is in the "Faults" table of every operation: the
-		// request was understood, the server declines the resources its
-		// reply would take (§2.6: an operation that fails entirely is
-		// answered with a fault and no other results).
-		h.metrics.IncRequestError(opName, "response_too_large")
-		h.log.Warn("request refused by a configured limit", "operation", opName,
-			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
-		writeFault(w, version, limitExceededFault(fmt.Sprintf(
-			"the response would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)))
-		return false
+	switch {
+	case out.exceeded:
+		// Whatever the encoder made of it.
+		return nil, errResponseTooLarge
+	case err != nil:
+		return nil, err
 	}
-	if err != nil {
-		h.log.Error("encoding the response failed; replying with a fault instead",
-			"responseType", fmt.Sprintf("%T", resp), "error", err.Error())
-		writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
-		return false
-	}
+	return out.buf.Bytes(), nil
+}
+
+// sendResponse sends a document encodeResponse returned.
+func sendResponse(w http.ResponseWriter, version soap.Version, data []byte) {
 	w.Header().Set("Content-Type", version.ContentType())
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(out.buf.Bytes())
-	return true
+	_, _ = w.Write(data)
 }
 
 // writeFault encodes f as a SOAP Fault response body.

@@ -100,7 +100,19 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 
 			write := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, request("Write", `ReturnValuesOnReply="true"`,
 				`<Items ItemName="NAME" ClientItemHandle="NAME"><Value xsi:type="xsd:int">1</Value></Items>`)))
-			check("Write", write.RItemList.Items, write.Errors)
+			// Here the bad item was written, and a value that cannot be
+			// shown does not change that.
+			if len(write.RItemList.Items) != 2 || len(write.Errors) != 0 {
+				t.Fatalf("Write: %d items and Errors %+v, want 2 and none", len(write.RItemList.Items), write.Errors)
+			}
+			if got := itemByHandle(t, write.RItemList.Items, "bad"); !got.ResultID.IsZero() || got.Value != nil ||
+				got.Quality == nil || !got.Quality.IsBad() ||
+				deref(got.DiagnosticInfo) == "" || strings.Contains(deref(got.DiagnosticInfo), "secret") {
+				t.Errorf("Write: got %+v for the bad item, want the result of the write, no value, and the reason", got)
+			}
+			if good := itemByHandle(t, write.RItemList.Items, "good"); !good.ResultID.IsZero() || good.Value == nil {
+				t.Errorf("Write: the good item was lost: %+v", good)
+			}
 
 			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, request("Subscribe", `ReturnValuesOnReply="true"`, plainItem)))
 			var subItems []xmlda.ItemValue

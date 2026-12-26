@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"runtime"
 	"strings"
@@ -69,8 +70,13 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			write := func(ns string, limit int) (*http.Response, *countingBackend) {
 				w := &countingBackend{}
-				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: w, Writer: w},
-					Config{MaxIdentifierLength: limit, MaxResponseBytes: -1}, nil)
+				// The value comes back from a store, as Write reads it back.
+				store := newTestReader()
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: store,
+					Writer: funcWriter(func(ctx context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+						store.Set(items[0].Ref, items[0].Value)
+						return w.Write(ctx, items)
+					})}, Config{MaxIdentifierLength: limit, MaxResponseBytes: -1}, nil)
 				return postSOAP(t, h, opElement("Write",
 					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="`+ns+`"`,
 					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`)), w
@@ -97,7 +103,9 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 			"array element type": `<Value xsi:type="opc:ArrayOfAnyType"><anyType xsi:type="v:` + long + `">1</anyType></Value>`,
 		} {
 			for limit, want := range map[int]xmlda.ErrorCode{64: xmlda.ErrBadType, -1: {}} {
-				h := newTestHandler(t, amplifyingBackend(), Config{MaxIdentifierLength: limit}, nil)
+				be, _, store := newRWBackend(t)
+				store.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(0))
+				h := newTestHandler(t, be, Config{MaxIdentifierLength: limit}, nil)
 				got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write",
 					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v"`,
 					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`))).RItemList.Items[0]
