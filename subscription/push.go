@@ -3,8 +3,10 @@ package subscription
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -103,9 +105,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 			return
 		}
 		s.setPushed(true)
-		// Buffered, so that this goroutine ends even if drainPush has.
-		reread := make(chan []backend.Result[backend.ItemSample], 1)
-		m.goTracked(func() { reread <- m.rereadWatched(s, items) })
+		reread := m.startReread(s, items)
 		if !m.goTracked(func() {
 			defer stopWatch()
 			defer m.recoverBackgroundPanic("drainPush")
@@ -168,11 +168,29 @@ func discardEvents(ctx context.Context, ch <-chan backend.ChangeEvent) {
 // failed initial WatchItems call already does in startPush.
 //
 // Meanwhile it takes rereadWatched's result from reread, for the items the
-// backend has not sent anything about by then: an event is at least as
-// recent as that read, and must not be followed by an older value.
+// backend has not sent anything about since that read was started: it must
+// not follow an event that may be more recent.
+//
+// The other way round, events that were still on their way when the read
+// was made are dropped (admitEvent), and the items are read once more after
+// one sampling period. If the events merely lagged behind, that read finds
+// nothing new. If their timestamps are what is wrong — a device whose clock
+// is behind the one that stamps its reads — it delivers what they were
+// about.
 func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState,
 	items []*itemState, reread <-chan []backend.Result[backend.ItemSample]) {
 	seen := make(map[backend.ItemRef]bool)
+	var verify clock.Timer
+	var verifyAt <-chan time.Time
+	defer func() {
+		if verify != nil {
+			verify.Stop()
+		}
+	}()
+	arm := func() {
+		verify = m.clock.NewTimer(s.minSamplingRate())
+		verifyAt = verify.C()
+	}
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -185,15 +203,35 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 				}
 				return
 			}
-			if seen != nil {
-				seen[ev.Ref] = true
+			switch dropped := m.handlePushEvent(s, ev, byRef); {
+			case !dropped:
+				if seen != nil {
+					seen[ev.Ref] = true
+				}
+			case verifyAt == nil:
+				arm()
 			}
-			m.handlePushEvent(s, ev, byRef)
 		case results := <-reread:
 			m.applyReread(s, items, results, seen)
 			reread, seen = nil, nil
+			s.rereads.Add(1)
+		case <-verifyAt:
+			if reread != nil {
+				arm()
+				continue
+			}
+			verify, verifyAt = nil, nil
+			reread, seen = m.startReread(s, items), make(map[backend.ItemRef]bool)
 		}
 	}
+}
+
+// startReread runs rereadWatched in the background.
+func (m *Manager) startReread(s *subState, items []*itemState) <-chan []backend.Result[backend.ItemSample] {
+	// Buffered, so that the goroutine ends even if drainPush has.
+	results := make(chan []backend.Result[backend.ItemSample], 1)
+	m.goTracked(func() { results <- m.rereadWatched(s, items) })
+	return results
 }
 
 // rereadWatched reads s's items once more after their watch has been set
@@ -216,12 +254,13 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 }
 
 // applyReread applies rereadWatched's results to every item not in seen.
-// Critical conditions are left out: reporting them is the watch's business,
-// and nothing would take back one it does not know about.
+// Critical conditions are left out, and so are items that have one:
+// reporting them is the watch's business, and nothing would take back one
+// it does not know about.
 func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
 	changed := false
 	for i, res := range results {
-		if i >= len(items) || seen[items[i].ref] || res.ResultID.IsError() {
+		if i >= len(items) || seen[items[i].ref] || res.ResultID.IsError() || !items[i].expectRead(res.Value) {
 			continue
 		}
 		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
@@ -233,16 +272,60 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 	}
 }
 
+// expectRead reports whether a sample obtained by reading a watched item
+// may be applied to it, and if so makes admitEvent hold back what is older.
+func (it *itemState) expectRead(sample backend.ItemSample) bool {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.lastResultID.IsError() || !sample.Timestamp.IsZero() && sample.Timestamp.Before(it.cached.Timestamp) {
+		return false
+	}
+	it.readFloor = sample.Timestamp
+	return true
+}
+
+// admitEvent decides what becomes of an event for it, given that the item
+// has also been read: "values for any specific item must be ordered by time
+// for that item" (§2.5.4, p. 18), but events may lag behind a read.
+//
+// An event older than the last read is dropped. As soon as one is not, the
+// backend has caught up, and the order of its events is its own business
+// again; comparing timestamps any longer would silence an item whose clock
+// is set back. With equal timestamps the event is let through: it may be a
+// later change within the resolution of the clock, and dropping the last
+// one would hide the present value. Without a timestamp there is nothing to
+// go by.
+//
+// If the item has reported an error in the meantime, even an old event says
+// that this is over. The value then is the one read, which is newer.
+func (it *itemState) admitEvent(ev backend.ChangeEvent) (sample backend.ItemSample, ok bool) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	ts := ev.Sample.Timestamp
+	switch {
+	case it.readFloor.IsZero() || ts.IsZero():
+		return ev.Sample, true
+	case !ts.Before(it.readFloor):
+		it.readFloor = time.Time{}
+		return ev.Sample, true
+	case ev.Err == nil && it.lastResultID.IsError():
+		return it.cached, true
+	}
+	return ev.Sample, false
+}
+
 // handlePushEvent processes one backend-supplied ChangeEvent, recovering
 // from any panic inside it: this call reaches into third-party backend
 // data (docs/backend-implementation.md), and this loop's own goroutine has
 // no net/http per-request recover around it, so an unrecovered panic here
 // would otherwise crash the whole process rather than just this one event.
-func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) {
+//
+// It reports whether the event was dropped as older than a read.
+func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) (dropped bool) {
 	defer m.recoverBackgroundPanic("drainPush")
 	its, ok := byRef[ev.Ref]
 	if !ok {
-		return
+		return false
 	}
 	// A broken item watch is reported to the client as that item's
 	// ResultID on the next SubscriptionPolledRefresh, not merely logged:
@@ -260,11 +343,17 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	}
 	changed := false
 	for _, it := range its {
-		if applyUpdateMetered(it, ev.Sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
+		sample, ok := it.admitEvent(ev)
+		if !ok {
+			dropped = true
+			continue
+		}
+		if applyUpdateMetered(it, sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
 			changed = true
 		}
 	}
 	if changed {
 		s.notifyChanged()
 	}
+	return dropped
 }

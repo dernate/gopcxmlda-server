@@ -77,6 +77,8 @@ func (r *exceptionReader) push(t *testing.T, m *Manager, h Handle) {
 	}
 }
 
+func renderSeconds(ts time.Time) string { return fmt.Sprintf("t%v", ts.Sub(testEpoch).Seconds()) }
+
 // refreshAsTable renders a refresh's entries as the specification's table
 // does: "value, t<second>".
 func refreshAsTable(t *testing.T, m *Manager, h Handle, all bool) string {
@@ -93,7 +95,7 @@ func refreshAsTable(t *testing.T, m *Manager, h Handle, all bool) string {
 				continue
 			}
 			v, _ := it.Sample.Value.Float64()
-			cells = append(cells, fmt.Sprintf("%v, t%v", v, it.Sample.Timestamp.Sub(testEpoch).Seconds()))
+			cells = append(cells, fmt.Sprintf("%v, %s", v, renderSeconds(it.Sample.Timestamp)))
 		}
 	}
 	return strings.Join(cells, "; ")

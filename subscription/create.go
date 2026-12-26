@@ -179,6 +179,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				haveLast:              true,
 				last:                  res.Value,
 				cached:                res.Value,
+				readFloor:             res.Value.Timestamp,
 			})
 			if req.ReturnValuesOnReply {
 				itemResult.Sample = res.Value

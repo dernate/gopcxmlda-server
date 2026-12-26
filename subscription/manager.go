@@ -308,6 +308,9 @@ type itemState struct {
 	// ReturnAllItems reports. Its timestamp says when the value was last
 	// checked, not when it last changed (§2.5.5).
 	cached backend.ItemSample
+	// readFloor is set in push mode after a Read: the timestamp it returned,
+	// until the backend's events have caught up with that (admitEvent).
+	readFloor time.Time
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.
@@ -368,6 +371,8 @@ type subState struct {
 	// unchanged up to now; polling, that this engine reads the items. At
 	// most one is set.
 	pushed, polling bool
+	// rereads counts the results of rereadWatched that have been dealt with.
+	rereads atomic.Int32
 
 	// incidents are the reads that hung and are not cleared up yet, testing
 	// says that a test of one is in flight (suspects.go).
