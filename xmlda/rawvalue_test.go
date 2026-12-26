@@ -236,3 +236,35 @@ func TestRawValue_ManyPrefixesStayLinear(t *testing.T) {
 			large, small, float64(large)/float64(small))
 	}
 }
+
+// FuzzRawValue checks the promise of rawvalue.go on arbitrary content: it
+// is refused, or what comes back out is well-formed and says the same.
+func FuzzRawValue(f *testing.F) {
+	f.Add(`xmlns:p="urn:p"`, `<p:a xml:lang="de" k="1"/>text`)
+	f.Add(`xmlns:ext="urn:x"`, `<a xmlns:p="urn:x" p:k="1" ext:l="2"><!-- c --><?pi x?></a>`)
+	f.Add(``, `<a xmlns="urn:x" xsi:type="v:T"><b xmlns=""/></a>`)
+	f.Fuzz(func(t *testing.T, attrs, content string) {
+		var got scopedItems
+		if Decode([]byte(vendorItem(attrs, content)), &got) != nil {
+			return
+		}
+		for _, it := range got.Items {
+			if it.Value == nil || !it.Value.IsUnknown() {
+				continue
+			}
+			out := encodeInResponse(t, *it.Value)
+			if err := checkNamespaceWellFormed([]byte(out)); err != nil {
+				t.Fatalf("%v:\n%s", err, out)
+			}
+			var back struct {
+				Value Value `xml:"Value"`
+			}
+			if err := Decode([]byte(out), &back); err != nil {
+				t.Fatalf("decoding the output: %v\n%s", err, out)
+			}
+			if back.Value.TypeName() != it.Value.TypeName() {
+				t.Fatalf("type became %v, want %v:\n%s", back.Value.TypeName(), it.Value.TypeName(), out)
+			}
+		}
+	})
+}
