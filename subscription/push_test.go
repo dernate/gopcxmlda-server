@@ -167,36 +167,42 @@ func TestPush_ChangeEventError_ReportedThenRecovers(t *testing.T) {
 	pr.Push(backend.ChangeEvent{Ref: ref, Err: errors.New("simulated per-item watch failure")})
 	pr.Push(backend.ChangeEvent{Ref: ref, Sample: backend.ItemSample{Value: xmlda.NewInt32(99), Quality: xmlda.NewGoodQuality()}})
 
+	// Buffering is on, so both events are delivered: the reported failure
+	// first, then the recovery. They are applied one after the other, so a
+	// refresh may come between them; the entries are collected until both
+	// are there.
+	var items []RefreshItemResult
 	deadline := time.Now().Add(2 * time.Second)
-	for {
+	for len(items) < 2 {
 		res2, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
 		if err != nil {
 			t.Fatalf("PolledRefresh: %v", err)
 		}
-		// Buffering is on, so both events are delivered: the reported
-		// failure first, then the recovery.
-		if len(res2.Subscriptions) > 0 && len(res2.Subscriptions[0].Items) == 2 {
-			items := res2.Subscriptions[0].Items
-			if items[0].ResultID.IsZero() {
-				t.Fatalf("first entry: got ResultID %v, want a non-zero code for the failed watch", items[0].ResultID)
-			}
-			if items[0].HaveSample {
-				t.Fatalf("first entry: got HaveSample=true, want no sample alongside a reported failure")
-			}
-			if !items[1].ResultID.IsZero() || !items[1].HaveSample {
-				t.Fatalf("second entry: got (ResultID %v, HaveSample %v), want (zero, true)",
-					items[1].ResultID, items[1].HaveSample)
-			}
-			v, err := items[1].Sample.Value.Int32()
-			if err != nil || v != 99 {
-				t.Fatalf("second entry value: got (%d, %v), want (99, nil)", v, err)
-			}
-			return
+		if len(res2.Subscriptions) > 0 {
+			items = append(items, res2.Subscriptions[0].Items...)
+			continue
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for the error event and the valid push after it: %+v", res2.Subscriptions)
+			t.Fatalf("timed out waiting for the error event and the valid push after it: %+v", items)
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if len(items) != 2 {
+		t.Fatalf("got %d entries, want 2: %+v", len(items), items)
+	}
+	if items[0].ResultID.IsZero() {
+		t.Fatalf("first entry: got ResultID %v, want a non-zero code for the failed watch", items[0].ResultID)
+	}
+	if items[0].HaveSample {
+		t.Fatalf("first entry: got HaveSample=true, want no sample alongside a reported failure")
+	}
+	if !items[1].ResultID.IsZero() || !items[1].HaveSample {
+		t.Fatalf("second entry: got (ResultID %v, HaveSample %v), want (zero, true)",
+			items[1].ResultID, items[1].HaveSample)
+	}
+	v, err := items[1].Sample.Value.Int32()
+	if err != nil || v != 99 {
+		t.Fatalf("second entry value: got (%d, %v), want (99, nil)", v, err)
 	}
 }
 
