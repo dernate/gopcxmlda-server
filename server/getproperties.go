@@ -93,7 +93,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 			ref.ItemPath = *req.ItemPath
 		}
 		refs[i] = ref
-		if err := h.itemIdentifierError(id.ItemName, id.ItemPath, ""); err != nil {
+		if err := h.itemIdentifierError(id.ItemName, id.ItemPath, "", nil); err != nil {
 			results[i].ResultID = xmlda.ItemResultIDFor(err)
 			continue
 		}

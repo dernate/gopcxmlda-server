@@ -35,8 +35,9 @@ type Config struct {
 	// MaxIdentifierLength bounds, in bytes, each string a client sends
 	// that the server stores, passes to the backend as an identifier, or
 	// repeats in its reply: ItemPath, ItemName, ClientItemHandle,
-	// ClientRequestHandle, LocaleID and property names (local name and
-	// namespace each).
+	// ClientRequestHandle, LocaleID, ReqType, property names and the type
+	// names and namespaces a written <Value> refers to. A qualified name
+	// counts as two strings, its local name and its namespace URI.
 	//
 	// MaxRequestBodyBytes does not cover this. An ItemPath given once on
 	// <ItemList> is inherited by every item and, with ReturnItemPath, sent
@@ -44,12 +45,18 @@ type Config struct {
 	// a subscription keeps each item's strings for as long as it lives.
 	//
 	// An over-long string belonging to one item fails that item
-	// (E_INVALIDITEMNAME, E_INVALIDITEMPATH, or E_OUTOFMEMORY for its
-	// ClientItemHandle); one belonging to the whole request fails the
-	// request. A ServerSubHandle needs no limit: one this server did not
-	// issue is an invalid handle whatever its length. Zero applies the
-	// built-in default (1024); a negative value explicitly requests no
-	// limit.
+	// (E_INVALIDITEMNAME, E_INVALIDITEMPATH, E_BADTYPE for a type, or
+	// E_OUTOFMEMORY for its ClientItemHandle); one belonging to the whole
+	// request fails the request.
+	//
+	// Not limited here, but only by MaxRequestBodyBytes: the content of a
+	// <Value>; a ServerSubHandle or ContinuationPoint, since one this
+	// server did not issue is invalid whatever its length; and Browse's
+	// ElementNameFilter and VendorFilter, which reach the backend as sent
+	// and are neither stored nor repeated.
+	//
+	// Zero applies the built-in default (1024); a negative value
+	// explicitly requests no limit.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
 	// while it is being encoded into memory: a reply that would exceed it

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -70,7 +71,9 @@ func (h *Handler) rejectOverlongOptions(w http.ResponseWriter, doc *xmlda.Docume
 // is no such code for a ClientItemHandle; §2.6 names E_OUTOFMEMORY as its
 // example of an item-level error, and it is what this library reports for
 // every other limit.
-func (h *Handler) itemIdentifierError(itemName string, itemPath *string, clientItemHandle string) error {
+// An over-long ReqType names no type this server can convert to, which is
+// E_BADTYPE like any other such name (§3.1.3).
+func (h *Handler) itemIdentifierError(itemName string, itemPath *string, clientItemHandle string, reqType *xmlda.QName) error {
 	switch {
 	case !h.identifierFits(itemName):
 		return h.overlongItemField("ItemName", xmlda.ErrInvalidItemName)
@@ -78,8 +81,66 @@ func (h *Handler) itemIdentifierError(itemName string, itemPath *string, clientI
 		return h.overlongItemField("ItemPath", xmlda.ErrInvalidItemPath)
 	case !h.identifierFits(clientItemHandle):
 		return h.overlongItemField("ClientItemHandle", xmlda.ErrOutOfMemory)
+	case reqType != nil && !h.qnameFits(*reqType):
+		return h.overlongItemField("ReqType", xmlda.ErrBadType)
 	}
 	return nil
+}
+
+// valueIdentifierError checks the names a <Value> to be written refers
+// to: its xsi:type, those of nested elements, an xsd:QName it consists of,
+// and the namespaces its content uses. They are identifiers rather than
+// content — their namespaces can be declared once, on an ancestor, and are
+// written out again with every item. The content itself is not limited
+// here; MaxRequestBodyBytes covers it.
+func (h *Handler) valueIdentifierError(v *xmlda.Value) error {
+	if v == nil || h.valueNamesFit(*v) {
+		return nil
+	}
+	return h.overlongItemField("Value type", xmlda.ErrBadType)
+}
+
+func (h *Handler) valueNamesFit(v xmlda.Value) bool {
+	if !h.qnameFits(v.TypeName()) {
+		return false
+	}
+	// The accessors fail for a value of another kind, which then has
+	// nothing further to check.
+	if raw, err := v.Raw(); err == nil {
+		for prefix, uri := range raw.Namespaces {
+			if !h.identifierFits(prefix) || !h.identifierFits(uri) {
+				return false
+			}
+		}
+	}
+	if q, err := v.QNameValue(); err == nil && !h.qnameFits(q) {
+		return false
+	}
+	if arr, err := v.Array(); err == nil {
+		if elems, err := arr.Any(); err == nil {
+			for _, el := range elems {
+				if !h.valueNamesFit(el) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (h *Handler) qnameFits(q xmlda.QName) bool {
+	return h.identifierFits(q.Local) && h.identifierFits(q.Space)
+}
+
+// ownedQName returns a copy of q for a subscription to keep. A decoded
+// name is a slice of the attribute value it was read from, and so would
+// keep that alive: a megabyte of prefix or white space for a type name of
+// three letters.
+func ownedQName(q *xmlda.QName) *xmlda.QName {
+	if q == nil {
+		return nil
+	}
+	return &xmlda.QName{Space: strings.Clone(q.Space), Local: strings.Clone(q.Local)}
 }
 
 func (h *Handler) overlongItemField(field string, code xmlda.ErrorCode) error {
@@ -94,6 +155,21 @@ func (h *Handler) overlongText(field string) string {
 // means unlimited (see checkItemCount on why zero does not reach here).
 func (h *Handler) identifierFits(s string) bool {
 	return h.cfg.MaxIdentifierLength <= 0 || len(s) <= h.cfg.MaxIdentifierLength
+}
+
+// itemParamStrings lists the strings among the hierarchical parameters
+// (§3.1.1) of a request or item list, for rejectOverlong.
+func itemParamStrings(levels ...xmlda.ItemParams) []clientString {
+	var out []clientString
+	for _, p := range levels {
+		out = append(out, clientString{field: "ItemPath", value: deref(p.ItemPath)})
+		if p.ReqType != nil {
+			out = append(out,
+				clientString{field: "ReqType", value: p.ReqType.Local},
+				clientString{field: "ReqType namespace", value: p.ReqType.Space})
+		}
+	}
+	return out
 }
 
 // propertyNameStrings lists the requested property names for

@@ -37,13 +37,16 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		return
 	}
 	if h.rejectOverlongOptions(w, doc, "Write", req.Options,
-		clientString{field: "ItemPath", value: deref(req.ItemList.Params.ItemPath)}) {
+		itemParamStrings(req.ItemList.Params)...) {
 		return
 	}
 	for i := range req.ItemList.Items {
 		it := &req.ItemList.Items[i]
 		if it.DecodeErr == nil {
-			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.ItemPath, it.ClientItemHandle)
+			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.ItemPath, it.ClientItemHandle, nil)
+		}
+		if it.DecodeErr == nil {
+			it.DecodeErr = h.valueIdentifierError(it.Value)
 		}
 	}
 

@@ -38,14 +38,13 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		return
 	}
 	if h.rejectOverlongOptions(w, doc, "Read", req.Options,
-		clientString{field: "ItemPath", value: deref(req.Params.ItemPath)},
-		clientString{field: "ItemPath", value: deref(req.ItemList.Params.ItemPath)}) {
+		itemParamStrings(req.Params, req.ItemList.Params)...) {
 		return
 	}
 	for i := range req.ItemList.Items {
 		it := &req.ItemList.Items[i]
 		if it.DecodeErr == nil {
-			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle)
+			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle, it.Params.ReqType)
 		}
 	}
 
