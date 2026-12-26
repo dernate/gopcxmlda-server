@@ -164,6 +164,51 @@ func TestServer_UnusableFields(t *testing.T) {
 	}
 }
 
+// bufferRecorder notes the send buffer asked for.
+type bufferRecorder struct {
+	net.Conn
+	size chan int
+}
+
+func (c bufferRecorder) SetWriteBuffer(bytes int) error {
+	c.size <- bytes
+	return nil
+}
+
+type recordingListener struct {
+	net.Listener
+	size chan int
+}
+
+func (l recordingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	return bufferRecorder{c, l.size}, err
+}
+
+// TestServer_SendBuffer: Config.ResponseWriteTimeout names the size, and
+// what it guarantees was measured with it. TLS wraps the connection it has
+// to be set on.
+func TestServer_SendBuffer(t *testing.T) {
+	cert, pool := testCertificate(t)
+	for scheme, cfg := range map[string]*tls.Config{"http": nil, "https": tlsConfig(cert)} {
+		srv := newLifecycleServer(t, "")
+		srv.TLSConfig = cfg
+		ln := recordingListener{listenTCP(t), make(chan int, 10)}
+		go func() { _ = srv.Serve(ln) }()
+		if err := getsStatus(scheme+"://"+ln.Addr().String(), tlsClientConfig(pool)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case size := <-ln.size:
+			if size != 64<<10 {
+				t.Errorf("%s: a send buffer of %d bytes, documented are 64 KiB", scheme, size)
+			}
+		default:
+			t.Errorf("%s: the send buffer was not set", scheme)
+		}
+	}
+}
+
 // TestServer_ShutdownDeadline_ClosesConnections: a request that does not
 // end, or a client that does not take its reply, must not keep its
 // connection beyond the time the application gives Shutdown.

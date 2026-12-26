@@ -78,8 +78,9 @@ type Config struct {
 	// diagnostic texts shorten a namespace; and what a reply repeats counts
 	// towards MaxResponseBytes and MaxBufferedBytes. No longer bounded are
 	// the time this server and the backend spend on a string of megabytes,
-	// once per item that uses it, and what a subscription keeps of its request, up to
-	// MaxRequestBodyBytes for each of MaxConcurrentSubscriptions.
+	// once per item that uses it, and what a subscription keeps of its
+	// request, up to MaxRequestBodyBytes for each of
+	// MaxConcurrentSubscriptions.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
 	// while it is being encoded into memory: a reply that would exceed it
@@ -347,10 +348,11 @@ type Config struct {
 	AllowedOrigins []string
 	// AllowedHosts lists the host names and addresses clients may address
 	// this server by, each as "host", for any port, or "host:port", where
-	// ports 80 and 443 also stand for a Host header without one. A request with another Host header is answered with 403. Empty, the
-	// default, accepts any, because the names a server is reached by are
-	// not known to it and OPC clients often use its IP address. New
-	// refuses wildcards.
+	// ports 80 and 443 also stand for a Host header without one. A request
+	// with another Host header is answered with 403. Empty, the default,
+	// accepts any, because the names a server is reached by are not known
+	// to it and OPC clients often use its IP address. New refuses
+	// wildcards.
 	//
 	// Set it where browsers can reach a server that has no authentication:
 	// an attacker can let a name of their own resolve to this server's

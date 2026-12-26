@@ -102,6 +102,23 @@ func TestMemoryBudget_Responses(t *testing.T) {
 	}
 }
 
+// TestMemoryBudget_FaultHoldsNothing: a client can take the fault as slowly
+// as anything else. The part of the response that did fit must be given up
+// before.
+func TestMemoryBudget_FaultHoldsNothing(t *testing.T) {
+	h, _, _ := budgetHandler(t)
+	h.memory.take(2<<20 + 512<<10)
+	others := h.memory.used.Load()
+	w := &firstWrite{ResponseRecorder: httptest.NewRecorder()}
+	w.do = func() {
+		if used := h.memory.used.Load() - others; used != 0 {
+			t.Errorf("%d bytes are held while the fault is sent", used)
+		}
+	}
+	h.ServeHTTP(w, soapPost(strings.NewReader(readRequestBody([]string{"Big"}))))
+	wantOverload(t, w.Result())
+}
+
 // TestMemoryBudget_Bodies: a body counts for what has arrived of it, not
 // for the length the client announced, and stops counting with the request.
 func TestMemoryBudget_Bodies(t *testing.T) {
@@ -125,7 +142,14 @@ func TestMemoryBudget_Bodies(t *testing.T) {
 	// Doubling its buffer, it holds 256 KiB of the 300 KiB plus allowance.
 	_, _ = io.WriteString(pw, strings.Repeat(" ", 200<<10))
 	_, _ = io.WriteString(pw, " ")
-	wantOverload(t, postSOAP(t, h, strings.Repeat(" ", 250<<10)))
+	other := soapPost(strings.NewReader(strings.Repeat(" ", 250<<10)))
+	other.Header.Set("Content-Type", "application/soap+xml")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, other)
+	if !strings.Contains(w.Body.String(), soap.NS12) {
+		t.Errorf("a SOAP 1.2 client is answered %s", w.Body)
+	}
+	wantOverload(t, w.Result())
 	if n := metrics.count("unknown:memory_budget"); n != 1 {
 		t.Errorf("counted %d times", n)
 	}

@@ -216,6 +216,43 @@ func (s *failingStatus) GetStatus(ctx context.Context, locale string) (backend.S
 
 // TestStats_BackendGoesDown: the first success used to be reported for
 // good, whatever became of the backend.
+// TestStats_ClientHangsUp: a status call that ended because its client has
+// gone says nothing about the backend.
+func TestStats_ClientHangsUp(t *testing.T) {
+	be := &hangupStatus{testStatus: newTestStatus()}
+	h := newTestHandler(t, backend.Backend{Status: be, Reader: newTestReader()}, Config{}, nil)
+	postSOAP(t, h, getStatusRequestBody("c"))
+	before := h.Stats()
+	if !before.BackendReachable {
+		t.Fatal("the backend is not reachable to begin with")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	be.hangUp = cancel
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(getStatusRequestBody("c")))
+	h.ServeHTTP(httptest.NewRecorder(), r.WithContext(ctx))
+	if ctx.Err() == nil {
+		t.Fatal("the client did not hang up")
+	}
+	if after := h.Stats(); after != before {
+		t.Errorf("%+v, want still %+v", after, before)
+	}
+}
+
+// hangupStatus has the client hang up during a call, if hangUp is set.
+type hangupStatus struct {
+	*testStatus
+	hangUp context.CancelFunc
+}
+
+func (s *hangupStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+	if s.hangUp != nil {
+		s.hangUp()
+		<-ctx.Done()
+		return backend.ServerStatus{}, ctx.Err()
+	}
+	return s.testStatus.GetStatus(ctx, locale)
+}
+
 func TestStats_BackendGoesDown(t *testing.T) {
 	for name, request := range map[string]string{
 		"noticed by GetStatus":         getStatusRequestBody("c"),

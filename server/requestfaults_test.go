@@ -256,3 +256,19 @@ func TestMaxIdentifierLength_ProtocolNamespacesAreExempt(t *testing.T) {
 		}
 	}
 }
+
+// TestMustUnderstand_IsLogged: the header names a requirement of the client
+// that only the operator can do something about.
+func TestMustUnderstand_IsLogged(t *testing.T) {
+	log := &recordingLogger{}
+	h, err := New(Deps{Backend: amplifyingBackend(), Logger: log}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	postSOAP(t, h, strings.Replace(getStatusRequestBody("c"), "<SOAP-ENV:Body>",
+		`<SOAP-ENV:Header><x:Security xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1"/></SOAP-ENV:Header><SOAP-ENV:Body>`, 1))
+	if lines := strings.Join(log.Lines(), "\n"); !strings.Contains(lines, "{urn:x}Security") {
+		t.Errorf("the log does not name the header: %q", lines)
+	}
+}

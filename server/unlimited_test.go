@@ -2,11 +2,39 @@ package server
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
+
+// BenchmarkNoIdentifierLimit_LongTypeName is about time, which
+// MaxIdentifierLength < 0 leaves unbounded: the type name of every item is
+// looked up, and its namespace fills the rest of a body of the maximum size.
+//
+// TODO: measure again once Config.MaxItemsPerRequest applies while a
+// request is decoded, which should cap it at 1000 items, and state the
+// result at Config.MaxIdentifierLength.
+func BenchmarkNoIdentifierLimit_LongTypeName(b *testing.B) {
+	const item = `<Items><Value xsi:type="q:-"/></Items>`
+	for _, items := range []int{900, 2000, 20_000} {
+		body := opElement("Write", `ReturnValuesOnReply="false" xmlns:q="`+strings.Repeat("n", 4<<20-items*len(item)-2000)+`"`,
+			`<ItemList>`+strings.Repeat(item, items)+`</ItemList>`)
+		b.Run(strconv.Itoa(items), func(b *testing.B) {
+			h, err := New(Deps{Backend: amplifyingBackend()}, Config{MaxIdentifierLength: -1})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(h.BeginShutdown)
+			b.ReportAllocs()
+			for b.Loop() {
+				h.ServeHTTP(httptest.NewRecorder(), soapPost(strings.NewReader(body)))
+			}
+		})
+	}
+}
 
 // TestNoIdentifierLimit_MemoryStaysBounded: without MaxIdentifierLength a
 // request can use one long namespace URI in each of its items. The URI
