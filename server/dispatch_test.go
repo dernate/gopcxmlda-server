@@ -420,6 +420,27 @@ func TestServeHTTP_MaxConcurrentPolledRefresh_ExcessIsFault(t *testing.T) {
 	}
 }
 
+// TestServeHTTP_OverloadDoesNotCallErrorText: a refused request holds no
+// slot, so nothing would bound how many calls of the hook run at once.
+func TestServeHTTP_OverloadDoesNotCallErrorText(t *testing.T) {
+	be, _, r := newRWBackend(t)
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	calls := 0
+	h := newTestHandler(t, be, Config{MaxConcurrentRequests: 1, MaxConcurrentPolledRefresh: 1,
+		ErrorText: func(xmlda.ErrorCode, string) string { calls++; return "Fehler" }}, clock.Real{})
+	refused := func(what string, sem chan struct{}, body string) {
+		t.Helper()
+		sem <- struct{}{}
+		f := decodeFault(t, postSOAP(t, h, body))
+		<-sem
+		if f == nil || f.Code.Local != "E_OUTOFMEMORY" || !strings.HasPrefix(f.Text, "the server is already processing") || calls != 0 {
+			t.Errorf("%s: got %+v after %d calls of the hook, want the built-in text and none", what, f, calls)
+		}
+	}
+	refused("any request", h.reqSem, readRequestBody([]string{"A"}))
+	refused("long poll", h.pollSem, polledRefreshRequestBody("x", "", 0, true))
+}
+
 // --- the server-state fault matrix is a policy, not a constant ---
 
 // TestServeHTTP_RequiresFaultHook pins the policy hook. xmlda.RequiresFault encodes a

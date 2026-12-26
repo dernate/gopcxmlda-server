@@ -529,8 +529,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// opName is still "unknown" here by construction: admission
 		// control runs before the body is read, which is the point. The
 		// SOAP version is only known from the media type for that reason.
+		//
+		// To dw, past the faultWriter: Config.ErrorText is not asked, as
+		// it would run without a slot, however many requests are refused.
 		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, versionOfContentType(r.Header.Get("Content-Type")), overloadFault("", h.cfg.MaxConcurrentRequests))
+		writeFault(dw, versionOfContentType(r.Header.Get("Content-Type")), overloadFault("", h.cfg.MaxConcurrentRequests))
 		return
 	}
 	defer release()
@@ -644,7 +647,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	releaseOp, ok := h.acquireOperationSlot(opName)
 	if !ok {
 		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, version, overloadFault(opName+" ", h.cfg.MaxConcurrentPolledRefresh))
+		writeFault(dw, version, overloadFault(opName+" ", h.cfg.MaxConcurrentPolledRefresh))
 		return
 	}
 	defer releaseOp()

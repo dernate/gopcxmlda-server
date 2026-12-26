@@ -260,6 +260,12 @@ type Config struct {
 	// a text that says what it means — the built-in one just repeats the
 	// code.
 	//
+	// It is called while the request is being answered and holds its slot,
+	// possibly several times and concurrently with other requests. It is
+	// not called for a request refused by MaxConcurrentRequests or
+	// MaxConcurrentPolledRefresh, whose fault has a fixed English text. If
+	// it panics, that is logged and the built-in text used.
+	//
 	// nil keeps the built-in behavior: xmlda.StandardErrorText, English,
 	// locale-independent.
 	ErrorText func(code xmlda.ErrorCode, locale string) string
