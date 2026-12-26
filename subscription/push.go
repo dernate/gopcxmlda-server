@@ -102,10 +102,13 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 			return
 		}
 		s.setPushed(true)
+		// Buffered, so that this goroutine ends even if drainPush has.
+		reread := make(chan []backend.Result[backend.ItemSample], 1)
+		m.goTracked(func() { reread <- m.rereadWatched(s, items) })
 		if !m.goTracked(func() {
 			defer stopWatch()
 			defer m.recoverBackgroundPanic("drainPush")
-			m.drainPush(s, res.ch, byRef)
+			m.drainPush(s, res.ch, byRef, items, reread)
 		}) {
 			stopWatch()
 		}
@@ -162,7 +165,13 @@ func discardEvents(ctx context.Context, ch <-chan backend.ChangeEvent) {
 // connection dropping, or an error path on its side) falls back to
 // poll-mode instead of silently going stale forever, the same way a
 // failed initial WatchItems call already does in startPush.
-func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) {
+//
+// Meanwhile it takes rereadWatched's result from reread, for the items the
+// backend has not sent anything about by then: an event is at least as
+// recent as that read, and must not be followed by an older value.
+func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState,
+	items []*itemState, reread <-chan []backend.Result[backend.ItemSample]) {
+	seen := make(map[backend.ItemRef]bool)
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -175,8 +184,56 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 				}
 				return
 			}
+			if seen != nil {
+				seen[ev.Ref] = true
+			}
 			m.handlePushEvent(s, ev, byRef)
+		case results := <-reread:
+			m.applyReread(s, items, results, seen)
+			reread, seen = nil, nil
 		}
+	}
+}
+
+// rereadWatched reads s's items once more after their watch has been set
+// up. A change that fell between Subscribe's initial read and the start of
+// the watch is in neither, and backends are not required to send an
+// initial event; without this read, a value that changed in that gap and
+// then stayed was never delivered.
+func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Result[backend.ItemSample] {
+	select {
+	case m.pollSem <- struct{}{}:
+		defer func() { <-m.pollSem }()
+	case <-s.ctx.Done():
+		return nil
+	}
+	readItems := make([]backend.ReadRequestItem, len(items))
+	for i, it := range items {
+		readItems[i] = backend.ReadRequestItem{Ref: it.ref}
+	}
+	results, err := m.readForPoll(s, readItems)
+	if err != nil {
+		m.log.Debug("subscription: reading the watched items failed", "handle", string(s.handle), "error", err.Error())
+		return nil
+	}
+	return results
+}
+
+// applyReread applies rereadWatched's results to every item not in seen.
+// Critical conditions are left out: reporting them is the watch's business,
+// and nothing would take back one it does not know about.
+func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
+	changed := false
+	for i, res := range results {
+		if i >= len(items) || seen[items[i].ref] || res.ResultID.IsError() {
+			continue
+		}
+		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
+			changed = true
+		}
+	}
+	if changed {
+		s.notifyChanged()
 	}
 }
 

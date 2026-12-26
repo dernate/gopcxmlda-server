@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -363,3 +364,101 @@ var errWatchUnavailable = &watchError{}
 type watchError struct{}
 
 func (*watchError) Error() string { return "watch unavailable in this test" }
+
+// gapReader changes its value while WatchItems is being set up, after the
+// initial read and before the watch is in place, and — as
+// backend.ChangeNotifier permits — says nothing about it.
+type gapReader struct {
+	*fakeReader
+	ref      backend.ItemRef
+	ch       chan backend.ChangeEvent
+	onReread func() // runs inside the first Read after WatchItems
+	watching bool
+	readErr  error
+}
+
+func (r *gapReader) WatchItems(context.Context, []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	r.Set(r.ref, xmlda.NewInt32(2))
+	r.watching = true
+	return r.ch, nil
+}
+
+func (r *gapReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	res, err := r.fakeReader.Read(ctx, items)
+	if r.watching {
+		if r.onReread != nil {
+			r.onReread()
+		}
+		if r.readErr != nil {
+			return nil, r.readErr
+		}
+	}
+	return res, err
+}
+
+// TestPush_ChangeBeforeTheWatchIsNotLost: §2.5.1 (p. 12) has a refresh
+// report the changes since the previous one. A change between Subscribe's
+// initial read and the start of the watch was in neither, and if the value
+// then stayed, the client kept the old one for good.
+func TestPush_ChangeBeforeTheWatchIsNotLost(t *testing.T) {
+	ref := backend.ItemRef{ItemName: "Item1"}
+	event := func(v int32) backend.ChangeEvent {
+		return backend.ChangeEvent{Ref: ref, Sample: backend.ItemSample{Value: xmlda.NewInt32(v), Quality: xmlda.NewGoodQuality()}}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(r *gapReader)
+		want  []int32
+	}{
+		{"change in the gap", func(*gapReader) {}, []int32{2}},
+		// The read returned 2, but by the time its result is looked at the
+		// backend has pushed 3: the older reading must not come after it.
+		{"overtaken by an event", func(r *gapReader) { r.onReread = func() { r.ch <- event(3) } }, []int32{3}},
+		// The watch works; a failure of the extra read is no reason to
+		// report the item as broken, as nothing would ever correct that.
+		{"re-read fails", func(r *gapReader) {
+			r.readErr = errors.New("busy")
+			r.onReread = func() { r.ch <- event(4) }
+		}, []int32{4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &gapReader{fakeReader: newFakeReader(), ref: ref, ch: make(chan backend.ChangeEvent)}
+			r.Set(ref, xmlda.NewInt32(1))
+			tc.setup(r)
+			m := newTestManager(r, clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+			defer shutdownManager(t, m)
+			h := createOneItem(t, m, ref, time.Second, true)
+
+			var got []int32
+			for deadline := time.Now().Add(5 * time.Second); len(got) < len(tc.want) && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				got = append(got, drainInts(t, m, h)...)
+			}
+			// Anything wrongly reported on top would follow shortly.
+			time.Sleep(20 * time.Millisecond)
+			got = append(got, drainInts(t, m, h)...)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("reported %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// drainInts returns the int values one refresh reports for h.
+func drainInts(t *testing.T, m *Manager, h Handle) []int32 {
+	t.Helper()
+	res, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{h}})
+	if err != nil {
+		t.Fatalf("PolledRefresh: %v", err)
+	}
+	var out []int32
+	for _, s := range res.Subscriptions {
+		for _, it := range s.Items {
+			if !it.HaveSample {
+				t.Fatalf("an item was reported as broken: %+v", it)
+			}
+			v, _ := it.Sample.Value.Int32()
+			out = append(out, v)
+		}
+	}
+	return out
+}

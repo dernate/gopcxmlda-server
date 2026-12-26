@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +41,13 @@ func (r *deviceReader) Read(_ context.Context, items []backend.ReadRequestItem) 
 // exceptionReader is a deviceReader that pushes its changes.
 type exceptionReader struct {
 	*deviceReader
-	ch chan backend.ChangeEvent
+	ch    chan backend.ChangeEvent
+	reads atomic.Int32
+}
+
+func (r *exceptionReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	defer r.reads.Add(1)
+	return r.deviceReader.Read(ctx, items)
 }
 
 func (r *exceptionReader) WatchItems(context.Context, []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
@@ -130,6 +137,11 @@ func TestPolledRefresh_SpecTimestampTable(t *testing.T) {
 			m := newTestManager(reader, fake, Config{ReapInterval: time.Hour})
 			defer shutdownManager(t, m)
 			h := createOneItem(t, m, tableRef, 2*time.Second, tc.be)
+			// The engine reads once more when the watch is in place; let
+			// that happen at t0, before the device moves on.
+			for tc.exception && ex.reads.Load() < 2 {
+				time.Sleep(100 * time.Microsecond)
+			}
 
 			var got []string
 			for sec := 1; sec <= 10; sec++ {
