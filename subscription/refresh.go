@@ -466,7 +466,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 		overflow := false
 		for _, it := range items {
 			it.mu.Lock()
-			if len(it.buffer) > 0 || it.overflowed || returnAllItems {
+			if len(it.buffer) > 0 || returnAllItems {
 				result.drained = append(result.drained, drainedItem{it, it.buffer, it.overflowed, it.last})
 			}
 			updates := it.buffer

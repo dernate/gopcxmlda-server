@@ -89,6 +89,29 @@ func TestSubscribe_UndeliveredReplyLeavesNoSubscription(t *testing.T) {
 	}
 }
 
+// TestDelivery_OverAWriterWithoutFlush: a middleware may hide net/http's
+// writer. The delivery can then not be confirmed, but has not failed.
+func TestDelivery_OverAWriterWithoutFlush(t *testing.T) {
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, nil)
+	metrics := newCauseMetrics()
+	h.metrics = metrics
+	post := func(w http.ResponseWriter) {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(subscribeRequestBody("A", "c", true)))
+		req.Header.Set("Content-Type", "text/xml")
+		h.ServeHTTP(w, req)
+	}
+	post(struct{ http.ResponseWriter }{httptest.NewRecorder()})
+	if n := h.subs.Count(); n != 1 || len(metrics.causes) != 0 {
+		t.Errorf("%d subscriptions and errors %v, want the subscription and no error", n, metrics.causes)
+	}
+	post(&lossyWriter{ResponseRecorder: httptest.NewRecorder(), flushErr: errors.New("connection reset")})
+	if n := metrics.count("Subscribe:response_not_sent"); n != 1 {
+		t.Errorf("a failed flush was counted %d times as response_not_sent, want once", n)
+	}
+}
+
 // undeliveredSetup returns a handler with one buffering subscription per
 // element of items, which are the names of the item each has.
 func undeliveredSetup(t *testing.T, cfg Config, items ...string) (*Handler, *testReader, *clocktest.Fake, []string) {

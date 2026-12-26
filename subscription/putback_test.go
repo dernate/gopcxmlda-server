@@ -30,7 +30,8 @@ func TestPolledRefreshFunc_PutsBackWhatIsNotDelivered(t *testing.T) {
 		cfg            Config
 		unbuffered     bool
 		deadband       float64
-		all            bool // the refresh that fails is a ReturnAllItems
+		all            bool    // the refresh that fails is a ReturnAllItems
+		delivered      []int32 // by an earlier refresh
 		before, during []int32
 		cancel         bool // the subscription, during the delivery
 		want           string
@@ -49,9 +50,10 @@ func TestPolledRefreshFunc_PutsBackWhatIsNotDelivered(t *testing.T) {
 		"unbuffered":                {unbuffered: true, before: []int32{1, 2}, want: "2"},
 		"unbuffered, something new": {unbuffered: true, before: []int32{1, 2}, during: []int32{3}, want: "3"},
 		// 105 is within 10 % of 100, 112 of 105 but not of 100.
-		"deadband":            {deadband: 10, all: true, before: []int32{100, 105}, during: []int32{112}, want: "100 112"},
-		"deadband, unchanged": {deadband: 10, all: true, before: []int32{100, 105}, want: "100"},
-		"cancelled":           {cfg: Config{MaxTotalBufferedSamples: 9}, before: []int32{1, 2}, cancel: true},
+		"deadband":                       {deadband: 10, all: true, before: []int32{100, 105}, during: []int32{112}, want: "100 112"},
+		"deadband, unchanged":            {deadband: 10, all: true, before: []int32{100, 105}, want: "100"},
+		"deadband, nothing else pending": {deadband: 10, all: true, delivered: []int32{100}, before: []int32{105}, during: []int32{112}, want: "112"},
+		"cancelled":                      {cfg: Config{MaxTotalBufferedSamples: 9}, before: []int32{1, 2}, cancel: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, fake, metrics := newFakeReader(), clocktest.New(testEpoch), &dropCounter{Metrics: telemetry.NoopMetrics()}
@@ -75,6 +77,11 @@ func TestPolledRefreshFunc_PutsBackWhatIsNotDelivered(t *testing.T) {
 				}
 			}
 
+			if feed(tc.delivered); tc.delivered != nil {
+				if _, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{h}}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			feed(tc.before)
 			err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}, ReturnAllItems: tc.all}, func(*RefreshResult) bool {
 				feed(tc.during)

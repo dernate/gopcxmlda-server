@@ -221,6 +221,9 @@ func TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality(t *testing.T) {
 		if hasValue := it.ItemValue.Value != nil; hasValue != returnValues {
 			t.Errorf("ReturnValuesOnReply=%v but value present = %v", returnValues, hasValue)
 		}
+		if refreshed, _ := refresh(t, h, got.ServerSubHandle, true); strings.Contains(refreshed, "S_UNSUPPORTEDRATE") {
+			t.Errorf("the answer to the Subscribe is repeated as a condition of the value: %s", refreshed)
+		}
 		if !returnValues && strings.Contains(raw, "<Quality") {
 			t.Errorf("a quality was sent although no item values were requested: %s", raw)
 		}
