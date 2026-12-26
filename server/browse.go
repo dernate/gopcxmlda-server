@@ -176,7 +176,6 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		Elements:          elements,
 		Errors:            buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	resp.Result.RevisedLocaleID = h.localeUsed(oc, req.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	writeResponse(h, w, "Browse", soapVersion(doc), resp)
 }
 

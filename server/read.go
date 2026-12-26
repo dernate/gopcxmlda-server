@@ -160,6 +160,5 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	resp.Result.RevisedLocaleID = h.localeUsed(oc, req.Options.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	writeResponse(h, w, "Read", soapVersion(doc), resp)
 }

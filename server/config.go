@@ -249,9 +249,10 @@ type Config struct {
 	// response's Errors list and in SOAP faults. It receives the code and
 	// the locale the server resolved for the request (the default one for a
 	// request that cannot be read), and should return
-	// xmlda.StandardErrorText, or "", for codes it does not handle. If none
-	// of the texts in a response comes from it, ReplyBase.RevisedLocaleID
-	// names English, the language of the built-in texts.
+	// xmlda.StandardErrorText, or "", for codes it does not handle. That
+	// text is in English, whatever locale the response names, so a server
+	// that lists other SupportedLocaleIDs needs this function; a locale it
+	// has no text for is logged once.
 	//
 	// The specification asks for exactly this (§2.6: "The XML-DA server
 	// should also return the error text for the LocaleID specified in the

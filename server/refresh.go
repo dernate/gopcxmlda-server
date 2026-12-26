@@ -119,7 +119,6 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		RItemList:               rItemLists,
 		Errors:                  buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	resp.Result.RevisedLocaleID = h.localeUsed(oc, req.Options.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	writeResponse(h, w, "SubscriptionPolledRefresh", soapVersion(doc), resp)
 }
 

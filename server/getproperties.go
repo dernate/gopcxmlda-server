@@ -180,7 +180,6 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		PropertyLists: lists,
 		Errors:        buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	resp.Result.RevisedLocaleID = h.localeUsed(oc, req.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	writeResponse(h, w, "GetProperties", soapVersion(doc), resp)
 }
 

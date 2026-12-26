@@ -181,73 +181,116 @@ func TestCodeWithoutNamespace_IsLoggedOnce(t *testing.T) {
 	// However many a backend makes up, neither the log nor the memory of
 	// what was logged grows with them.
 	log.lines = nil
-	for i := range 10 * maxLoggedCodes {
+	for i := range 10 * maxLogged {
 		h.noteCode(odd("E_" + strings.Repeat("x", i)))
 	}
-	if n := len(log.Lines()); n > maxLoggedCodes || len(h.loggedCodes) > maxLoggedCodes {
-		t.Errorf("%d lines logged and %d codes kept, want at most %d", n, len(h.loggedCodes), maxLoggedCodes)
+	if n := len(log.Lines()); n > maxLogged || len(h.loggedCodes.seen) > maxLogged {
+		t.Errorf("%d lines logged and %d codes kept, want at most %d", n, len(h.loggedCodes.seen), maxLogged)
 	}
 }
 
-// TestRevisedLocaleID_IsTheLocaleUsed: "the server should set the
-// RevisedLocaleID ... to indicate what locale was actually used if it
-// differs from the requested locale" (§2.4, p.11). A server that lists
-// German but has only the built-in English texts does not answer in German.
-func TestRevisedLocaleID_IsTheLocaleUsed(t *testing.T) {
-	german := func(code xmlda.ErrorCode, locale string) string {
-		if locale == "de-DE" && code == xmlda.ErrUnknownItemName {
-			return "Unbekannt"
-		}
-		return xmlda.StandardErrorText(code)
-	}
+// TestRevisedLocaleID_IsTheNegotiatedLocale: the locale selected for the
+// request (§2.4, p.11), and nothing else. A client that sees another one
+// takes its locale for unsupported, so it must not come and go with the
+// items of a request, and it must be one that GetStatus lists.
+func TestRevisedLocaleID_IsTheNegotiatedLocale(t *testing.T) {
+	german := func(xmlda.ErrorCode, string) string { return "Fehler" }
 	both := []string{"de-DE", "en-US"}
 	for name, tc := range map[string]struct {
 		hook      func(xmlda.ErrorCode, string) string
 		supported []string
 		requested string
-		items     []string
 		want      string
 	}{
-		"text in German":         {german, both, "de-DE", []string{"unknown"}, "de-DE"},
-		"one text in German":     {german, both, "de-DE", []string{"unknown", "vendor error"}, "de-DE"},
-		"no German text for it":  {german, both, "de-DE", []string{"vendor error"}, "en-US"},
-		"no hook":                {nil, both, "de-DE", []string{"unknown"}, "en-US"},
-		"no text at all":         {nil, both, "de-DE", []string{"fine"}, "de-DE"},
-		"English not listed":     {nil, []string{"de-DE"}, "de-DE", []string{"unknown"}, "en"},
-		"English requested":      {nil, []string{"de-DE", "en-GB"}, "en-GB", []string{"unknown"}, "en-GB"},
-		"no locales":             {nil, nil, "de-DE", []string{"unknown"}, ""},
-		"none requested":         {nil, both, "", []string{"unknown"}, "de-DE"}, // "must return its default locale"
-		"invariant locale first": {nil, []string{"en-US", ""}, "", []string{"fine"}, "en-US"},
+		"text in German":         {german, both, "de-DE", "de-DE"},
+		"no hook":                {nil, both, "de-DE", "de-DE"},
+		"nothing from the hook":  {standardTextHook, both, "de-DE", "de-DE"},
+		"English not listed":     {nil, []string{"de-DE"}, "de-DE", "de-DE"},
+		"not supported":          {nil, both, "fr-FR", "de-DE"},
+		"no locales":             {nil, nil, "de-DE", ""},
+		"none requested":         {nil, both, "", "de-DE"}, // "must return its default locale"
+		"invariant locale first": {nil, []string{"en-US", ""}, "", "en-US"},
+	} {
+		for _, items := range [][]string{{"fine"}, {"fine", "unknown"}, {"vendor error"}} {
+			for _, errorText := range []string{"true", "false"} {
+				t.Run(name+"/"+strings.Join(items, "+")+"/ReturnErrorText="+errorText, func(t *testing.T) {
+					st := newTestStatus()
+					st.SetLocales(tc.supported)
+					b := conditionBackend{}
+					h := newTestHandler(t, backend.Backend{Status: st, Reader: b, Writer: b, Browser: &testBrowser{},
+						Properties: funcProperties(func(reqs []backend.PropertyRequest) []backend.Result[[]backend.Property] {
+							out := make([]backend.Result[[]backend.Property], len(reqs))
+							for i, r := range reqs {
+								out[i].ResultID = b.sample(r.Ref.ItemName).ResultID
+							}
+							return out
+						})}, Config{ErrorText: tc.hook}, nil)
+					var list, ids strings.Builder
+					for _, n := range items {
+						list.WriteString(writeItem(n, intValue))
+						ids.WriteString(`<ItemIDs ItemName="` + n + `"/>`)
+					}
+					attrs := `LocaleID="` + tc.requested + `" ReturnErrorText="` + errorText + `"`
+					body := `<Options ` + attrs + `/><ItemList>` + list.String() + `</ItemList>`
+					check := func(op, got string) {
+						t.Helper()
+						if got != tc.want {
+							t.Errorf("%s: RevisedLocaleID %q, want %q", op, got, tc.want)
+						}
+					}
+					check("Read", decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "", body))).Result.RevisedLocaleID)
+					check("Write", decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", "", body))).Result.RevisedLocaleID)
+					sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, body)))
+					check("Subscribe", sub.Result.RevisedLocaleID)
+					if sub.ServerSubHandle != "" {
+						check("SubscriptionPolledRefresh", decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, opElement("SubscriptionPolledRefresh",
+							`ReturnAllItems="true"`, `<Options `+attrs+`/><ServerSubHandles>`+sub.ServerSubHandle+`</ServerSubHandles>`))).Result.RevisedLocaleID)
+					}
+					check("Browse", decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, opElement("Browse", attrs, ""))).Result.RevisedLocaleID)
+					check("GetProperties", decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", attrs, ids.String()))).Result.RevisedLocaleID)
+				})
+			}
+		}
+	}
+}
+
+// TestMissingErrorText_IsLoggedOnce: only the operator can do something
+// about texts that are in English although the server offers other locales.
+func TestMissingErrorText_IsLoggedOnce(t *testing.T) {
+	partly := func(code xmlda.ErrorCode, locale string) string {
+		if locale == "de-DE" {
+			return "Fehler"
+		}
+		return xmlda.StandardErrorText(code)
+	}
+	for name, tc := range map[string]struct {
+		hook func(xmlda.ErrorCode, string) string
+		want []string // locales
+	}{
+		"no hook":              {nil, []string{"de-DE", "fr-FR"}},
+		"hook for one of them": {partly, []string{"fr-FR"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := newTestStatus()
-			st.SetLocales(tc.supported)
-			b := conditionBackend{}
-			h := newTestHandler(t, backend.Backend{Status: st, Reader: b, Writer: b,
-				Properties: funcProperties(func(reqs []backend.PropertyRequest) []backend.Result[[]backend.Property] {
-					out := make([]backend.Result[[]backend.Property], len(reqs))
-					for i, r := range reqs {
-						out[i].ResultID = b.sample(r.Ref.ItemName).ResultID
-					}
-					return out
-				})}, Config{ErrorText: tc.hook}, nil)
-			var items, ids strings.Builder
-			for _, n := range tc.items {
-				items.WriteString(writeItem(n, intValue))
-				ids.WriteString(`<ItemIDs ItemName="` + n + `"/>`)
-			}
-			list := `<Options LocaleID="` + tc.requested + `"/><ItemList>` + items.String() + `</ItemList>`
-			check := func(op, got string) {
-				t.Helper()
-				if got != tc.want {
-					t.Errorf("%s: RevisedLocaleID %q, want %q", op, got, tc.want)
+			st.SetLocales([]string{"en-US", "de-DE", "fr-FR"})
+			h, log := newLoggedHandler(t, backend.Backend{Status: st, Reader: conditionBackend{}})
+			h.cfg.ErrorText = tc.hook
+			for range 2 {
+				for _, locale := range []string{"", "en-US", "de-DE", "fr-FR"} {
+					options := `<Options LocaleID="` + locale + `"/>`
+					postSOAP(t, h, opElement("Read", "", options+`<ItemList><Items ItemName="unknown"/></ItemList>`))
+					postSOAP(t, h, opElement("Read", "", options)) // a fault
 				}
 			}
-			check("Read", decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "", list))).Result.RevisedLocaleID)
-			check("Write", decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", "", list))).Result.RevisedLocaleID)
-			check("Subscribe", decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "", list))).Result.RevisedLocaleID)
-			check("GetProperties", decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties",
-				`ReturnErrorText="true" LocaleID="`+tc.requested+`"`, ids.String()))).Result.RevisedLocaleID)
+			lines := log.Lines()
+			if len(lines) != len(tc.want) {
+				t.Fatalf("logged %q, want one line for each of %v", lines, tc.want)
+			}
+			for i, locale := range tc.want {
+				if !strings.HasPrefix(lines[i], "WARN ") || !strings.Contains(lines[i], "Config.ErrorText") || !strings.HasSuffix(lines[i], "locale "+locale) {
+					t.Errorf("logged %q, want a warning about %s", lines[i], locale)
+				}
+			}
 		})
 	}
 }

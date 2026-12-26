@@ -67,9 +67,9 @@ type Handler struct {
 	// locales are the SupportedLocaleIDs the backend last reported, nil
 	// before it did; see faultWriter.
 	locales atomic.Pointer[[]string]
-	// loggedCodes are the codes noteCode has logged.
-	loggedCodesMu sync.Mutex
-	loggedCodes   map[string]bool
+	// loggedCodes and loggedLocales are what noteCode and noteUntranslated
+	// have logged.
+	loggedCodes, loggedLocales onceEach
 
 	// cpKey authenticates Browse continuation points. Generated per
 	// Handler and never persisted — see continuation.go.

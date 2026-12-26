@@ -268,7 +268,6 @@ func (r writeReply) response() xmlda.WriteResponse {
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, r.h.errorTextFunc(r.req.Options, r.oc)),
 	}
-	resp.Result.RevisedLocaleID = r.h.localeUsed(r.oc, r.req.Options.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	return resp
 }
 

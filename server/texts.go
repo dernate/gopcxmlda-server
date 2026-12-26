@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -13,12 +14,14 @@ import (
 // supplied one, else the built-in English one. It is never blank, because
 // "for each OPCError there will be a Text element" (§3.1.9, p.37).
 func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
+	builtIn := builtInText(code)
 	if h.cfg.ErrorText != nil {
-		if text := h.cfg.ErrorText(code, locale); text != "" {
+		if text := h.cfg.ErrorText(code, locale); text != "" && text != builtIn {
 			return text
 		}
 	}
-	return builtInText(code)
+	h.noteUntranslated(locale)
+	return builtIn
 }
 
 // builtInText is the English text for code, whatever code it is.
@@ -32,8 +35,29 @@ func builtInText(code xmlda.ErrorCode) string {
 	return "A vendor-specific error occurred: " + code.Local + "."
 }
 
-// maxLoggedCodes bounds what noteCode remembers and logs.
-const maxLoggedCodes = 32
+// onceEach remembers for what something has been logged.
+type onceEach struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+// maxLogged bounds what an onceEach remembers and lets through; the keys come
+// from the backend.
+const maxLogged = 32
+
+// first reports whether it is called with key for the first time.
+func (o *onceEach) first(key string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.seen[key] || len(o.seen) >= maxLogged {
+		return false
+	}
+	if o.seen == nil {
+		o.seen = map[string]bool{}
+	}
+	o.seen[key] = true
+	return true
+}
 
 // noteCode logs, once for each code, a result code of the backend that has
 // no namespace. Vendor codes "must be qualified with a vendor-specific
@@ -41,47 +65,21 @@ const maxLoggedCodes = 32
 // OPC Foundation's. It is passed on as it is, since nobody but the backend
 // knows what it was meant to be.
 func (h *Handler) noteCode(code xmlda.ErrorCode) {
-	if code.Space != "" || code.IsZero() {
-		return
+	if code.Space == "" && !code.IsZero() && h.loggedCodes.first(code.Local) {
+		h.log.Warn("the backend returned a result code without a namespace; clients will take it for one of OPC XML-DA's own",
+			"code", code.Local)
 	}
-	h.loggedCodesMu.Lock()
-	defer h.loggedCodesMu.Unlock()
-	if h.loggedCodes[code.Local] || len(h.loggedCodes) >= maxLoggedCodes {
-		return
-	}
-	if h.loggedCodes == nil {
-		h.loggedCodes = map[string]bool{}
-	}
-	h.loggedCodes[code.Local] = true
-	h.log.Warn("the backend returned a result code without a namespace; clients will take it for one of OPC XML-DA's own",
-		"code", code.Local)
 }
 
-// localeUsed returns the RevisedLocaleID for a response with these Errors:
-// revised, the locale chosen for the request, unless their texts are not in
-// it. RevisedLocaleID is there "to indicate what locale was actually used if
-// it differs from the requested locale" (§2.4, p.11), and the built-in texts
-// are English, whatever locales the backend says it supports.
-//
-// A request that names no locale is told the default one, which p.11
-// requires without exception. One text in the revised locale is enough to
-// call that the one used; the hook documents the built-in text as what to
-// return for codes it does not cover.
-func (h *Handler) localeUsed(oc opContext, requested, revised string, errs xmlda.Errors) string {
-	if requested == "" || revised == "" || len(errs) == 0 || isEnglish(revised) {
-		return revised
+// noteUntranslated logs, once for each locale, that a built-in text goes out
+// under a locale that is not English. RevisedLocaleID still names the locale,
+// since that is the one negotiated for the request (§2.4, p.11), whose
+// values the backend may well have localized.
+func (h *Handler) noteUntranslated(locale string) {
+	if locale != "" && !isEnglish(locale) && h.loggedLocales.first(locale) {
+		h.log.Warn("the backend supports a locale that Config.ErrorText supplies no text for; error texts are sent in English",
+			"locale", locale)
 	}
-	for _, e := range errs {
-		if e.Text != builtInText(e.ID) {
-			return revised
-		}
-	}
-	for _, s := range oc.status.SupportedLocaleIDs {
-		if isEnglish(s) {
-			return s
-		}
-	}
-	return "en"
 }
 
 func isEnglish(locale string) bool {
