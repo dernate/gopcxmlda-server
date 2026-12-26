@@ -166,6 +166,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				reqType:               it.ReqType,
 				haveLast:              true,
 				last:                  res.Value,
+				cached:                res.Value,
 			})
 			if req.ReturnValuesOnReply {
 				itemResult.Sample = res.Value

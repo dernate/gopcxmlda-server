@@ -687,11 +687,13 @@ func TestPolledRefresh_ReturnAllItemsIncludesBufferedValues(t *testing.T) {
 		t.Fatalf("got %d subscription results, want 1", len(rr.Subscriptions))
 	}
 	items := rr.Subscriptions[0].Items
-	// Three buffered entries plus the current value.
-	if len(items) != 4 {
-		t.Fatalf("got %d entries, want 3 buffered values plus the current one: %+v", len(items), items)
+	// The newest buffered entry is the current value: §2.5.5's table (p. 20,
+	// ReturnAllItems with buffering) lists it once, "5, t4" at t4 and
+	// "10, t9; 5, t10" at t10.
+	if len(items) != 3 {
+		t.Fatalf("got %d entries, want the 3 buffered values, the last of which is the current one: %+v", len(items), items)
 	}
-	want := []int32{10, 20, 30, 30}
+	want := []int32{10, 20, 30}
 	for i, w := range want {
 		if !items[i].HaveSample {
 			t.Fatalf("entry %d carries no sample", i)

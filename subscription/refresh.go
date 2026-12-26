@@ -288,7 +288,7 @@ func allClosed(callCtx context.Context, chans []<-chan struct{}) <-chan struct{}
 }
 
 // snapshotResult drains each subscription's changed/buffered items (or,
-// if returnAllItems, every item's last known value) into a RefreshResult.
+// if returnAllItems, every item's current value) into a RefreshResult.
 //
 // A subscription cancelled while this very call was blocked (ctx.Err() !=
 // nil) is reported in InvalidHandles, exactly as a handle that was
@@ -308,78 +308,29 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 		}
 		s.mu.Lock()
 		items := append([]*itemState(nil), s.items...)
+		pushed := s.pushed
 		s.mu.Unlock()
 
 		var itemResults []RefreshItemResult
 		overflow := false
 		for _, it := range items {
 			it.mu.Lock()
-			switch {
-			case returnAllItems:
-				// "The server will wait the HoldTime but then return with
-				// all current values (and any buffered values if
-				// EnableBuffering)" — §3.6.1. The buffered entries come
-				// first, in the order they were recorded, so the client
-				// still sees the history it asked to have buffered;
-				// discarding them here (the previous behavior) meant one
-				// ReturnAllItems poll silently threw away everything
-				// EnableBuffering had collected.
-				if it.enableBuffering {
-					for _, u := range it.buffer {
-						itemResults = append(itemResults, RefreshItemResult{
-							Ref:              it.ref,
-							ClientItemHandle: it.clientItemHandle,
-							ReqType:          it.reqType,
-							Sample:           u.sample,
-							HaveSample:       u.haveSample,
-							ResultID:         u.resultID,
-							DiagnosticInfo:   u.diagnosticInfo,
-						})
-					}
-				}
-				// An item currently in an abnormal condition reports that
-				// condition, not its stale last value dressed up as
-				// current: ReturnAllItems asks for every item's state, and
-				// "unreadable" is that state.
-				// IsError, not "non-zero": an S_ code accompanies a usable
-				// value rather than replacing it (§2.6), so an item whose
-				// current condition is S_CLAMP must still report its value
-				// here — see applyUpdate for the same distinction.
-				switch {
-				case it.lastResultID.IsError():
-					itemResults = append(itemResults, RefreshItemResult{
-						Ref:              it.ref,
-						ClientItemHandle: it.clientItemHandle,
-						ReqType:          it.reqType,
-						ResultID:         it.lastResultID,
-						DiagnosticInfo:   it.lastDiagnosticInfo,
-					})
-				case it.haveLast:
-					itemResults = append(itemResults, RefreshItemResult{
-						Ref:              it.ref,
-						ClientItemHandle: it.clientItemHandle,
-						ReqType:          it.reqType,
-						Sample:           it.last,
-						HaveSample:       true,
-						ResultID:         it.lastResultID,
-						DiagnosticInfo:   it.lastDiagnosticInfo,
-					})
-				}
-				m.releaseItemBuffer(it)
-			case len(it.buffer) > 0:
-				for _, u := range it.buffer {
-					itemResults = append(itemResults, RefreshItemResult{
-						Ref:              it.ref,
-						ClientItemHandle: it.clientItemHandle,
-						ReqType:          it.reqType,
-						Sample:           u.sample,
-						HaveSample:       u.haveSample,
-						ResultID:         u.resultID,
-						DiagnosticInfo:   u.diagnosticInfo,
-					})
-				}
-				m.releaseItemBuffer(it)
+			updates := it.buffer
+			if returnAllItems {
+				updates = it.withCurrent(pushed, m.clock.Now())
 			}
+			for _, u := range updates {
+				itemResults = append(itemResults, RefreshItemResult{
+					Ref:              it.ref,
+					ClientItemHandle: it.clientItemHandle,
+					ReqType:          it.reqType,
+					Sample:           u.sample,
+					HaveSample:       u.haveSample,
+					ResultID:         u.resultID,
+					DiagnosticInfo:   u.diagnosticInfo,
+				})
+			}
+			m.releaseItemBuffer(it)
 			if it.overflowed {
 				overflow = true
 				it.overflowed = false
@@ -397,6 +348,48 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 		}
 	}
 	return result
+}
+
+// withCurrent returns what a ReturnAllItems refresh reports for it: "all
+// current values (and any buffered values if EnableBuffering)" (§3.6.1),
+// each once and each with the timestamp §2.5.5's table gives it. it.mu
+// must be held.
+//
+//   - A sampled item reports its latest sample, whose timestamp has moved
+//     on with every poll even if the value has not ("10, t8").
+//   - An exception-based item that changed reports the change with its own
+//     timestamp ("3, t3"); one that did not reports its last value with the
+//     present time ("1, t2"), as a Read would.
+//   - With EnableBuffering, the changes recorded since the last refresh
+//     come first. The newest of them normally IS the current value and is
+//     not repeated; it is followed by the current one only where the two
+//     differ, which is when a deadband suppressed the latest movement.
+func (it *itemState) withCurrent(pushed bool, now time.Time) []update {
+	current := update{resultID: it.lastResultID, diagnosticInfo: it.lastDiagnosticInfo}
+	// An item currently in an abnormal condition reports that condition,
+	// not its stale last value dressed up as current. IsError, not
+	// "non-zero": an S_ code accompanies a usable value (§2.6).
+	if !it.lastResultID.IsError() {
+		if !it.haveLast {
+			return it.buffer
+		}
+		current.haveSample, current.sample = true, it.cached
+		if pushed && len(it.buffer) == 0 {
+			current.sample.Timestamp = now
+		}
+		// The client now has this value, so the next change is measured
+		// from it.
+		it.last = it.cached
+	}
+	if !it.enableBuffering || len(it.buffer) == 0 {
+		return []update{current}
+	}
+	newest := it.buffer[len(it.buffer)-1]
+	if newest.resultID == current.resultID && newest.haveSample == current.haveSample &&
+		(!newest.haveSample || !sampleChanged(newest.sample, current.sample, 0)) {
+		return it.buffer
+	}
+	return append(it.buffer[:len(it.buffer):len(it.buffer)], current)
 }
 
 // releaseItemBuffer empties it's delivered buffer and returns its slots to

@@ -101,6 +101,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 			m.startPolling(s)
 			return
 		}
+		s.setPushed(true)
 		if !m.goTracked(func() {
 			defer stopWatch()
 			defer m.recoverBackgroundPanic("drainPush")

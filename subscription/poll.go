@@ -30,9 +30,16 @@ func (m *Manager) startRefreshing(ctx context.Context, s *subState) {
 // for s: every item is first due one tick of the fastest item's rate from
 // now, and on its own revisedSamplingRate grid from there on.
 func (m *Manager) startPolling(s *subState) {
+	s.setPushed(false)
 	in := s.minSamplingRate()
 	s.setFirstDue(m.clock.Now().Add(in))
 	m.schedulePoll(s, in)
+}
+
+func (s *subState) setPushed(pushed bool) {
+	s.mu.Lock()
+	s.pushed = pushed
+	s.mu.Unlock()
 }
 
 // setFirstDue places every item's first sample at first.
@@ -395,6 +402,7 @@ func applyUpdateMetered(it *itemState, sample backend.ItemSample, resultID xmlda
 			it.last = sample
 		}
 		it.haveLast = true
+		it.cached = sample
 		u = update{sample: sample, haveSample: true, resultID: resultID, diagnosticInfo: diagnosticInfo}
 	}
 	it.lastResultID = resultID

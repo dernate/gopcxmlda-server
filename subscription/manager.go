@@ -295,8 +295,17 @@ type itemState struct {
 	// (and last keeps the last good sample) across an abnormal condition,
 	// so recovering from one is evaluated against the last value the
 	// client actually saw rather than against a synthetic blank.
+	//
+	// last is the reference a new sample is compared with to decide
+	// whether it is a change, and what a deadband is measured from. It is
+	// therefore NOT necessarily the item's present value; cached is.
 	haveLast bool
 	last     backend.ItemSample
+	// cached is the most recent good sample, whether or not it counted as
+	// a change — the specification's "cache value" (§2.5.4), which is what
+	// ReturnAllItems reports. Its timestamp says when the value was last
+	// checked, not when it last changed (§2.5.5).
+	cached backend.ItemSample
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.
@@ -344,6 +353,10 @@ type subState struct {
 	// terminated subscription is not kept reachable until its next tick
 	// (see schedulePoll/stopPolling in poll.go). nil in push mode.
 	timer clock.Timer
+	// pushed reports that the backend is delivering changes by itself
+	// (push mode), so that an item without a new event is known to be
+	// unchanged up to now. False while polling.
+	pushed bool
 
 	// readGate allows this subscription one abandoned poll read at a time
 	// (and rare retries while it is stuck), so a dead device costs one
