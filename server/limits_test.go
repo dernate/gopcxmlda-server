@@ -103,9 +103,11 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		attr string
 		want xmlda.ErrorCode
 	}{
-		"ItemName":         {`ItemName="` + long + `"`, xmlda.ErrInvalidItemName},
-		"ItemPath":         {`ItemName="A" ItemPath="` + long + `"`, xmlda.ErrInvalidItemPath},
-		"ClientItemHandle": {`ItemName="A" ClientItemHandle="` + long + `"`, xmlda.ErrOutOfMemory},
+		"ItemName":          {`ItemName="` + long + `"`, xmlda.ErrInvalidItemName},
+		"ItemPath":          {`ItemName="A" ItemPath="` + long + `"`, xmlda.ErrInvalidItemPath},
+		"ClientItemHandle":  {`ItemName="A" ClientItemHandle="` + long + `"`, xmlda.ErrOutOfMemory},
+		"ReqType":           {`ItemName="A" ReqType="xsd:` + long + `"`, xmlda.ErrBadType},
+		"ReqType namespace": {`ItemName="A" xmlns:v="` + long + `" ReqType="v:t"`, xmlda.ErrBadType},
 	}
 	good := `ItemName="` + fits + `" ItemPath="` + fits + `"`
 	goodWithHandle := good + ` ClientItemHandle="` + fits + `"`
@@ -124,7 +126,7 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		newHandler := func(t *testing.T) (*Handler, *countingBackend) {
 			cb := &countingBackend{}
 			return newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: cb, Writer: cb, Properties: cb},
-				Config{MaxIdentifierLength: 64}, nil), cb
+				Config{MaxIdentifierLength: 64, MaxResponseBytes: -1}, nil), cb
 		}
 		checkForwarded := func(t *testing.T, cb *countingBackend) {
 			t.Helper()
@@ -139,13 +141,15 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 			check(t, got.RItemList.Items[0].ResultID, got.RItemList.Items[1].ResultID)
 			checkForwarded(t, cb)
 		})
-		t.Run("Write/"+name, func(t *testing.T) {
-			h, cb := newHandler(t)
-			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="false"`,
-				`<ItemList><Items `+tc.attr+`>`+val+`</Items><Items `+goodWithHandle+`>`+val+`</Items></ItemList>`)))
-			check(t, got.RItemList.Items[0].ResultID, got.RItemList.Items[1].ResultID)
-			checkForwarded(t, cb)
-		})
+		if !strings.HasPrefix(name, "ReqType") { // a Write item has none
+			t.Run("Write/"+name, func(t *testing.T) {
+				h, cb := newHandler(t)
+				got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="false"`,
+					`<ItemList><Items `+tc.attr+`>`+val+`</Items><Items `+goodWithHandle+`>`+val+`</Items></ItemList>`)))
+				check(t, got.RItemList.Items[0].ResultID, got.RItemList.Items[1].ResultID)
+				checkForwarded(t, cb)
+			})
+		}
 		t.Run("Subscribe/"+name, func(t *testing.T) {
 			h, cb := newHandler(t)
 			got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
@@ -153,8 +157,8 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 			check(t, got.RItemList.Items[0].ItemValue.ResultID, got.RItemList.Items[1].ItemValue.ResultID)
 			checkForwarded(t, cb)
 		})
-		if name == "ClientItemHandle" {
-			continue // GetProperties' ItemIDs carry none
+		if name != "ItemName" && name != "ItemPath" {
+			continue // GetProperties' ItemIDs carry nothing else
 		}
 		t.Run("GetProperties/"+name, func(t *testing.T) {
 			h, cb := newHandler(t)
@@ -185,40 +189,97 @@ func (c *countingBackend) GetProperties(ctx context.Context, reqs []backend.Prop
 }
 
 // TestOverlongRequestString_Faults covers every string that belongs to a
-// request as a whole, for each of the eight operations.
+// request as a whole, for each of the eight operations: one byte over the
+// limit is refused with a text naming the field, and exactly at the limit
+// the same request is served. MaxResponseBytes is off, so that only the
+// check under test can produce the fault.
 func TestOverlongRequestString_Faults(t *testing.T) {
-	long := strings.Repeat("x", 65)
+	const limit = 64
 	const item = `<ItemList><Items ItemName="A"/></ItemList>`
-	const writeItem = `<ItemList><Items ItemName="A"><Value xsi:type="xsd:int">1</Value></Items></ItemList>`
-	type tc struct{ name, body, want string }
-	var cases []tc
-	add := func(name, body, want string) { cases = append(cases, tc{name, body, want}) }
-	for _, attr := range []string{"ClientRequestHandle", "LocaleID"} {
-		a := attr + `="` + long + `"`
-		opt := `<Options ` + a + `/>`
-		add("GetStatus/"+attr, opElement("GetStatus", a, ""), "E_OUTOFMEMORY")
-		add("Read/"+attr, opElement("Read", "", opt+item), "E_OUTOFMEMORY")
-		add("Write/"+attr, opElement("Write", `ReturnValuesOnReply="false"`, opt+writeItem), "E_OUTOFMEMORY")
-		add("Subscribe/"+attr, opElement("Subscribe", `ReturnValuesOnReply="false"`, opt+item), "E_OUTOFMEMORY")
-		add("SubscriptionPolledRefresh/"+attr, opElement("SubscriptionPolledRefresh", "", opt+`<ServerSubHandles>x</ServerSubHandles>`), "E_OUTOFMEMORY")
-		add("Browse/"+attr, opElement("Browse", a, ""), "E_OUTOFMEMORY")
-		add("GetProperties/"+attr, opElement("GetProperties", a, `<ItemIDs ItemName="A"/>`), "E_OUTOFMEMORY")
+	const writeItems = `<Items ItemName="A"><Value xsi:type="xsd:int">1</Value></Items>`
+	const noValues = `ReturnValuesOnReply="false"`
+	inList := func(attr, items string) string { return `<ItemList ` + attr + `>` + items + `</ItemList>` }
+
+	type tc struct {
+		name, field, code string
+		body              func(s string) string
+		// refused is set where a string at the limit is still not a
+		// request that can succeed, for an unrelated reason.
+		refused string
 	}
-	add("SubscriptionCancel/ClientRequestHandle",
-		opElement("SubscriptionCancel", `ServerSubHandle="x" ClientRequestHandle="`+long+`"`, ""), "E_OUTOFMEMORY")
-	add("Browse/ItemName", opElement("Browse", `ItemName="`+long+`"`, ""), "E_INVALIDITEMNAME")
-	add("Browse/ItemPath", opElement("Browse", `ItemPath="`+long+`"`, ""), "E_INVALIDITEMPATH")
-	add("Browse/PropertyNames", opElement("Browse", "", `<PropertyNames>`+long+`</PropertyNames>`), "E_OUTOFMEMORY")
+	var cases []tc
+	add := func(name, field, code string, body func(s string) string) {
+		cases = append(cases, tc{name: name, field: field, code: code, body: body})
+	}
+	const oom = "E_OUTOFMEMORY"
+
+	for _, attr := range []string{"ClientRequestHandle", "LocaleID"} {
+		a := func(s string) string { return attr + `="` + s + `"` }
+		opt := func(s string) string { return `<Options ` + a(s) + `/>` }
+		add("GetStatus/"+attr, attr, oom, func(s string) string { return opElement("GetStatus", a(s), "") })
+		add("Read/"+attr, attr, oom, func(s string) string { return opElement("Read", "", opt(s)+item) })
+		add("Write/"+attr, attr, oom, func(s string) string { return opElement("Write", noValues, opt(s)+inList("", writeItems)) })
+		add("Subscribe/"+attr, attr, oom, func(s string) string { return opElement("Subscribe", noValues, opt(s)+item) })
+		cases = append(cases, tc{"SubscriptionPolledRefresh/" + attr, attr, oom, func(s string) string {
+			return opElement("SubscriptionPolledRefresh", "", opt(s)+`<ServerSubHandles>x</ServerSubHandles>`)
+		}, "E_NOSUBSCRIPTION"})
+		add("Browse/"+attr, attr, oom, func(s string) string { return opElement("Browse", a(s), "") })
+		add("GetProperties/"+attr, attr, oom, func(s string) string { return opElement("GetProperties", a(s), `<ItemIDs ItemName="A"/>`) })
+	}
+	add("SubscriptionCancel/ClientRequestHandle", "ClientRequestHandle", oom, func(s string) string {
+		return opElement("SubscriptionCancel", `ServerSubHandle="x" ClientRequestHandle="`+s+`"`, "")
+	})
+
+	// The hierarchical parameters, each at both levels it can be given on.
+	for field, attr := range map[string]func(s string) string{
+		"ItemPath":          func(s string) string { return `ItemPath="` + s + `"` },
+		"ReqType":           func(s string) string { return `ReqType="xsd:` + s + `"` },
+		"ReqType namespace": func(s string) string { return `xmlns:v="` + s + `" ReqType="v:t"` },
+	} {
+		add("Read/request "+field, field, oom, func(s string) string { return opElement("Read", attr(s), item) })
+		add("Read/list "+field, field, oom, func(s string) string { return opElement("Read", "", inList(attr(s), `<Items ItemName="A"/>`)) })
+		add("Subscribe/request "+field, field, oom, func(s string) string { return opElement("Subscribe", noValues+" "+attr(s), item) })
+		add("Subscribe/list "+field, field, oom, func(s string) string {
+			return opElement("Subscribe", noValues, inList(attr(s), `<Items ItemName="A"/>`))
+		})
+	}
+	add("Write/list ItemPath", "ItemPath", oom, func(s string) string {
+		return opElement("Write", noValues, inList(`ItemPath="`+s+`"`, writeItems))
+	})
+	add("GetProperties/ItemPath", "ItemPath", oom, func(s string) string {
+		return opElement("GetProperties", `ItemPath="`+s+`"`, `<ItemIDs ItemName="A"/>`)
+	})
+	add("Browse/ItemName", "ItemName", "E_INVALIDITEMNAME", func(s string) string { return opElement("Browse", `ItemName="`+s+`"`, "") })
+	add("Browse/ItemPath", "ItemPath", "E_INVALIDITEMPATH", func(s string) string { return opElement("Browse", `ItemPath="`+s+`"`, "") })
+
+	for op, inner := range map[string]string{"Browse": "", "GetProperties": `<ItemIDs ItemName="A"/>`} {
+		add(op+"/PropertyNames", "PropertyNames", oom, func(s string) string {
+			return opElement(op, "", inner+`<PropertyNames>`+s+`</PropertyNames>`)
+		})
+		add(op+"/PropertyNames namespace", "PropertyNames namespace", oom, func(s string) string {
+			return opElement(op, `xmlns:v="`+s+`"`, inner+`<PropertyNames>v:n</PropertyNames>`)
+		})
+	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			h := newTestHandler(t, amplifyingBackend(), Config{MaxIdentifierLength: 64}, nil)
-			f := decodeFault(t, postSOAP(t, h, c.body))
-			if f == nil || f.Code.Local != c.want {
-				t.Fatalf("got %+v, want an %s fault", f, c.want)
+			h := newTestHandler(t, amplifyingBackend(), Config{MaxIdentifierLength: limit, MaxResponseBytes: -1}, nil)
+
+			long := strings.Repeat("x", limit+1)
+			f := decodeFault(t, postSOAP(t, h, c.body(long)))
+			if f == nil || f.Code.Local != c.code || !strings.HasPrefix(f.Text, c.field+" is longer than") {
+				t.Fatalf("got %+v, want an %s fault about %s", f, c.code, c.field)
 			}
 			if strings.Contains(f.Text, long) {
 				t.Error("the fault repeats the string it rejected")
+			}
+
+			f = decodeFault(t, postSOAP(t, h, c.body(strings.Repeat("x", limit))))
+			switch {
+			case c.refused == "" && f != nil:
+				t.Errorf("exactly at the limit: got %+v, want no fault", f)
+			case c.refused != "" && (f == nil || f.Code.Local != c.refused):
+				t.Errorf("exactly at the limit: got %+v, want %s", f, c.refused)
 			}
 		})
 	}
