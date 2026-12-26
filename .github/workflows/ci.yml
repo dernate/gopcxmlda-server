@@ -15,10 +15,17 @@ name: CI
 # that gates every push.
 #
 # Verified against each action's action.yml before bumping: the inputs
-# used here still exist (setup-go's go-version-file and cache;
+# used here still exist (setup-go's go-version, check-latest and cache;
 # golangci-lint-action's version and working-directory), and checkout is
 # invoked with no inputs at all. setup-go v6 also requires a runner
 # >= v2.327.1, which GitHub-hosted runners always satisfy.
+#
+# The go line in the go.mod files is the minimum a user of the library
+# needs, not what CI runs: patch releases carry standard library security
+# fixes, so every job takes the newest patch of its Go line
+# (check-latest) instead of go-version-file. The test jobs cover both
+# 1.26.x and 1.27.x, as does govulncheck; lint and schema-validate run on
+# 1.26.x only.
 
 on:
   push:
@@ -29,6 +36,11 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    strategy:
+      # One Go line failing must not hide the other one's result.
+      fail-fast: false
+      matrix:
+        go-version: ['1.26.x', '1.27.x']
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -36,7 +48,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.go-version }}
+          check-latest: true
           # The library itself depends on nothing outside the standard
           # library, so there is no go.sum for setup-go to key a cache
           # on. Left at the default it logs "Restore cache failed:
@@ -74,7 +87,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: '1.26.x'
+          check-latest: true
           # The library itself depends on nothing outside the standard
           # library, so there is no go.sum for setup-go to key a cache
           # on. Left at the default it logs "Restore cache failed:
@@ -107,6 +121,11 @@ jobs:
 
   client-integration-test:
     runs-on: ubuntu-latest
+    strategy:
+      # One Go line failing must not hide the other one's result.
+      fail-fast: false
+      matrix:
+        go-version: ['1.26.x', '1.27.x']
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -114,7 +133,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: test/clientintegration/go.mod
+          go-version: ${{ matrix.go-version }}
+          check-latest: true
 
       - name: Test against real gopcxmlda client (in-process)
         working-directory: test/clientintegration
@@ -122,6 +142,11 @@ jobs:
 
   docker-integration-test:
     runs-on: ubuntu-latest
+    strategy:
+      # One Go line failing must not hide the other one's result.
+      fail-fast: false
+      matrix:
+        go-version: ['1.26.x', '1.27.x']
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -129,7 +154,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: test/dockerintegration/go.mod
+          go-version: ${{ matrix.go-version }}
+          check-latest: true
 
       # Covers the per-operation test, the sustained-load soak test (which
       # runs for DOCKERINTEGRATION_SOAK, default 30s, and is what
@@ -148,6 +174,43 @@ jobs:
         working-directory: test/dockerintegration
         timeout-minutes: 75
         run: go test -timeout 70m ./...
+
+  # Known vulnerabilities reachable from any of the three modules, tests
+  # included. A finding fails the job. govulncheck is built with the Go
+  # version it analyses: one built with an older Go cannot read a newer
+  # standard library.
+  govulncheck:
+    runs-on: ubuntu-latest
+    strategy:
+      # One Go line failing must not hide the other one's result.
+      fail-fast: false
+      matrix:
+        go-version: ['1.26.x', '1.27.x']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go-version }}
+          check-latest: true
+          # No go.sum at the root to key a cache on; see build-and-test.
+          cache: false
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      - name: Check for vulnerabilities (root module)
+        run: govulncheck -test ./...
+
+      - name: Check for vulnerabilities (test/clientintegration)
+        working-directory: test/clientintegration
+        run: govulncheck -test ./...
+
+      - name: Check for vulnerabilities (test/dockerintegration)
+        working-directory: test/dockerintegration
+        run: govulncheck -test ./...
 
   # go vet in build-and-test catches a narrow, high-confidence set. This
   # job adds the checks that vet does not make: errcheck (an unhandled
@@ -168,7 +231,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: '1.26.x'
+          check-latest: true
           # The library itself depends on nothing outside the standard
           # library, so there is no go.sum for setup-go to key a cache
           # on. Left at the default it logs "Restore cache failed:
@@ -177,6 +241,19 @@ jobs:
           # is. The two test/ modules below do have dependencies and do
           # cache.
           cache: false
+
+      # -diff changes nothing: it prints what tidy would change and fails
+      # if that is anything.
+      - name: Check that go.mod and go.sum are tidy (root module)
+        run: go mod tidy -diff
+
+      - name: Check that go.mod and go.sum are tidy (test/clientintegration)
+        working-directory: test/clientintegration
+        run: go mod tidy -diff
+
+      - name: Check that go.mod and go.sum are tidy (test/dockerintegration)
+        working-directory: test/dockerintegration
+        run: go mod tidy -diff
 
       - name: Lint (root module)
         uses: golangci/golangci-lint-action@v9

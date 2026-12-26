@@ -55,7 +55,7 @@ import (
 // not in parallel: two of them write the same items and assert the
 // round trip, so concurrent runs would race over Speed and Label.
 func TestForeignClients_DriveEveryOperation(t *testing.T) {
-	testcontainers.SkipIfProviderIsNotHealthy(t)
+	requireDocker(t)
 	ctx := context.Background()
 
 	net, err := tcnetwork.New(ctx)

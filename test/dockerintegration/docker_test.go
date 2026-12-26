@@ -15,24 +15,77 @@
 // testcontainers-go dependency doesn't leak into a test suite that
 // otherwise needs nothing but the real client.
 //
-// Requires a working Docker daemon. If none is reachable, the test is
-// skipped rather than failed — see testcontainers.SkipIfProviderIsNotHealthy.
+// Requires a reachable Docker daemon. Without one these tests fail rather
+// than skip — see requireDocker.
 package dockerintegration
 
 import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dernate/gopcxmlda"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
+
+// requireDocker fails the test when no Docker daemon is reachable.
+//
+// Not testcontainers.SkipIfProviderIsNotHealthy: a skipped test still
+// leaves "go test" reporting "ok", so a run in which nothing here executed
+// looks exactly like one in which everything passed.
+func requireDocker(t *testing.T) {
+	t.Helper()
+	const need = "these tests need a reachable Docker daemon " +
+		"(a rootless one can be named with DOCKER_HOST=unix:///run/user/<uid>/docker.sock)"
+
+	// An explicitly named daemon has to answer itself. testcontainers would
+	// otherwise fall back to whatever other socket it can find, and run the
+	// tests against a daemon nobody asked for.
+	if host := os.Getenv("DOCKER_HOST"); host != "" {
+		if err := pingDockerHost(); err != nil {
+			t.Fatalf("%s: DOCKER_HOST=%s: %v", need, host, err)
+		}
+	}
+
+	// testcontainers panics, rather than returning an error, when it finds
+	// no Docker host at all.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("%s: %v", need, r)
+		}
+	}()
+
+	provider, err := testcontainers.ProviderDocker.GetProvider()
+	if err != nil {
+		t.Fatalf("%s: %v", need, err)
+	}
+	if err := provider.Health(context.Background()); err != nil {
+		t.Fatalf("%s: %v", need, err)
+	}
+}
+
+// pingDockerHost asks the daemon named by the DOCKER_HOST environment
+// variable, and no other, whether it is there.
+func pingDockerHost() error {
+	cli, err := client.New(client.FromEnv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cli.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err = cli.Ping(ctx, client.PingOptions{})
+	return err
+}
 
 // newDockerServer builds the image from test/dockerintegration/Dockerfile
 // (build context is the repository root, two levels up from this test
@@ -51,7 +104,7 @@ func newDockerServer(t *testing.T) *gopcxmlda.Server {
 // panicked while it was under load.
 func newDockerServerWithContainer(t *testing.T) (*gopcxmlda.Server, testcontainers.Container) {
 	t.Helper()
-	testcontainers.SkipIfProviderIsNotHealthy(t)
+	requireDocker(t)
 
 	ctx := context.Background()
 	req := testcontainers.ContainerRequest{
