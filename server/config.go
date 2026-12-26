@@ -74,8 +74,8 @@ type Config struct {
 	// the operation has run, so a Write answered this way HAS been
 	// carried out; set it well above the largest reply the deployment
 	// legitimately produces. A SubscriptionPolledRefresh over the limit is
-	// first reduced to the latest value of each item, with
-	// DataBufferOverflow set; if it is answered with the fault even so, no
+	// first reduced by leaving out the oldest changes, down to the latest
+	// value of each item, with DataBufferOverflow set; if it is answered with the fault even so, no
 	// buffered change is lost. Zero applies the built-in default
 	// (32 MiB); a negative value explicitly requests no limit.
 	MaxResponseBytes int64

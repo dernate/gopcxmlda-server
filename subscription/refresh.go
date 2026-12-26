@@ -78,46 +78,7 @@ type RefreshResult struct {
 	Subscriptions      []RefreshSubscriptionResult
 
 	drained []drainedItem // to be put back if r is not delivered
-	purged  int           // changes given up by KeepLatest
-}
-
-// KeepLatest reduces r to the last entry of each item, for a reply that has
-// no room for all of them. It reports false, leaving r as it is, if there is
-// nothing to leave out.
-//
-// It is what the specification provides for changes that cannot all be kept
-// "due to resource limitations" (§3.6.2 p. 65): the most recent one of each
-// item is delivered, DataBufferOverflow is set, and the items that lost
-// others carry xmlda.SuccessDataQueueOverflow, unless their last entry has a
-// condition of its own to report.
-func (r *RefreshResult) KeepLatest() bool {
-	purged := 0
-	for i := range r.Subscriptions {
-		items := r.Subscriptions[i].Items
-		var kept []RefreshItemResult
-		for first := 0; first < len(items); {
-			last := first
-			for last+1 < len(items) && items[last+1].item == items[first].item {
-				last++
-			}
-			e := items[last]
-			if last > first {
-				purged += last - first
-				if e.ResultID.IsZero() {
-					e.ResultID = xmlda.SuccessDataQueueOverflow
-				}
-			}
-			kept = append(kept, e)
-			first = last + 1
-		}
-		r.Subscriptions[i].Items = kept
-	}
-	if purged == 0 {
-		return false
-	}
-	r.purged += purged
-	r.DataBufferOverflow = true
-	return true
+	purged  int           // changes left out by Reduce
 }
 
 // PolledRefresh is PolledRefreshFunc for a caller that cannot fail to

@@ -124,9 +124,9 @@ func TestPolledRefreshFunc_PutsBackWhatIsNotDelivered(t *testing.T) {
 	}
 }
 
-// TestKeepLatest: only what a delivered reply left out counts as dropped,
+// TestReduce_ToTheLatest: only what a delivered reply left out counts as dropped,
 // and a condition is not hidden by the overflow mark.
-func TestKeepLatest(t *testing.T) {
+func TestReduce_ToTheLatest(t *testing.T) {
 	r, fake, metrics := newFakeReader(), clocktest.New(testEpoch), &dropCounter{Metrics: telemetry.NoopMetrics()}
 	m := NewManager(backend.Backend{Reader: r}, fake, nil, metrics, Config{ReapInterval: time.Hour})
 	t.Cleanup(func() { shutdownManager(t, m) })
@@ -146,8 +146,9 @@ func TestKeepLatest(t *testing.T) {
 
 	for _, delivered := range []bool{false, true} {
 		err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}}, func(res *RefreshResult) bool {
-			if !res.KeepLatest() || res.KeepLatest() {
-				t.Error("KeepLatest must have an effect once")
+			size := func(RefreshItemResult) int64 { return 1 }
+			if !res.Reduce(0, size) || res.Reduce(0, size) {
+				t.Error("Reduce must have an effect once")
 			}
 			got := map[string]xmlda.ErrorCode{}
 			for _, it := range res.Subscriptions[0].Items {

@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/soap"
@@ -92,8 +94,8 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 
 // deliverRefresh sends res and reports whether the client got it.
 //
-// A reply that would exceed Config.MaxResponseBytes is reduced to the
-// latest value of each item. A fault instead would hit the same client
+// A reply that would exceed Config.MaxResponseBytes is made to fit by
+// leaving out the oldest changes. A fault instead would hit the same client
 // again at its next poll, and at every one after that, while the changes it
 // waits for pile up; DataBufferOverflow is the specification's way to say
 // that there were more than the server's resources allow (§3.6.2 p. 65),
@@ -105,11 +107,20 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 	const opName = "SubscriptionPolledRefresh"
 	resp := h.refreshResponse(res, opts, oc)
 	out, err := encodeResponse(h, version, resp)
-	if errors.Is(err, errResponseTooLarge) && res.KeepLatest() {
-		h.log.Warn("reply reduced to the latest value of each item by a configured limit", "operation", opName,
-			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
-		resp = h.refreshResponse(res, opts, oc)
-		out, err = encodeResponse(h, version, resp)
+	if errors.Is(err, errResponseTooLarge) {
+		// The second attempt, with only the latest value of each item, is for
+		// the case that the estimate of the first was too low.
+		for _, room := range []int64{h.roomForItems(version, resp, h.errorTextFunc(opts, oc)), 0} {
+			if !res.Reduce(room, h.refreshItemSize(opts)) {
+				continue
+			}
+			resp = h.refreshResponse(res, opts, oc)
+			if out, err = encodeResponse(h, version, resp); err == nil {
+				h.log.Warn("reply reduced by a configured limit, the oldest changes are left out", "operation", opName,
+					"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+				break
+			}
+		}
 	}
 	if err != nil {
 		refuseResponse(h, w, opName, version, resp, err, ", even with only the latest value of each item; "+
@@ -117,6 +128,54 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 		return false
 	}
 	return sendConfirmed(ctx, w, version, out)
+}
+
+// roomForItems returns how many bytes of Config.MaxResponseBytes are left
+// for the items of a reduced resp.
+func (h *Handler) roomForItems(version soap.Version, resp xmlda.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) int64 {
+	lists := make([]xmlda.SubscriptionPolledRefreshReplyItemList, len(resp.RItemList))
+	for i, l := range resp.RItemList {
+		lists[i].SubscriptionHandle = l.SubscriptionHandle
+	}
+	resp.RItemList = lists
+	resp.Errors = slices.Concat(resp.Errors, buildErrors([]xmlda.ErrorCode{xmlda.SuccessDataQueueOverflow}, textOf))
+	out, err := encodeResponse(h, version, resp)
+	if err != nil {
+		return 0
+	}
+	// ReplyTime is set anew and varies in length.
+	return h.cfg.MaxResponseBytes - int64(out.buf.Len()) - 16
+}
+
+// refreshItemSize returns a function that measures an item in a reply.
+func (h *Handler) refreshItemSize(opts xmlda.RequestOptions) func(subscription.RefreshItemResult) int64 {
+	return func(it subscription.RefreshItemResult) int64 {
+		var n byteCounter
+		enc := xml.NewEncoder(&n)
+		defer xmlda.DeclareAncestorNamespaces(enc, xmlda.ResponseNamespaces())()
+		// An item that cannot be encoded makes the whole reply fail.
+		_ = enc.EncodeElement(h.refreshItem(it, opts), xml.StartElement{Name: xml.Name{Local: "Items"}})
+		return int64(n)
+	}
+}
+
+// byteCounter is an io.Writer that only counts.
+type byteCounter int64
+
+func (n *byteCounter) Write(p []byte) (int, error) {
+	*n += byteCounter(len(p))
+	return len(p), nil
+}
+
+// refreshItem converts one changed item to its wire form.
+func (h *Handler) refreshItem(it subscription.RefreshItemResult, opts xmlda.RequestOptions) xmlda.ItemValue {
+	// HaveSample, not a hardcoded true: an entry reporting an abnormal
+	// condition (ResultID set) carries no sample, and building a wire Value
+	// from its blank one produced a Good-quality, typeless value that then
+	// failed to encode — turning one failing item into a whole-operation
+	// E_FAIL for the entire subscription.
+	sample, haveSample, resultID := applyReqType(it.Sample, it.HaveSample, it.ResultID, it.ReqType)
+	return h.buildItemValue(it.Ref, it.ClientItemHandle, sample, haveSample, resultID, it.DiagnosticInfo, opts)
 }
 
 // refreshResponse converts res to its wire form.
@@ -136,15 +195,7 @@ func (h *Handler) refreshResponse(res *subscription.RefreshResult, opts xmlda.Re
 	for _, subRes := range res.Subscriptions {
 		items := make([]xmlda.ItemValue, len(subRes.Items))
 		for i, it := range subRes.Items {
-			// HaveSample, not a hardcoded true: an entry reporting an
-			// abnormal condition (ResultID set) carries no sample, and
-			// building a wire Value from its blank one produced a
-			// Good-quality, typeless value that then failed to encode —
-			// turning one failing item into a whole-operation E_FAIL for
-			// the entire subscription.
-			sample, haveSample, resultID := applyReqType(it.Sample, it.HaveSample, it.ResultID, it.ReqType)
-			items[i] = h.buildItemValue(it.Ref, it.ClientItemHandle, sample, haveSample, resultID,
-				it.DiagnosticInfo, opts)
+			items[i] = h.refreshItem(it, opts)
 			codes = append(codes, items[i].ResultID)
 		}
 		rItemLists = append(rItemLists, xmlda.SubscriptionPolledRefreshReplyItemList{

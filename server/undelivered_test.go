@@ -214,8 +214,8 @@ func TestPolledRefresh_ReplyOverTheLimitIsReduced(t *testing.T) {
 				fake.Advance(time.Second)
 			}
 			got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody(all, handles...)))
-			if s := texts(t, got); s != "!tB" || !got.DataBufferOverflow {
-				t.Errorf("got %q (overflow %v), want the latest values, only A's marked: \"!tB\"", s, got.DataBufferOverflow)
+			if s := texts(t, got); s != "!opqrstB" || !got.DataBufferOverflow {
+				t.Errorf("got %q (overflow %v), want as many of A's latest values as fit, and only A marked", s, got.DataBufferOverflow)
 			}
 			if len(got.Errors) != 1 || got.Errors[0].ID != xmlda.SuccessDataQueueOverflow {
 				t.Errorf("Errors = %+v, want S_DATAQUEUEOVERFLOW", got.Errors)
