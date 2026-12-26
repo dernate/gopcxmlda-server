@@ -326,3 +326,52 @@ func TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry(t *testing.T) {
 		t.Errorf("Errors = %+v without an invalid handle", got.Errors)
 	}
 }
+
+// slowStatus is a testStatus whose GetStatus can be made to hang.
+type slowStatus struct {
+	*testStatus
+	gate *hangGate
+}
+
+func (s *slowStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+	s.gate.pass()
+	return s.testStatus.GetStatus(ctx, locale)
+}
+
+// TestHandlePolledRefresh_ReportsTheStateAtReply: ReplyBase's ServerState
+// is "the current state of the server" (§3.1.8 p. 36), but a long poll
+// answered with the one from before its hold, up to two minutes old.
+func TestHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
+	for _, hang := range []bool{false, true} {
+		st := &slowStatus{newTestStatus(), newHangGate(t)}
+		r := newTestReader()
+		r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
+		h := newTestHandler(t, backend.Backend{Status: st, Reader: r},
+			Config{ReapInterval: time.Hour, StatusCacheTTL: time.Millisecond}, nil)
+		sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
+
+		hold := time.Now().Add(300 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+		time.AfterFunc(100*time.Millisecond, func() {
+			st.SetState(xmlda.ServerStateCommFault)
+			st.gate.Set(hang)
+		})
+		start := time.Now()
+		got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t,
+			postSOAP(t, h, polledRefreshRequestBody(sub.ServerSubHandle, hold, 0, true)))
+		want := xmlda.ServerStateCommFault
+		if hang {
+			// The data must not be held back, let alone lost, over the
+			// question what state the server is in.
+			want = xmlda.ServerStateRunning
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("a stuck GetStatus delayed the reply by %v", d)
+			}
+		}
+		if got.Result.ServerState != want {
+			t.Errorf("GetStatus hanging=%v: ServerState = %q, want %q", hang, got.Result.ServerState, want)
+		}
+		if len(got.RItemList) != 1 {
+			t.Errorf("GetStatus hanging=%v: got %d RItemLists, want 1", hang, len(got.RItemList))
+		}
+	}
+}
