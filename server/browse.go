@@ -73,6 +73,18 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	if requested > 0 && (maxElements <= 0 || requested < maxElements) {
 		maxElements = requested
 	}
+	// PropertyNames multiplies with the elements: 1000 names on 5000
+	// elements are five million properties. GetProperties refuses such a
+	// product; here a smaller page does the job without refusing anything,
+	// since §3.8.1 lets the server return a continuation point "at a value
+	// less than MaxElementsReturned". The budget is a full page on which
+	// every element carries every standard property, so only a request for
+	// more names than that is affected.
+	if names := len(req.PropertyNames); !req.ReturnAllProperties && h.cfg.MaxBrowseElements > 0 &&
+		names > len(standardPropertyIDs) {
+		page := max(1, h.cfg.MaxBrowseElements*len(standardPropertyIDs)/names)
+		maxElements = min(maxElements, page)
+	}
 
 	breq := backend.BrowseRequest{
 		Ref:                  ref,

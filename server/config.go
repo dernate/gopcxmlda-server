@@ -147,8 +147,11 @@ type Config struct {
 	// (MaxElementsReturned=0 means "no limit"), and the whole response is
 	// assembled in memory before anything is written. A truncated result
 	// is reported with MoreElements=true, so a client can page through it
-	// normally. Zero applies the built-in default (5000); a negative value
-	// explicitly requests no limit.
+	// normally. A Browse naming more properties than the specification
+	// defines (17) gets proportionally smaller pages, so that elements
+	// times properties stays within what a full page of standard
+	// properties amounts to. Zero applies the built-in default (5000); a
+	// negative value explicitly requests no limit.
 	MaxBrowseElements int
 	// MaxTotalSubscribedItems bounds the number of subscribed items across
 	// all subscriptions at once. Without it, MaxConcurrentSubscriptions

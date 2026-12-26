@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -319,5 +321,98 @@ func TestConfig_ResponseLimitDefaults(t *testing.T) {
 	resp := postSOAP(t, h, opElement("GetStatus", `ClientRequestHandle="`+strings.Repeat("x", 5000)+`"`, ""))
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status %d with the limit disabled, want 200", resp.StatusCode)
+	}
+}
+
+// catalogBrowser serves total elements in pages of the size it is asked
+// for, answering every requested property of every element — with
+// E_INVALIDPID, as backend.BrowseRequest documents for unknown names.
+type catalogBrowser struct {
+	total      int
+	properties int // properties handed out so far
+}
+
+func (b *catalogBrowser) Browse(_ context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
+	from, _ := strconv.Atoi(req.ContinuationPoint)
+	to := b.total
+	if req.MaxElementsReturned > 0 {
+		to = min(to, from+req.MaxElementsReturned)
+	}
+	var res backend.BrowseResult
+	for i := from; i < to; i++ {
+		el := backend.BrowseElement{Name: "e" + strconv.Itoa(i)}
+		for _, n := range req.PropertyNames {
+			el.Properties = append(el.Properties, backend.Property{Name: n.Local, Namespace: n.Space, ResultID: xmlda.ErrInvalidPID})
+			b.properties++
+		}
+		res.Elements = append(res.Elements, el)
+	}
+	if to < b.total {
+		res.MoreElements, res.ContinuationPoint = true, strconv.Itoa(to)
+	}
+	return res, nil
+}
+
+func browseWithNames(names int, cont string) string {
+	var sb strings.Builder
+	for i := range names {
+		fmt.Fprintf(&sb, "<PropertyNames>v:n%d</PropertyNames>", i)
+	}
+	return opElement("Browse", `xmlns:v="urn:v" ContinuationPoint="`+cont+`"`, sb.String())
+}
+
+// TestHandleBrowse_PropertyNamesShrinkThePage: names multiply with
+// elements. The page gets smaller, the request does not fail, and paging
+// still delivers every element exactly once.
+func TestHandleBrowse_PropertyNamesShrinkThePage(t *testing.T) {
+	const total = 60
+	b := &catalogBrowser{total: total}
+	be, _, _ := newMinimalBackend()
+	be.Browser = b
+	h := newTestHandler(t, be, Config{MaxBrowseElements: 50}, nil)
+
+	seen, pages, cont := 0, 0, ""
+	for {
+		before := b.properties
+		got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseWithNames(100, cont)))
+		if n, most := b.properties-before, 50*len(standardPropertyIDs); n > most {
+			t.Fatalf("one page asked the backend for %d properties, want at most %d", n, most)
+		}
+		for _, el := range got.Elements {
+			if want := "e" + strconv.Itoa(seen); el.Name != want {
+				t.Fatalf("element %d is %q, want %q", seen, el.Name, want)
+			}
+			seen++
+		}
+		pages++
+		if !got.MoreElements {
+			break
+		}
+		cont = got.ContinuationPoint
+	}
+	if seen != total || pages < 2 {
+		t.Errorf("got %d elements in %d pages, want all %d in several", seen, pages, total)
+	}
+
+	// A request for no more than the standard properties is not affected.
+	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseWithNames(len(standardPropertyIDs), "")))
+	if len(got.Elements) != 50 {
+		t.Errorf("got %d elements for %d names, want the full page of 50", len(got.Elements), len(standardPropertyIDs))
+	}
+}
+
+// TestHandleBrowse_ManyPropertyNames_DefaultConfig is the audit's request:
+// 1000 invented names against 5000 elements, 35 KB in and 345 MB out.
+func TestHandleBrowse_ManyPropertyNames_DefaultConfig(t *testing.T) {
+	be, _, _ := newMinimalBackend()
+	be.Browser = &catalogBrowser{total: 5000}
+	h := newTestHandler(t, be, Config{}, nil)
+	raw := readBody(t, postSOAP(t, h, browseWithNames(1000, "")))
+	got := decodeResponseFrom[xmlda.BrowseResponse](t, raw)
+	if len(got.Elements) == 0 || !got.MoreElements || got.ContinuationPoint == "" {
+		t.Errorf("got %d elements, MoreElements=%v: want a usable first page", len(got.Elements), got.MoreElements)
+	}
+	if len(raw) > 10<<20 {
+		t.Errorf("the response is %d bytes long", len(raw))
 	}
 }
