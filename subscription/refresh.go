@@ -57,6 +57,8 @@ type RefreshItemResult struct {
 	// RequestOptions.ReturnDiagnosticInfo here exactly as it does for
 	// Read and Write.
 	DiagnosticInfo string
+
+	item *itemState // whose entry this is; an item's entries are adjacent
 }
 
 // RefreshSubscriptionResult is one polled subscription's changed (or, if
@@ -74,16 +76,81 @@ type RefreshResult struct {
 	DataBufferOverflow bool
 	InvalidHandles     []Handle
 	Subscriptions      []RefreshSubscriptionResult
+
+	drained []drainedItem // to be put back if r is not delivered
+	purged  int           // changes given up by KeepLatest
 }
 
-// PolledRefresh implements SubscriptionPolledRefresh (§3.6). It blocks
+// KeepLatest reduces r to the last entry of each item, for a reply that has
+// no room for all of them. It reports false, leaving r as it is, if there is
+// nothing to leave out.
+//
+// It is what the specification provides for changes that cannot all be kept
+// "due to resource limitations" (§3.6.2 p. 65): the most recent one of each
+// item is delivered, DataBufferOverflow is set, and the items that lost
+// others carry xmlda.SuccessDataQueueOverflow, unless their last entry has a
+// condition of its own to report.
+func (r *RefreshResult) KeepLatest() bool {
+	purged := 0
+	for i := range r.Subscriptions {
+		items := r.Subscriptions[i].Items
+		var kept []RefreshItemResult
+		for first := 0; first < len(items); {
+			last := first
+			for last+1 < len(items) && items[last+1].item == items[first].item {
+				last++
+			}
+			e := items[last]
+			if last > first {
+				purged += last - first
+				if e.ResultID.IsZero() {
+					e.ResultID = xmlda.SuccessDataQueueOverflow
+				}
+			}
+			kept = append(kept, e)
+			first = last + 1
+		}
+		r.Subscriptions[i].Items = kept
+	}
+	if purged == 0 {
+		return false
+	}
+	r.purged += purged
+	r.DataBufferOverflow = true
+	return true
+}
+
+// PolledRefresh is PolledRefreshFunc for a caller that cannot fail to
+// deliver the result.
+func (m *Manager) PolledRefresh(ctx context.Context, req RefreshRequest) (RefreshResult, error) {
+	return m.polledRefresh(ctx, req, func(*RefreshResult) bool { return true })
+}
+
+// PolledRefreshFunc implements SubscriptionPolledRefresh (§3.6). It passes
+// the result to deliver, which reports whether the client has got it.
+//
+// If it has not, or if deliver panics, the changes are put back, in front of
+// what has been recorded since, so that the client's next refresh reports
+// them. Where the buffer limits do not allow that, the oldest are purged,
+// which that refresh reports like any other overflow.
+//
+// The subscriptions count as being polled until deliver returns: another
+// refresh in between gets ErrBusy, rather than later changes without the
+// earlier ones.
+//
+// It blocks
 // according to req.HoldTime/WaitTime/ReturnAllItems
 // (docs/architecture/subscription-model.md), and unblocks immediately once
 // the last of the requested subscriptions has been cancelled or the server
 // shuts down (REQ-SUBSCRIPTION-010), or if ctx is done. As long as one of
 // them is still active, cancelling others does not cut the call short
 // (§3.7.1); they are reported in InvalidHandles.
-func (m *Manager) PolledRefresh(ctx context.Context, req RefreshRequest) (RefreshResult, error) {
+func (m *Manager) PolledRefreshFunc(ctx context.Context, req RefreshRequest, deliver func(*RefreshResult) bool) error {
+	_, err := m.polledRefresh(ctx, req, deliver)
+	return err
+}
+
+func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver func(*RefreshResult) bool) (RefreshResult, error) {
 	if len(req.Handles) == 0 {
 		return RefreshResult{}, ErrNoSubscription
 	}
@@ -156,7 +223,9 @@ func (m *Manager) PolledRefresh(ctx context.Context, req RefreshRequest) (Refres
 		select {
 		case <-m.clock.After(holdDur):
 		case <-cancelled:
-			return m.snapshotResult(subs, invalid, req.ReturnAllItems), nil
+			// Nothing left to wait for.
+			callCancel()
+			return m.deliver(m.snapshotResult(subs, invalid, req.ReturnAllItems), deliver), nil
 		case <-ctx.Done():
 			return RefreshResult{}, ctx.Err()
 		}
@@ -199,7 +268,86 @@ func (m *Manager) PolledRefresh(ctx context.Context, req RefreshRequest) (Refres
 	}
 	// HoldTime == nil: return immediately, no waiting at all.
 
-	return m.snapshotResult(subs, invalid, req.ReturnAllItems), nil
+	callCancel() // delivering may take long
+	return m.deliver(m.snapshotResult(subs, invalid, req.ReturnAllItems), deliver), nil
+}
+
+// deliver passes res to f and puts its changes back if f does not deliver
+// them. The busy flags of all of its subscriptions must be held.
+func (m *Manager) deliver(res RefreshResult, f func(*RefreshResult) bool) RefreshResult {
+	delivered := false
+	defer func() {
+		if !delivered {
+			for _, d := range res.drained {
+				m.putBack(d)
+			}
+			return
+		}
+		if res.purged > 0 {
+			m.metrics.IncDroppedSamples(res.purged)
+		}
+	}()
+	delivered = f(&res)
+	return res
+}
+
+// drainedItem is what snapshotResult took from an item.
+type drainedItem struct {
+	it         *itemState
+	updates    []update
+	overflowed bool
+	last       backend.ItemSample
+}
+
+// putBack undoes the draining of an item whose changes were not delivered.
+//
+// Nobody can be waiting for them: only another refresh of the subscription
+// would, and that is refused while its busy flag is held.
+func (m *Manager) putBack(d drainedItem) {
+	it := d.it
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.released {
+		return
+	}
+	newer := len(it.buffer) > 0
+	it.overflowed = it.overflowed || d.overflowed
+	switch {
+	case len(d.updates) == 0:
+	case !it.enableBuffering:
+		if !newer { // only the latest value
+			it.buffer = d.updates
+		}
+	default:
+		room := min(len(d.updates), m.cfg.MaxBufferedSamplesPerItem-len(it.buffer))
+		kept := 0
+		for kept < room && m.budget.acquire() {
+			kept++
+		}
+		if kept == 0 && !newer {
+			// The Latest Changed Value is retained regardless of any limit
+			// (REQ-SUBSCRIPTION-007).
+			m.budget.add(1)
+			kept = 1
+		}
+		purged := len(d.updates) - kept
+		it.buffer = append(d.updates[purged:len(d.updates):len(d.updates)], it.buffer...)
+		if purged > 0 {
+			it.overflowed = true
+			m.metrics.IncDroppedSamples(purged)
+		}
+	}
+	if newer {
+		return // it.last is the newest change's
+	}
+	// The client has not seen the value withCurrent took as the reference
+	// for the next change. What was compared with it in the meantime, and
+	// suppressed by a deadband, is a change if it differs enough from the
+	// one the client did see.
+	it.last = d.last
+	if it.haveLast && !it.lastResultID.IsError() {
+		it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
+	}
 }
 
 func cancelChans(subs []*subState) []<-chan struct{} {
@@ -318,6 +466,9 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 		overflow := false
 		for _, it := range items {
 			it.mu.Lock()
+			if len(it.buffer) > 0 || it.overflowed || returnAllItems {
+				result.drained = append(result.drained, drainedItem{it, it.buffer, it.overflowed, it.last})
+			}
 			updates := it.buffer
 			if returnAllItems {
 				updates = it.withCurrent(pushed, m.clock.Now())
@@ -341,6 +492,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 					HaveSample:       u.haveSample,
 					ResultID:         u.resultID,
 					DiagnosticInfo:   u.diagnosticInfo,
+					item:             it,
 				})
 			}
 			m.releaseItemBuffer(it)

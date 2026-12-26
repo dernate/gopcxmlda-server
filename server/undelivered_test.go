@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -85,5 +86,179 @@ func TestSubscribe_UndeliveredReplyLeavesNoSubscription(t *testing.T) {
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, nil)
 	if got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, body)); got.ServerSubHandle == "" || h.subs.Count() != 1 {
 		t.Errorf("a delivered reply: handle %q, %d subscriptions", got.ServerSubHandle, h.subs.Count())
+	}
+}
+
+// undeliveredSetup returns a handler with one buffering subscription per
+// element of items, which are the names of the item each has.
+func undeliveredSetup(t *testing.T, cfg Config, items ...string) (*Handler, *testReader, *clocktest.Fake, []string) {
+	fake, r := clocktest.New(testEpoch), newTestReader()
+	cfg.ReapInterval, cfg.DefaultSamplingRate = time.Hour, time.Second
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, fake)
+	var handles []string
+	for _, name := range items {
+		r.Set(backend.ItemRef{ItemName: name}, xmlda.NewString(""))
+		handles = append(handles, decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+			`<ItemList EnableBuffering="true"><Items ItemName="`+name+`"/></ItemList>`))).ServerSubHandle)
+	}
+	return h, r, fake, handles
+}
+
+func refreshBody(all string, handles ...string) string {
+	return opElement("SubscriptionPolledRefresh", `ReturnAllItems="`+all+`"`,
+		`<ServerSubHandles>`+strings.Join(handles, `</ServerSubHandles><ServerSubHandles>`)+`</ServerSubHandles>`)
+}
+
+// texts returns the values in resp, cut to their first letter and with "!"
+// in front of those marked S_DATAQUEUEOVERFLOW.
+func texts(t *testing.T, resp *xmlda.SubscriptionPolledRefreshResponse) string {
+	t.Helper()
+	var out strings.Builder
+	for _, l := range resp.RItemList {
+		for _, iv := range l.Items {
+			if iv.ResultID == xmlda.SuccessDataQueueOverflow {
+				out.WriteString("!")
+			}
+			s, err := iv.Value.String()
+			if err != nil || s == "" {
+				t.Fatalf("value %v: %v", iv.Value, err)
+			}
+			out.WriteString(s[:1])
+		}
+	}
+	return out.String()
+}
+
+// TestPolledRefresh_UndeliveredChangesAreNotLost: §3.6.2 (p. 65) has the
+// server "send all value changes … since the last SubscriptionPolledRefresh",
+// and a client that got no reply cannot know that there was one. The changes
+// were gone, and nothing said so.
+func TestPolledRefresh_UndeliveredChangesAreNotLost(t *testing.T) {
+	for loss := range losses {
+		for _, all := range []string{"false", "true"} {
+			t.Run(loss+"/ReturnAllItems="+all, func(t *testing.T) {
+				h, r, fake, handles := undeliveredSetup(t, Config{}, "A")
+				change := func(s string) {
+					r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(s))
+					fake.Advance(time.Second)
+				}
+				change("a")
+				change("b")
+				// While the reply is on its way there is a new change, and the
+				// client has reconnected and polls again. (The fault for a
+				// panic is written when the refresh is already over.)
+				want, onWrite, meanwhile := "ab", func() {}, ""
+				if loss != "panic building the answer" {
+					want = "abc"
+					onWrite = func() {
+						if meanwhile != "" {
+							return
+						}
+						meanwhile = "no fault"
+						change("c")
+						if f := decodeFault(t, postSOAP(t, h, refreshBody("false", handles[0]))); f != nil {
+							meanwhile = f.Code.Local
+						}
+					}
+				}
+				postLossy(h, refreshBody(all, handles[0], "gone"), loss, onWrite)
+				if want == "abc" && meanwhile != "E_BUSY" {
+					t.Errorf("a refresh during the delivery got %q, want E_BUSY", meanwhile)
+				}
+				got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles[0])))
+				if s := texts(t, got); s != want || got.DataBufferOverflow {
+					t.Errorf("the next refresh returned %q (overflow %v), want %q", s, got.DataBufferOverflow, want)
+				}
+			})
+		}
+	}
+}
+
+// TestPolledRefresh_ReplyOverTheLimitIsReduced: changes that do not fit into
+// MaxResponseBytes used to be consumed by the fault that answered them. The
+// refresh after it reported nothing, and no overflow either.
+func TestPolledRefresh_ReplyOverTheLimitIsReduced(t *testing.T) {
+	for _, all := range []string{"false", "true"} {
+		t.Run("ReturnAllItems="+all, func(t *testing.T) {
+			h, r, fake, handles := undeliveredSetup(t, Config{MaxResponseBytes: 8000}, "A", "B")
+			log, metrics := &recordingLogger{}, newCauseMetrics()
+			h.log, h.metrics = log, metrics
+			for i := range 20 {
+				r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(string(rune('a'+i))+strings.Repeat("v", 1000)))
+				if i == 19 { // B has one change, so it loses none
+					r.Set(backend.ItemRef{ItemName: "B"}, xmlda.NewString("B"))
+				}
+				fake.Advance(time.Second)
+			}
+			got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody(all, handles...)))
+			if s := texts(t, got); s != "!tB" || !got.DataBufferOverflow {
+				t.Errorf("got %q (overflow %v), want the latest values, only A's marked: \"!tB\"", s, got.DataBufferOverflow)
+			}
+			if len(got.Errors) != 1 || got.Errors[0].ID != xmlda.SuccessDataQueueOverflow {
+				t.Errorf("Errors = %+v, want S_DATAQUEUEOVERFLOW", got.Errors)
+			}
+			if lines := log.Lines(); len(lines) != 1 || !strings.HasPrefix(lines[0], "WARN reply reduced") ||
+				!strings.HasSuffix(lines[0], "limit Config.MaxResponseBytes value 8000") {
+				t.Errorf("log %q, want one line that names the limit", lines)
+			}
+			if len(metrics.causes) != 0 {
+				t.Errorf("a served request was counted as failed: %v", metrics.causes)
+			}
+			// Reported once, like any overflow.
+			got = decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles...)))
+			if len(got.RItemList) != 0 || got.DataBufferOverflow {
+				t.Errorf("the next refresh returned %q (overflow %v), want nothing", texts(t, got), got.DataBufferOverflow)
+			}
+		})
+	}
+}
+
+// TestPolledRefresh_LatestValuesOverTheLimit: if not even one value per item
+// fits there is nothing to send, but the fault says how to get the values,
+// and doing so returns all of them.
+func TestPolledRefresh_LatestValuesOverTheLimit(t *testing.T) {
+	h, r, fake, handles := undeliveredSetup(t, Config{MaxResponseBytes: 8000}, "A", "B", "C")
+	metrics := newCauseMetrics()
+	h.metrics = metrics
+	for _, c := range []string{"a", "b"} {
+		for _, name := range []string{"A", "B", "C"} {
+			r.Set(backend.ItemRef{ItemName: name}, xmlda.NewString(c+strings.Repeat("v", 3000)))
+		}
+		fake.Advance(time.Second)
+	}
+	for range 3 {
+		f := decodeFault(t, postSOAP(t, h, refreshBody("false", handles...)))
+		if f == nil || f.Code.Local != "E_OUTOFMEMORY" || !strings.Contains(f.Text, "larger than the 8000 bytes") ||
+			!strings.Contains(f.Text, "fewer ServerSubHandles") {
+			t.Fatalf("got %+v, want an E_OUTOFMEMORY that says what to do", f)
+		}
+	}
+	if n := metrics.count("SubscriptionPolledRefresh:response_too_large"); n != 3 {
+		t.Errorf("counted %d refusals, want 3", n)
+	}
+	for _, handle := range handles {
+		got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))
+		if s := texts(t, got); s != "ab" || got.DataBufferOverflow {
+			t.Errorf("the refresh of one subscription returned %q (overflow %v), want \"ab\"", s, got.DataBufferOverflow)
+		}
+	}
+}
+
+// TestPolledRefresh_ClientThatDoesNotRead is the loss of a reply over a real
+// connection: the write deadline ends it, and the client comes back.
+func TestPolledRefresh_ClientThatDoesNotRead(t *testing.T) {
+	h, r, fake, handles := undeliveredSetup(t, Config{ResponseWriteTimeout: 200 * time.Millisecond}, "A")
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"+strings.Repeat("v", 12<<20)))
+	fake.Advance(time.Second)
+	addr := serveTCP(t, h)
+	c := dialTCP(t, addr)
+	_ = c.SetReadBuffer(4096)
+	sendHTTP(t, c, refreshBody("false", handles[0]))
+	waitFor(t, "the request begins", eventually, func() bool { return h.Stats().InFlightPolledRefresh == 1 })
+	waitFor(t, "the request ends", eventually, func() bool { return h.Stats().InFlightPolledRefresh == 0 })
+
+	got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles[0])))
+	if s := texts(t, got); s != "a" {
+		t.Errorf("after the reconnect the refresh returned %q, want the change", s)
 	}
 }

@@ -72,9 +72,11 @@ type Config struct {
 	// above all what the backend contributes — large arrays, long
 	// diagnostic texts, many properties on many elements. It applies after
 	// the operation has run, so a Write answered this way HAS been
-	// carried out, and buffered changes a SubscriptionPolledRefresh
-	// collected are gone; set it well above the largest reply the
-	// deployment legitimately produces. Zero applies the built-in default
+	// carried out; set it well above the largest reply the deployment
+	// legitimately produces. A SubscriptionPolledRefresh over the limit is
+	// first reduced to the latest value of each item, with
+	// DataBufferOverflow set; if it is answered with the fault even so, no
+	// buffered change is lost. Zero applies the built-in default
 	// (32 MiB); a negative value explicitly requests no limit.
 	MaxResponseBytes int64
 	// MaxElementDepth bounds how deeply a request document may nest its

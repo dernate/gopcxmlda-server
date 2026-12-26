@@ -59,11 +59,16 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		waitTime = min(waitTime, max(remaining, 0))
 	}
 
-	res, err := h.subs.PolledRefresh(ctx, subscription.RefreshRequest{
+	err := h.subs.PolledRefreshFunc(ctx, subscription.RefreshRequest{
 		Handles:        handles,
 		HoldTime:       holdTime,
 		WaitTime:       waitTime,
 		ReturnAllItems: req.ReturnAllItems,
+	}, func(res *subscription.RefreshResult) bool {
+		if holdTime != nil {
+			oc.status.State = h.stateNow(ctx, oc.status.State)
+		}
+		return h.deliverRefresh(ctx, w, soapVersion(doc), res, req.Options, oc)
 	})
 	if err != nil {
 		code := xmlda.ErrFail
@@ -82,9 +87,40 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		}
 		h.metrics.IncSubscriptionError(code.Local)
 		writeFault(w, soapVersion(doc), fault(code, xmlda.StandardErrorText(code)))
-		return
 	}
+}
 
+// deliverRefresh sends res and reports whether the client got it.
+//
+// A reply that would exceed Config.MaxResponseBytes is reduced to the
+// latest value of each item. A fault instead would hit the same client
+// again at its next poll, and at every one after that, while the changes it
+// waits for pile up; DataBufferOverflow is the specification's way to say
+// that there were more than the server's resources allow (§3.6.2 p. 65),
+// and it obliges the server to "provide at least the most recent change for
+// each item". Only if not even that fits is there a fault, and the changes
+// stay available to a refresh that asks for less.
+func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
+	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) bool {
+	const opName = "SubscriptionPolledRefresh"
+	resp := h.refreshResponse(res, opts, oc)
+	out, err := encodeResponse(h, version, resp)
+	if errors.Is(err, errResponseTooLarge) && res.KeepLatest() {
+		h.log.Warn("reply reduced to the latest value of each item by a configured limit", "operation", opName,
+			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		resp = h.refreshResponse(res, opts, oc)
+		out, err = encodeResponse(h, version, resp)
+	}
+	if err != nil {
+		refuseResponse(h, w, opName, version, resp, err, ", even with only the latest value of each item; "+
+			"ask for fewer ServerSubHandles at once, or subscribe fewer items per subscription")
+		return false
+	}
+	return sendConfirmed(ctx, w, version, out)
+}
+
+// refreshResponse converts res to its wire form.
+func (h *Handler) refreshResponse(res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) xmlda.SubscriptionPolledRefreshResponse {
 	invalidHandles := make([]string, len(res.InvalidHandles))
 	for i, hd := range res.InvalidHandles {
 		invalidHandles[i] = string(hd)
@@ -108,7 +144,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 			// the entire subscription.
 			sample, haveSample, resultID := applyReqType(it.Sample, it.HaveSample, it.ResultID, it.ReqType)
 			items[i] = h.buildItemValue(it.Ref, it.ClientItemHandle, sample, haveSample, resultID,
-				it.DiagnosticInfo, req.Options)
+				it.DiagnosticInfo, opts)
 			codes = append(codes, items[i].ResultID)
 		}
 		rItemLists = append(rItemLists, xmlda.SubscriptionPolledRefreshReplyItemList{
@@ -117,22 +153,17 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		})
 	}
 
-	if holdTime != nil {
-		oc.status.State = h.stateNow(ctx, oc.status.State)
-	}
-	resp := xmlda.SubscriptionPolledRefreshResponse{
+	return xmlda.SubscriptionPolledRefreshResponse{
 		DataBufferOverflow:      res.DataBufferOverflow,
-		Result:                  h.replyBase(oc, req.Options.ClientRequestHandle, req.Options.LocaleID),
+		Result:                  h.replyBase(oc, opts.ClientRequestHandle, opts.LocaleID),
 		InvalidServerSubHandles: invalidHandles,
 		RItemList:               rItemLists,
-		Errors:                  buildErrors(codes, h.errorTextFunc(req.Options, oc)),
+		Errors:                  buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	writeResponse(h, w, "SubscriptionPolledRefresh", soapVersion(doc), resp)
 }
 
 // currentStateWait bounds how long a finished refresh waits to learn the
-// server's state. The changes it carries have already been taken out of
-// the subscriptions' buffers, so it must not be put at risk.
+// server's state. The client is waiting for the changes, which are ready.
 const currentStateWait = time.Second
 
 // stateNow returns the server state at the end of a long poll. ReplyBase

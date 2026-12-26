@@ -447,7 +447,11 @@ func applyUpdate(it *itemState, sample backend.ItemSample, resultID xmlda.ErrorC
 func applyUpdateMetered(it *itemState, sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) bool {
 	it.mu.Lock()
 	defer it.mu.Unlock()
+	return it.apply(sample, resultID, diagnosticInfo, maxBuffer, budget, metrics)
+}
 
+// apply is applyUpdateMetered with it.mu held.
+func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) bool {
 	// The subscription was terminated while this update was in flight;
 	// its buffers have already been returned to the server-wide budget.
 	// Acquiring more here would leak them (see itemState.released).
