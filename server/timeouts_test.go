@@ -2,10 +2,12 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +51,11 @@ func sendHTTP(t *testing.T, c net.Conn, body string) {
 	}
 }
 
+// eventually is how long these tests wait for something that must happen.
+// It only bounds a failing run, so it is generous: on a loaded machine
+// under the race detector, encoding a large reply alone takes seconds.
+const eventually = 2 * time.Minute
+
 func waitFor(t *testing.T, what string, within time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -76,8 +83,8 @@ func TestSlowReader_ReleasesItsSlot(t *testing.T) {
 		_ = c.SetReadBuffer(4096)
 		sendHTTP(t, c, readRequestBody([]string{"Big"}))
 	}
-	waitFor(t, "both requests hold a slot", 5*time.Second, func() bool { return h.Stats().InFlightRequests == slots })
-	waitFor(t, "the slots of clients that never read are released", 5*time.Second,
+	waitFor(t, "both requests hold a slot", eventually, func() bool { return h.Stats().InFlightRequests == slots })
+	waitFor(t, "the slots of clients that never read are released", eventually,
 		func() bool { return h.Stats().InFlightRequests == 0 })
 
 	resp, err := postSOAPRealAsync(http.DefaultClient, addr, getStatusRequestBody("c"))
@@ -114,10 +121,10 @@ func TestSlowBody_ReleasesItsSlot(t *testing.T) {
 			}
 		}
 	}()
-	waitFor(t, "the request holds the slot", 5*time.Second, func() bool { return h.Stats().InFlightRequests == 1 })
-	waitFor(t, "the slot is released", 5*time.Second, func() bool { return h.Stats().InFlightRequests == 0 })
+	waitFor(t, "the request holds the slot", eventually, func() bool { return h.Stats().InFlightRequests == 1 })
+	waitFor(t, "the slot is released", eventually, func() bool { return h.Stats().InFlightRequests == 0 })
 
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(eventually))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		t.Fatalf("the slow client got no answer: %v", err)
@@ -142,7 +149,7 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	exchange := func(body string) string {
 		t.Helper()
 		sendHTTP(t, c, body)
-		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_ = c.SetReadDeadline(time.Now().Add(eventually))
 		resp, err := http.ReadResponse(br, nil)
 		if err != nil {
 			t.Fatalf("on the one keep-alive connection: %v", err)
@@ -167,6 +174,111 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	// neither deadline may outlive the request it was set for.
 	time.Sleep(300 * time.Millisecond)
 	exchange(getStatusRequestBody("c"))
+}
+
+// TestSlowButReadingClient_GetsItsWholeReply: ResponseWriteTimeout is about
+// a peer that does not read. One that reads steadily, only slower than the
+// reply's size over that timeout, was cut off in the middle.
+func TestSlowButReadingClient_GetsItsWholeReply(t *testing.T) {
+	const size = 16 << 20
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "Big"}, xmlda.NewString(strings.Repeat("v", size)))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+		Config{ResponseWriteTimeout: 500 * time.Millisecond}, nil)
+	c := dialTCP(t, serveTCP(t, h))
+	_ = c.SetReadBuffer(64 << 10)
+	sendHTTP(t, c, readRequestBody([]string{"Big"}))
+
+	_ = c.SetReadDeadline(time.Now().Add(eventually))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	start, got := time.Now(), int64(0)
+	for {
+		n, err := io.CopyN(io.Discard, resp.Body, 512<<10)
+		got += n
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("cut off after %d bytes and %v: %v", got, time.Since(start), err)
+		}
+		time.Sleep(40 * time.Millisecond) // about 12 MB/s, so well over a second in all
+	}
+	if got < size {
+		t.Errorf("got %d bytes, want the whole reply of more than %d", got, size)
+	}
+}
+
+// TestCutReply_IsLoggedAndCounted: a reply the client did not take is
+// otherwise invisible to the operator.
+func TestCutReply_IsLoggedAndCounted(t *testing.T) {
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "Big"}, xmlda.NewString(strings.Repeat("v", 12<<20)))
+	log, metrics := &recordingLogger{}, newCauseMetrics()
+	h, err := New(Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: r}, Logger: log, Metrics: metrics},
+		Config{ResponseWriteTimeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	c := dialTCP(t, serveTCP(t, h))
+	_ = c.SetReadBuffer(4096)
+	sendHTTP(t, c, readRequestBody([]string{"Big"}))
+
+	waitFor(t, "the cut reply is counted", eventually, func() bool { return metrics.count("Read:response_not_sent") == 1 })
+	waitFor(t, "the request ends", eventually, func() bool { return h.Stats().InFlightRequests == 0 })
+	lines := log.Lines()
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "WARN the response could not be sent completely operation Read") {
+		t.Errorf("log %q, want one warning about the cut reply", lines)
+	}
+}
+
+// deadlineRecorder is a ResponseWriter that accepts deadlines, and takes
+// some time for each write.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	perWrite  time.Duration
+	deadlines []time.Time
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(t time.Time) error {
+	r.deadlines = append(r.deadlines, t)
+	return nil
+}
+
+func (r *deadlineRecorder) Write(p []byte) (int, error) {
+	time.Sleep(r.perWrite)
+	return r.ResponseRecorder.Write(p)
+}
+
+// TestDeadlineWriter_Budget: progress extends the deadline, but only up to
+// the budget the reply's size earns. A peer that takes just enough to never
+// stall must not hold its slot for as long as it likes.
+func TestDeadlineWriter_Budget(t *testing.T) {
+	const chunks = 20
+	const timeout = 40 * time.Millisecond
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), perWrite: 5 * time.Millisecond}
+	// A rate at which the whole reply earns another 20 ms.
+	w := &deadlineWriter{ResponseWriter: rec, timeout: timeout, minRate: chunks * writeChunk * 50}
+	start := time.Now()
+	body := strings.Repeat("x", chunks*writeChunk)
+	if n, err := io.WriteString(w, body); n != len(body) || err != nil {
+		t.Fatalf("wrote %d, %v", n, err)
+	}
+	first, last := rec.deadlines[0], rec.deadlines[len(rec.deadlines)-1]
+	if !last.After(first) {
+		t.Error("progress did not extend the deadline")
+	}
+	// The budget starts after start, by whatever the scheduler needed.
+	if budget := first.Add(20 * time.Millisecond); last.After(budget) {
+		t.Errorf("the last deadline is %v after the start, beyond the budget of %v", last.Sub(start), budget.Sub(start))
+	}
+	if rec.Body.String() != body {
+		t.Error("the reply was altered")
+	}
 }
 
 func TestConfig_ConnectionTimeoutDefaults(t *testing.T) {

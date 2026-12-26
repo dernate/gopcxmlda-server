@@ -454,7 +454,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// original is kept for MaxBytesReader, which has net/http close the
 	// connection after an oversized body only if it recognizes the writer.
 	connWriter := w
-	w = &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout}
+	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate}
+	w = dw
 
 	opName := "unknown"
 	// Until the document has been parsed there is nothing to mirror, and
@@ -465,6 +466,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// hides exactly the requests an operator is looking for.
 	defer func() {
 		h.metrics.ObserveRequestLatency(opName, h.clk.Now().Sub(rcvTime))
+	}()
+	defer func() {
+		// The client is gone or does not read. What still fits the socket's
+		// buffers goes unnoticed; there is no error to see in that case.
+		if dw.err != nil {
+			h.metrics.IncRequestError(opName, "response_not_sent")
+			h.log.Warn("the response could not be sent completely", "operation", opName, "error", dw.err.Error())
+		}
 	}()
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -652,36 +661,97 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// deadlineWriter puts a write deadline on the connection when the first
-// byte of the response is about to be written — not earlier, because a
-// SubscriptionPolledRefresh may wait for minutes before that.
+const (
+	// minResponseRate is the throughput, in bytes per second, a client must
+	// sustain to receive a large response: Config.ResponseWriteTimeout is
+	// extended by the response's size over this rate. 32 KiB/s is a quarter
+	// of a megabit, below any link a full 32 MiB response makes sense on,
+	// and still bounds how long a client that takes it byte by byte can
+	// hold a request slot (17 minutes for those 32 MiB). It is not a Config
+	// field because ResponseWriteTimeout already is the one to raise for
+	// slower links; replies that are small, as they should be there, are
+	// governed by it alone.
+	minResponseRate = 32 << 10
+	// writeChunk is how much of a response is written under one deadline.
+	writeChunk = 16 << 10
+)
+
+// deadlineWriter puts write deadlines on the connection, starting when the
+// first byte of the response is about to be written — not earlier, because
+// a SubscriptionPolledRefresh may wait for minutes before that.
+//
+// Two bounds apply. A client that takes nothing at all is cut off after
+// timeout, whatever the size of the response. One that keeps reading gets
+// longer, up to timeout plus the time the whole response takes at minRate.
 //
 // net/http clears the deadline itself once the response is complete, so
 // it does not leak into the next request on the connection.
 type deadlineWriter struct {
 	http.ResponseWriter
 	timeout time.Duration
-	armed   bool
+	minRate int64
+	// budget is when the response has to be complete; zero until its first
+	// byte.
+	budget time.Time
+	// err is the first error writing the response, for ServeHTTP to report.
+	err error
 }
 
-func (w *deadlineWriter) arm() {
-	if w.armed || w.timeout <= 0 {
-		return
+// arm sets the deadline for writing the next n bytes.
+//
+// It uses real time, not Handler.clk: the deadline is the kernel's
+// business. On the ignored error, see where ServeHTTP sets the read
+// deadline.
+func (w *deadlineWriter) arm(n int) {
+	now := time.Now()
+	if w.budget.IsZero() {
+		w.budget = now.Add(w.timeout)
 	}
-	w.armed = true
-	// Real time, not Handler.clk: the deadline is the kernel's business.
-	// On the ignored error, see where ServeHTTP sets the read deadline.
-	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(w.timeout))
+	deadline := now.Add(w.timeout + w.timeFor(n))
+	if deadline.After(w.budget) {
+		deadline = w.budget
+	}
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline)
+}
+
+// timeFor returns how long n bytes take at minRate.
+func (w *deadlineWriter) timeFor(n int) time.Duration {
+	return time.Duration(float64(n) / float64(w.minRate) * float64(time.Second))
 }
 
 func (w *deadlineWriter) WriteHeader(status int) {
-	w.arm()
+	if w.timeout > 0 {
+		w.arm(0)
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *deadlineWriter) Write(p []byte) (int, error) {
-	w.arm()
-	return w.ResponseWriter.Write(p)
+	if w.timeout <= 0 {
+		n, err := w.ResponseWriter.Write(p)
+		return n, w.note(err)
+	}
+	if w.budget.IsZero() {
+		w.budget = time.Now().Add(w.timeout)
+	}
+	w.budget = w.budget.Add(w.timeFor(len(p)))
+	written := 0
+	for {
+		chunk := p[written:min(len(p), written+writeChunk)]
+		w.arm(len(chunk))
+		n, err := w.ResponseWriter.Write(chunk)
+		written += n
+		if err != nil || written >= len(p) {
+			return written, w.note(err)
+		}
+	}
+}
+
+func (w *deadlineWriter) note(err error) error {
+	if w.err == nil {
+		w.err = err
+	}
+	return err
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

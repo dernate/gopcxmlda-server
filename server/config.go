@@ -302,15 +302,19 @@ type Config struct {
 	// slow links. Zero applies the built-in default (10s); a negative
 	// value sets no deadline.
 	BodyReadTimeout time.Duration
-	// ResponseWriteTimeout bounds how long writing one response may take,
-	// counted from its first byte rather than from the start of the
-	// request — which is what lets it apply to a long poll's response
-	// without limiting the poll. A client that does not read its response
-	// is disconnected when it elapses, and its slot is free again. See
-	// BodyReadTimeout for how it relates to the other timeouts.
+	// ResponseWriteTimeout bounds how long a client may take none of its
+	// response before it is disconnected and its slot is free again. It
+	// counts from the response's first byte rather than from the start of
+	// the request — which is what lets it apply to a long poll's response
+	// without limiting the poll. A client that keeps reading gets more
+	// time, in proportion to the response: this timeout plus the size at
+	// 32 KiB per second in all, which is 46 seconds for half a megabyte and
+	// 17 minutes for the default MaxResponseBytes. A response cut short is
+	// logged as a warning and counted as the request error
+	// "response_not_sent". See BodyReadTimeout for how it relates to the
+	// other timeouts.
 	//
-	// Raise it together with MaxResponseBytes, or for clients on very slow
-	// links. Zero applies the built-in default (30s); a negative value
+	// Raise it for clients on links slower than that. Zero applies the built-in default (30s); a negative value
 	// sets no deadline.
 	ResponseWriteTimeout time.Duration
 
