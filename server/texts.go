@@ -152,8 +152,8 @@ func (w *faultWriter) localize(f *soap.Fault) *soap.Fault {
 // not known yet.
 func (w *faultWriter) locale() string {
 	var supported []string
-	if known := w.h.locales.Load(); known != nil {
-		supported = *known
+	if known := w.h.lastStatus.Load(); known != nil {
+		supported = known.SupportedLocaleIDs
 	}
 	if w.h.cfg.ErrorText == nil || w.doc == nil {
 		return reviseLocale("", supported)

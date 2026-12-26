@@ -64,9 +64,9 @@ type Handler struct {
 	// reported (a string), or "" while its state is valid — see
 	// checkedState.
 	invalidState atomic.Value
-	// locales are the SupportedLocaleIDs the backend last reported, nil
-	// before it did; see faultWriter.
-	locales atomic.Pointer[[]string]
+	// lastStatus is what the backend last reported, however old, and nil
+	// before it did; see faultWriter and statusByDeadline.
+	lastStatus atomic.Pointer[backend.ServerStatus]
 	// loggedCodes and loggedLocales are what noteCode and noteUntranslated
 	// have logged.
 	loggedCodes, loggedLocales onceEach
@@ -131,7 +131,7 @@ func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus 
 		st.StartTime = h.created
 	}
 	st.State = h.checkedState(st.State)
-	h.locales.Store(&st.SupportedLocaleIDs)
+	h.lastStatus.Store(&st)
 	return st
 }
 
@@ -672,7 +672,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// client's requested LocaleID is even known (REQ-SERVER-002).
 	// GetStatus re-fetches with the requested locale when one was asked
 	// for — see handleGetStatus.
-	status, err := h.statusFor(ctx, opName)
+	//
+	// The request's own deadline counts from here on, and one that had
+	// passed when the request arrived needs no state to be answered.
+	opts := optionsBeforeDecoding(opName, doc)
+	if deadlinePassed(opts, rcvTime) {
+		h.metrics.IncRequestError(opName, "deadline_exceeded")
+		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		return
+	}
+	status, err := h.statusByDeadline(ctx, opName, opts)
+	if errors.Is(err, errRequestDeadline) {
+		h.log.Debug("RequestDeadline passed while the server state was fetched", "operation", opName)
+		h.metrics.IncRequestError(opName, "deadline_exceeded")
+		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		return
+	}
 	if err != nil {
 		h.backendFailed(w, version, opName, err)
 		return

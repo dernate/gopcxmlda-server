@@ -124,7 +124,9 @@ type Config struct {
 	// still runs — Go cannot cancel it — but it no longer holds the
 	// request, so the server stays answerable. Zero applies the built-in
 	// default (RequestTimeout plus a small grace); a negative value
-	// restores the previous cooperative-only behavior.
+	// restores the previous cooperative-only behavior. A client's
+	// RequestDeadline ends the waiting in the same way, and with a negative
+	// value is likewise left to the backend to observe.
 	BackendTimeout time.Duration
 	// RequestTimeout bounds every non-subscription-poll operation.
 	RequestTimeout time.Duration

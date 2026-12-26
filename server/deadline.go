@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"time"
 
+	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -80,4 +82,79 @@ func (c requestDeadlineContext) Err() error {
 		return context.DeadlineExceeded
 	}
 	return err
+}
+
+// optionsBeforeDecoding returns the RequestOptions of a request that has not
+// been decoded yet, because the RequestDeadline already applies while the
+// server state is fetched. It is the zero RequestOptions for an operation
+// that has none.
+//
+// To keep that cheap, whatever the number of items, it reads no further than
+// to the first child of the operation, which is where the schema has
+// <Options>. If it is elsewhere, or cannot be decoded, that is left to the
+// operation, which checks the deadline once more.
+func optionsBeforeDecoding(opName string, doc *xmlda.Document) xmlda.RequestOptions {
+	switch opName {
+	case "Read", "Write", "Subscribe", "SubscriptionPolledRefresh":
+	default:
+		return xmlda.RequestOptions{}
+	}
+	var first firstOptions
+	_ = doc.Decode(&first)
+	return first.options
+}
+
+// firstOptions decodes from an envelope what optionsBeforeDecoding needs. It
+// ends the decoding by an error.
+type firstOptions struct{ options xmlda.RequestOptions }
+
+var errOptionsSeen = errors.New("server: the rest of the request is not needed yet")
+
+func (f *firstOptions) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
+	// Below the envelope: past any header, into the Body and the operation.
+	for depth := 1; ; {
+		tok, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			return errOptionsSeen // of an operation without content
+		case xml.StartElement:
+			switch {
+			case depth == 1 && t.Name.Local != "Body":
+				if err := d.Skip(); err != nil {
+					return err
+				}
+				continue
+			case depth == 3:
+				if t.Name.Local == "Options" {
+					var options xmlda.RequestOptions
+					if d.DecodeElement(&options, &t) == nil {
+						f.options = options
+					}
+				}
+				return errOptionsSeen
+			}
+			depth++
+		}
+	}
+}
+
+// statusByDeadline is statusFor for a request with the given options. If the
+// RequestDeadline passes first, the status last known has to do: nothing is
+// processed under it any more, but the response, which reports each item as
+// E_TIMEDOUT (p.34), must state a ServerState (§3.1.8). Without one the error
+// is errRequestDeadline.
+func (h *Handler) statusByDeadline(ctx context.Context, opName string, opts xmlda.RequestOptions) (backend.ServerStatus, error) {
+	ctx, cancel := h.withRequestDeadline(ctx, opts)
+	defer cancel()
+	status, err := h.statusFor(ctx, opName)
+	if err != nil && requestDeadlineExpired(ctx) {
+		if last := h.lastStatus.Load(); last != nil {
+			return *last, nil
+		}
+		return backend.ServerStatus{}, errRequestDeadline
+	}
+	return status, err
 }

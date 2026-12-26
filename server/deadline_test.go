@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,7 +70,10 @@ func TestRequestDeadline_BeforeProcessing(t *testing.T) {
 			t.Run(op+"/"+name, func(t *testing.T) {
 				clk := clocktest.New(testEpoch)
 				b := &countingBackend{}
-				h := newTestHandler(t, backend.Backend{Status: slowStatus{newTestStatus(), clk, tc.statusTakes}, Reader: b, Writer: b}, Config{}, clk)
+				be := backend.Backend{Status: newTestStatus(), Reader: b, Writer: b}
+				h := newTestHandler(t, be, Config{StatusCacheTTL: -1}, clk)
+				postSOAP(t, h, getStatusRequestBody("c")) // a state to report is known
+				h.backend.Status = slowStatus{newTestStatus(), clk, tc.statusTakes}
 				resp := postSOAP(t, h, opElement(op, "", deadlineOptions(tc.deadline)+list))
 				if tc.fault {
 					if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_TIMEDOUT" {
@@ -313,8 +318,7 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 				})}
 			h := newTestHandler(t, be, Config{ErrorText: tc.hook, StatusCacheTTL: -1}, clk)
 			postSOAP(t, h, getStatusRequestBody("c"))
-			be.Status = slowStatus{newTestStatus(), clk, tc.passes}
-			h.backend = be
+			h.backend.Status = slowStatus{newTestStatus(), clk, tc.passes}
 			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false",
 				`<Options RequestDeadline="`+testEpoch.Add(deadlineIn).Format(time.RFC3339)+`"/>`, writeItem("A", intValue)+badItem)))
 			texts := 0
@@ -331,6 +335,114 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 			}
 			if texts != 1 {
 				t.Errorf("Errors %+v, want that said of E_TIMEDOUT only", got.Errors)
+			}
+		})
+	}
+}
+
+// blockedStatus answers the first requests and then not before release.
+type blockedStatus struct {
+	*testStatus
+	blocked atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *blockedStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+	if s.blocked.Load() {
+		s.entered <- struct{}{}
+		<-s.release // whatever ctx says
+	}
+	return s.testStatus.GetStatus(ctx, locale)
+}
+
+// TestRequestDeadline_DuringTheStatusFetch: the server asks for its state
+// before it processes a request, and the client's time runs meanwhile.
+func TestRequestDeadline_DuringTheStatusFetch(t *testing.T) {
+	list := `<ItemList>` + writeItem("A", intValue) + `</ItemList>`
+	for _, ttl := range []time.Duration{0, -1} {
+		for _, op := range []string{"Read", "Write"} {
+			for _, known := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/cache %v/state known %v", op, ttl, known), func(t *testing.T) {
+					clk := clocktest.New(testEpoch)
+					st := &blockedStatus{testStatus: newTestStatus(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+					defer close(st.release)
+					b := &countingBackend{}
+					h := newTestHandler(t, backend.Backend{Status: st, Reader: b, Writer: b}, Config{StatusCacheTTL: ttl}, clk)
+					if known {
+						postSOAP(t, h, getStatusRequestBody("c"))
+						clk.Advance(time.Minute) // past any cache
+					}
+					st.blocked.Store(true)
+					done := make(chan *http.Response, 1)
+					start := clk.Now().Sub(testEpoch)
+					go func() { done <- doPostSOAP(h, opElement(op, "", deadlineOptions(start+deadlineIn)+list)) }()
+					<-st.entered
+					clk.Advance(deadlineIn - time.Nanosecond)
+					select {
+					case <-done:
+						t.Fatal("answered before the deadline")
+					case <-time.After(20 * time.Millisecond):
+					}
+					clk.Advance(time.Nanosecond)
+					var resp *http.Response
+					select {
+					case resp = <-done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("no answer after the deadline")
+					}
+					if known {
+						// "E_TIMEDOUT errors for unprocessed items"
+						if got := itemsOf(t, op, resp)[0].ResultID; got != xmlda.ErrTimedOut {
+							t.Errorf("ResultID %v, want E_TIMEDOUT", got)
+						}
+					} else if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_TIMEDOUT" || strings.Contains(f.Text, "may or may not") {
+						// A response would have to state the server state.
+						t.Errorf("got %+v, want an E_TIMEDOUT fault", f)
+					}
+					if b.items != 0 {
+						t.Errorf("%d items reached the backend", b.items)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestRequestDeadline_PassedAtReceipt needs nothing from the backend, not
+// even its state, for any of the operations that have a deadline.
+func TestRequestDeadline_PassedAtReceipt(t *testing.T) {
+	list := `<ItemList>` + writeItem("A", intValue) + `</ItemList>`
+	for name, body := range map[string]string{
+		"Read":                      opElement("Read", "", deadlineOptions(0)+list),
+		"Write":                     opElement("Write", "", deadlineOptions(0)+list),
+		"Subscribe":                 opElement("Subscribe", "", deadlineOptions(0)+list),
+		"SubscriptionPolledRefresh": opElement("SubscriptionPolledRefresh", "", deadlineOptions(0)+`<ServerSubHandles>x</ServerSubHandles>`),
+		// Not where the schema has them, but found all the same.
+		"options last (Read)":  opElement("Read", "", list+deadlineOptions(0)),
+		"options last (Write)": opElement("Write", "", list+deadlineOptions(0)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := &countingBackend{}
+			st := newTestStatus()
+			metrics := newCauseMetrics()
+			h, err := New(Deps{Backend: backend.Backend{Status: st, Reader: b, Writer: b}, Clock: clocktest.New(testEpoch), Metrics: metrics}, Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Shutdown(context.Background()) }()
+			if f := decodeFault(t, postSOAP(t, h, body)); f == nil || f.Code.Local != "E_TIMEDOUT" {
+				t.Errorf("got %+v, want an E_TIMEDOUT fault", f)
+			}
+			if b.items != 0 {
+				t.Errorf("%d items reached the backend", b.items)
+			}
+			if n := len(st.CalledLocales()); n != 0 && !strings.HasPrefix(name, "options last") {
+				t.Errorf("the backend was asked for its status %d times", n)
+			}
+			op, _, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(name, "options last ("), ")"), " ")
+			if metrics.count(op+":deadline_exceeded") != 1 {
+				t.Errorf("counted %v", metrics.causes)
 			}
 		})
 	}
