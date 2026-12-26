@@ -130,7 +130,7 @@ func readAccounted(r io.Reader, size int64, mem *requestMemory) ([]byte, error) 
 			}
 			grown = max(grown, int64(len(buf))+1)
 			if !mem.reserve(grown) {
-				return nil, errBudgetExhausted
+				return buf, errBudgetExhausted
 			}
 			old := buf
 			buf = append(make([]byte, 0, grown), old...)

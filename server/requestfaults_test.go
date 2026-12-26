@@ -154,8 +154,8 @@ func TestRequestFaults_WithoutEnvelope(t *testing.T) {
 
 // TestRequestFaults_TooLarge: whether a request is too large as sent or
 // only once decoded to UTF-8 is a detail of its encoding. The client gets
-// one answer, in the SOAP version its media type names, as the envelope is
-// not looked at.
+// one answer, in the SOAP version of the envelope, as far as that can be
+// seen, or else the one its media type names.
 func TestRequestFaults_TooLarge(t *testing.T) {
 	for name, body := range map[string]string{
 		"as sent":    strings.Repeat("x", 1001),
@@ -181,6 +181,25 @@ func TestRequestFaults_TooLarge(t *testing.T) {
 			if got := strings.Join(metrics.causes, " "); got != "unknown:request_too_large" {
 				t.Errorf("%s: counted %s", name, got)
 			}
+		}
+	}
+}
+
+func TestApparentVersion(t *testing.T) {
+	for _, tc := range []struct {
+		contentType, body string
+		want              soap.Version
+	}{
+		{"text/xml", `<e:Envelope xmlns:e="` + soap.NS12 + `">`, soap.Version12},
+		{"application/soap+xml", `<e:Envelope xmlns:e="` + soap.NS11 + `">`, soap.Version11},
+		{"application/soap+xml", `<e:Envelope xmlns:e="` + soap.NS11 + `" xmlns:x="` + soap.NS12 + `">`, soap.Version11},
+		{"application/soap+xml", "", soap.Version12},
+		{"text/xml", "", soap.Version11},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.Header.Set("Content-Type", tc.contentType)
+		if got := apparentVersion(r, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s, %s: %v, want %v", tc.contentType, tc.body, got, tc.want)
 		}
 	}
 }

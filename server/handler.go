@@ -597,13 +597,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
 	body, err := readAccounted(r.Body, r.ContentLength, mem)
 	if errors.Is(err, errBudgetExhausted) {
-		h.refuseOverload(w, declaredVersion(r), opName, "memory_budget")
+		h.refuseOverload(w, apparentVersion(r, body), opName, "memory_budget")
 		return
 	}
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			h.refuseTooLarge(w, declaredVersion(r))
+			h.refuseTooLarge(w, apparentVersion(r, body))
 			return
 		}
 		h.metrics.IncParseError()
@@ -625,7 +625,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// What decoding takes is reserved at once, before it starts. The
 	// request keeps it to the end, as it does what was decoded.
 	if !mem.reserve(decodeCost(body)) {
-		h.refuseOverload(w, declaredVersion(r), opName, "memory_budget")
+		h.refuseOverload(w, apparentVersion(r, body), opName, "memory_budget")
 		return
 	}
 
@@ -658,7 +658,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var tooLarge *xmlda.DocumentTooLargeError
 		if errors.As(err, &tooLarge) {
-			h.refuseTooLarge(w, declaredVersion(r))
+			h.refuseTooLarge(w, apparentVersion(r, body))
 			return
 		}
 		// Bucket 1: not well-formed XML/SOAP at all.
@@ -888,10 +888,20 @@ func acceptableContentType(ct string) bool {
 	}
 }
 
-// declaredVersion is the SOAP version a request says it is in, for one
-// refused before its envelope was seen. SOAP 1.2 has a media type of its
-// own.
-func declaredVersion(r *http.Request) soap.Version {
+// apparentVersion tells the SOAP version of a request that is refused
+// without being parsed. body is what was read of it. The envelope's
+// namespace is near its beginning; failing that, the media type decides,
+// which clients are known to get wrong (gopcxmlda 1.1 sends a SOAP
+// 1.1 envelope as application/soap+xml).
+func apparentVersion(r *http.Request, body []byte) soap.Version {
+	head := body[:min(len(body), 4096)]
+	at11, at12 := bytes.Index(head, []byte(soap.NS11)), bytes.Index(head, []byte(soap.NS12))
+	switch {
+	case at11 >= 0 && (at12 < 0 || at11 < at12):
+		return soap.Version11
+	case at12 >= 0:
+		return soap.Version12
+	}
 	mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 	if strings.EqualFold(strings.TrimSpace(mediaType), "application/soap+xml") {
 		return soap.Version12

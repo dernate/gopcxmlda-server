@@ -136,13 +136,11 @@ func TestMemoryBudget_Bodies(t *testing.T) {
 // decoded. They are refused before that, in the client's SOAP version.
 func TestMemoryBudget_Decoding(t *testing.T) {
 	h, _, _ := budgetHandler(t)
-	body := opElement("Read", "", "<ItemList>"+strings.Repeat("<Items/>", 25_000)+"</ItemList>")
+	body := strings.Replace(opElement("Read", "", "<ItemList>"+strings.Repeat("<Items/>", 25_000)+"</ItemList>"), soap.NS11, soap.NS12, 1)
 	var w *httptest.ResponseRecorder
 	took := allocatedDuring(func() {
 		w = httptest.NewRecorder()
-		r := soapPost(strings.NewReader(body))
-		r.Header.Set("Content-Type", "application/soap+xml; charset=utf-8")
-		h.ServeHTTP(w, r)
+		h.ServeHTTP(w, soapPost(strings.NewReader(body)))
 	})
 	if !strings.Contains(w.Body.String(), soap.NS12) || !strings.Contains(w.Body.String(), "E_OUTOFMEMORY") {
 		t.Errorf("status %d: %s", w.Code, w.Body)
