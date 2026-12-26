@@ -30,9 +30,11 @@ type Stats struct {
 	// A readiness probe should fail on this so the load balancer stops
 	// sending work before the server starts refusing it.
 	ShuttingDown bool `json:"shuttingDown"`
-	// BackendReachable reports whether the most recent server-status fetch
-	// succeeded, and BackendState the ServerState it reported. Both are
-	// zero until the first request or health check.
+	// BackendReachable reports whether the most recent GetStatus call to
+	// the backend succeeded, BackendState the ServerState it reported (empty
+	// if it failed), and BackendCheckedAt when it returned. All are zero
+	// until the first request, as only requests cause such calls: on an
+	// idle server they can be old.
 	BackendReachable bool      `json:"backendReachable"`
 	BackendState     string    `json:"backendState,omitempty"`
 	BackendCheckedAt time.Time `json:"backendCheckedAt,omitzero"`
@@ -52,15 +54,13 @@ func (h *Handler) Stats() Stats {
 	if h.pollSem != nil {
 		s.InFlightPolledRefresh, s.MaxConcurrentPolledRefresh = len(h.pollSem), cap(h.pollSem)
 	}
-	select {
-	case h.statusLock <- struct{}{}:
-		s.BackendReachable, s.BackendCheckedAt = h.statusOK, h.statusFresh
-		s.BackendState = string(h.statusVal.State)
-		<-h.statusLock
-	default:
-		// A fetch is in flight; report what is knowable without waiting
-		// for it, because a health endpoint that blocks on a stuck
-		// backend is the one thing it must never do.
+	// Never by waiting for a fetch in flight: a health endpoint that blocks
+	// on a stuck backend is the one thing it must not be.
+	if c := h.lastCheck.Load(); c != nil {
+		s.BackendReachable, s.BackendCheckedAt = c.up, c.at
+		if c.up {
+			s.BackendState = string(c.state)
+		}
 	}
 	return s
 }
@@ -77,6 +77,12 @@ func (h *Handler) Stats() Stats {
 // begun, with the Stats snapshot as a JSON body either way. It never
 // calls the backend and never blocks on one: a probe that hangs when the
 // data source hangs turns one unreachable device into a restart loop.
+//
+// The snapshot tells nothing about items, clients or the machine, but it
+// does tell how close the server is to its limits. Mount the handler where
+// only the monitoring reaches it if that is of use to someone else. It
+// answers whatever Host and Origin a request names, as probes often use a
+// bare address; Config.AllowedHosts applies to the SOAP endpoint only.
 func (h *Handler) HealthHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

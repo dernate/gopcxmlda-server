@@ -53,6 +53,10 @@ type Handler struct {
 	statusVal   backend.ServerStatus
 	statusFresh time.Time
 	statusOK    bool
+	// lastCheck is the outcome of the last completed status fetch, failed
+	// ones included; nil before the first. Apart from the cache, so that
+	// Stats can read it while a fetch holds the lock.
+	lastCheck atomic.Pointer[backendCheck]
 	// statusWarnOnce keeps a backend that reports an invalid ServerStatus
 	// from logging the same complaint on every single request.
 	statusWarnOnce sync.Once
@@ -238,9 +242,11 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 			return h.backend.Status.GetStatus(ctx, "")
 		})
 		if err != nil {
+			h.noteBackend(st, err)
 			return backend.ServerStatus{}, err
 		}
 		st = h.normalizeStatus(st)
+		h.noteBackend(st, nil)
 		// A live read supersedes whatever the cache holds: a state change
 		// observed here must not be masked by an older entry.
 		h.storeStatus(ctx, st)
@@ -289,6 +295,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 				h.logPanic("GetStatus", rec)
 				f = fetch{err: errBackendPanicked}
 			}
+			h.noteBackend(f.st, f.err)
 			done <- f
 			<-h.statusLock
 		}()
@@ -333,6 +340,21 @@ func (h *Handler) storeStatus(ctx context.Context, st backend.ServerStatus) {
 	}
 	h.statusVal, h.statusFresh, h.statusOK = st, h.clk.Now(), true
 	<-h.statusLock
+}
+
+// backendCheck is the outcome of a status fetch, for Stats.
+type backendCheck struct {
+	up    bool
+	state xmlda.ServerState
+	at    time.Time
+}
+
+// noteBackend records how a status fetch ended.
+func (h *Handler) noteBackend(st backend.ServerStatus, err error) {
+	if errors.Is(err, context.Canceled) {
+		return // the client hung up, which says nothing about the backend
+	}
+	h.lastCheck.Store(&backendCheck{up: err == nil, state: st.State, at: h.clk.Now()})
 }
 
 // checkSOAPAction compares the request's SOAPAction header against the

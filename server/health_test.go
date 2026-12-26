@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,5 +198,46 @@ func TestIsSenderFault(t *testing.T) {
 		if got := isSenderFault(tc.code); got != tc.want {
 			t.Errorf("isSenderFault(%s) = %v, want %v", tc.code, got, tc.want)
 		}
+	}
+}
+
+// failingStatus fails every GetStatus once down is set.
+type failingStatus struct {
+	*testStatus
+	down atomic.Bool
+}
+
+func (s *failingStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+	if s.down.Load() {
+		return backend.ServerStatus{}, errors.New("no connection")
+	}
+	return s.testStatus.GetStatus(ctx, locale)
+}
+
+// TestStats_BackendGoesDown: the first success used to be reported for
+// good, whatever became of the backend.
+func TestStats_BackendGoesDown(t *testing.T) {
+	for name, request := range map[string]string{
+		"noticed by GetStatus":         getStatusRequestBody("c"),
+		"noticed by another operation": readRequestBody([]string{"A"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := &failingStatus{testStatus: newTestStatus()}
+			clk := &steppableClock{now: testEpoch}
+			h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()}, Config{}, clk)
+			check := func(up bool, state string) {
+				t.Helper()
+				clk.Advance(time.Minute) // past StatusCacheTTL
+				postSOAP(t, h, request)
+				if s := h.Stats(); s.BackendReachable != up || s.BackendState != state || !s.BackendCheckedAt.Equal(clk.Now()) {
+					t.Errorf("reachable %v, state %q, checked %v; want %v, %q, now", s.BackendReachable, s.BackendState, s.BackendCheckedAt, up, state)
+				}
+			}
+			check(true, "running")
+			st.down.Store(true)
+			check(false, "")
+			st.down.Store(false)
+			check(true, "running")
+		})
 	}
 }
