@@ -467,3 +467,20 @@ func TestWithRequestDeadline_EarlierDeadlineWins(t *testing.T) {
 		cancel()
 	}
 }
+
+// TestRequestDeadline_PassedAtReceipt_WhateverTheState: a state in which the
+// operation is refused is no answer to a request that came too late, which
+// might have been fine a moment earlier or later.
+func TestRequestDeadline_PassedAtReceipt_WhateverTheState(t *testing.T) {
+	st := newTestStatus()
+	st.SetState(xmlda.ServerStateFailed)
+	b := &countingBackend{}
+	h := newTestHandler(t, backend.Backend{Status: st, Reader: b, Writer: b}, Config{}, clocktest.New(testEpoch))
+	postSOAP(t, h, getStatusRequestBody("c")) // the state is known
+	for d, want := range map[time.Duration]string{0: "E_TIMEDOUT", time.Hour: "E_SERVERSTATE"} {
+		f := decodeFault(t, postSOAP(t, h, opElement("Read", "", deadlineOptions(d)+`<ItemList>`+writeItem("A", "")+`</ItemList>`)))
+		if f == nil || f.Code.Local != want {
+			t.Errorf("deadline in %v: got %+v, want %s", d, f, want)
+		}
+	}
+}
