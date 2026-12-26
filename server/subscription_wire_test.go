@@ -182,3 +182,47 @@ func TestHandlePolledRefresh_OverflowMarksTheAffectedItem(t *testing.T) {
 		t.Errorf("the overflow is still reported after its delivery: %s", raw)
 	}
 }
+
+// halfRateReader can only sample at twice the requested interval.
+type halfRateReader struct{ *testReader }
+
+func (halfRateReader) ReviseSamplingRates(_ context.Context, reqs []backend.RateRequest) ([]time.Duration, error) {
+	out := make([]time.Duration, len(reqs))
+	for i, r := range reqs {
+		out[i] = 2 * r.RequestedSamplingRate
+	}
+	return out, nil
+}
+
+// TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality: S_UNSUPPORTEDRATE
+// is a non-critical exception of a healthy item (§2.6 p. 21), reported even
+// with ReturnValuesOnReply="false" (§3.5.2: "If error conditions (like …
+// unsupported rate) are detected by the server, then Item Elements will be
+// returned"). Its missing value is due to the request, not to the item, so
+// it must not come with a quality of "bad".
+func TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality(t *testing.T) {
+	r := halfRateReader{newTestReader()}
+	r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{}, nil)
+
+	for _, returnValues := range []bool{false, true} {
+		raw := readBody(t, postSOAP(t, h, subscribeRequestBody("Item1", "c", returnValues)))
+		got := decodeResponseFrom[xmlda.SubscribeResponse](t, raw)
+		if len(got.RItemList.Items) != 1 {
+			t.Fatalf("got %d items, want 1: %s", len(got.RItemList.Items), raw)
+		}
+		it := got.RItemList.Items[0]
+		if it.ItemValue.ResultID != xmlda.SuccessUnsupportedRate || it.RevisedSamplingRate != 2000 {
+			t.Errorf("ResultID %v at rate %d, want S_UNSUPPORTEDRATE at 2000", it.ItemValue.ResultID, it.RevisedSamplingRate)
+		}
+		if strings.Contains(raw, `QualityField="bad"`) {
+			t.Errorf("ReturnValuesOnReply=%v: a healthy item is reported with quality bad: %s", returnValues, raw)
+		}
+		if hasValue := it.ItemValue.Value != nil; hasValue != returnValues {
+			t.Errorf("ReturnValuesOnReply=%v but value present = %v", returnValues, hasValue)
+		}
+		if !returnValues && strings.Contains(raw, "<Quality") {
+			t.Errorf("a quality was sent although no item values were requested: %s", raw)
+		}
+	}
+}

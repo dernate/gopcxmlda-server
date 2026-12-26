@@ -232,6 +232,14 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		}
 		iv := buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
 			itemRes.DiagnosticInfo, req.Options)
+		if !haveSample && resultID.IsSuccess() {
+			// The entry has no value because none was asked for, not
+			// because the item has none: an S_ code leaves it healthy
+			// (§2.6), and buildItemValue's "bad" for a missing sample would
+			// say the opposite. ReturnValuesOnReply="false" is a request
+			// for no values, so there is no quality to report either.
+			iv.Quality = nil
+		}
 		listItems = append(listItems, xmlda.SubscribeItemValue{
 			RevisedSamplingRate: msInt32(itemRes.RevisedSamplingRate),
 			ItemValue:           iv,
