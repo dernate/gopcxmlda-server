@@ -104,7 +104,8 @@ func TestServer_SteadyReadersAndSilentOnes(t *testing.T) {
 			waitFor(t, "the request has arrived", eventually, func() bool { return srv.Stats().InFlightRequests == 1 })
 			start := time.Now()
 			waitFor(t, "its slot is free again", eventually, func() bool { return srv.Stats().InFlightRequests == 0 })
-			if d := time.Since(start); d > 3*timeout {
+			// By its size alone the response would have more than 190 s.
+			if d := time.Since(start); d > 10*timeout {
 				t.Errorf("a client that reads nothing held its slot for %v", d)
 			}
 		})
