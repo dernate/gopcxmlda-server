@@ -795,6 +795,16 @@ func (w *deadlineWriter) note(err error) error {
 	return err
 }
 
+// FlushError is what http.ResponseController calls. The deadline is the one
+// of the last Write.
+func (w *deadlineWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if errors.Is(err, http.ErrNotSupported) {
+		return err // nothing went wrong with the response
+	}
+	return w.note(err)
+}
+
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (w *deadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
@@ -844,20 +854,37 @@ const polledRefreshGrace = 5 * time.Second
 // as encoded to: Encode flushes on its own, but Close is what reports an
 // element left unclosed, and that too must surface as a fault rather
 // than as a truncated body.
-// The buffer is bounded by maxBytes (Config.MaxResponseBytes; <= 0 means
-// no limit). No limit on the request alone can do that job: list-level
-// parameters are repeated per item, and properties multiply with elements.
 //
-// It reports whether the response actually reached the client. An encode
-// failure is also logged: without that, a whole operation's result
-// collapses into an opaque E_FAIL with nothing anywhere naming the
-// response or the reason — and the cause is almost always a backend
-// returning a value this library cannot represent, which the operator has
-// no other way to find. The return value lets a caller that committed
-// state before writing (handleSubscribe, which by then holds a live
-// subscription the client is about to be told about) roll that state back
-// instead of leaving it stranded.
+// A failure is answered with a fault (refuseResponse). writeResponse reports
+// whether resp was written instead of one.
 func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
+	out, err := encodeResponse(h, version, resp)
+	if err != nil {
+		refuseResponse(h, w, opName, version, resp, err, "")
+		return false
+	}
+	return sendResponse(w, version, out) == nil
+}
+
+// deliverResponse is writeResponse for an operation whose reply hands over
+// something the client cannot ask for again: a new subscription's handle,
+// or changes taken out of a subscription's buffers. It reports whether the
+// client got the reply, so that the caller can undo what it did otherwise.
+func deliverResponse[T any](ctx context.Context, h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
+	out, err := encodeResponse(h, version, resp)
+	if err != nil {
+		refuseResponse(h, w, opName, version, resp, err, "")
+		return false
+	}
+	return sendConfirmed(ctx, w, version, out)
+}
+
+// encodeResponse encodes resp as a SOAP envelope.
+//
+// The buffer is bounded by Config.MaxResponseBytes (<= 0 means no limit).
+// No limit on the request alone can do that job: list-level parameters are
+// repeated per item, and properties multiply with elements.
+func encodeResponse[T any](h *Handler, version soap.Version, resp T) (*limitedBuffer, error) {
 	// The three namespaces every response element references are declared
 	// once, on the Envelope, and the payload is told so. Each element
 	// declaring its own is correct XML and is what keeps a standalone
@@ -879,6 +906,22 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 		err = enc.Close()
 	}
 	if out.exceeded {
+		return nil, errResponseTooLarge
+	}
+	return out, err
+}
+
+// refuseResponse answers with a fault because resp could not be encoded.
+// advice, if not empty, tells the client what to do about a reply that is
+// too large.
+//
+// An encode failure is also logged: without that, a whole operation's
+// result collapses into an opaque E_FAIL with nothing anywhere naming the
+// response or the reason — and the cause is almost always a backend
+// returning a value this library cannot represent, which the operator has
+// no other way to find.
+func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp any, err error, advice string) {
+	if errors.Is(err, errResponseTooLarge) {
 		// E_OUTOFMEMORY, the code every other limit of this server uses
 		// and one that is in the "Faults" table of every operation: the
 		// request was understood, the server declines the resources its
@@ -888,19 +931,37 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 		h.log.Warn("request refused by a configured limit", "operation", opName,
 			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
 		writeFault(w, version, limitExceededFault(fmt.Sprintf(
-			"the response would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)))
-		return false
+			"the response would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)+advice))
+		return
 	}
-	if err != nil {
-		h.log.Error("encoding the response failed; replying with a fault instead",
-			"responseType", fmt.Sprintf("%T", resp), "error", err.Error())
-		writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
-		return false
-	}
+	h.log.Error("encoding the response failed; replying with a fault instead",
+		"responseType", fmt.Sprintf("%T", resp), "error", err.Error())
+	writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
+}
+
+func sendResponse(w http.ResponseWriter, version soap.Version, out *limitedBuffer) error {
 	w.Header().Set("Content-Type", version.ContentType())
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(out.buf.Bytes())
-	return true
+	_, err := w.Write(out.buf.Bytes())
+	return err
+}
+
+// sendConfirmed sends out and reports whether the client got it, as far as
+// that can be known: HTTP has no acknowledgement, so a connection that
+// breaks after the kernel has accepted the last bytes goes unnoticed.
+//
+// Without the flush, net/http would send a small reply only after the
+// handler has returned, when nobody looks at the error any more. And a
+// context that is cancelled (not one past its deadline) before the first
+// byte means that the client has closed the connection; the kernel would
+// still accept a reply to it.
+func sendConfirmed(ctx context.Context, w http.ResponseWriter, version soap.Version, out *limitedBuffer) bool {
+	gone := errors.Is(ctx.Err(), context.Canceled)
+	if err := sendResponse(w, version, out); err != nil {
+		return false
+	}
+	err := http.NewResponseController(w).Flush()
+	return !gone && (err == nil || errors.Is(err, http.ErrNotSupported))
 }
 
 // writeFault encodes f as a SOAP Fault response body.

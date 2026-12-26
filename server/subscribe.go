@@ -208,6 +208,19 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			return
 		}
 	}
+	delivered := false
+	defer func() {
+		if !delivered {
+			// The subscription exists, but the client never learned its
+			// handle: it can neither poll nor cancel it, and only the
+			// abandonment reaper would eventually collect it (after
+			// SubscriptionPingRate × ReapGraceMultiplier, a value the client
+			// itself chooses and which is not capped). A client retrying the
+			// failed Subscribe would accumulate one such unreachable,
+			// backend-polling subscription per attempt.
+			h.subs.Cancel(res.Handle)
+		}
+	}()
 
 	// Fan the engine's results back out to their original request
 	// positions, so the reply's item order matches the request's — which
@@ -288,14 +301,5 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		},
 		Errors: buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	if !writeResponse(h, w, "Subscribe", soapVersion(doc), resp) {
-		// The subscription exists, but the client never learned its
-		// handle — it can neither poll nor cancel it, and only the
-		// abandonment reaper would eventually collect it (after
-		// SubscriptionPingRate × ReapGraceMultiplier, a value the client
-		// itself chooses and which is not capped). A client retrying the
-		// failed Subscribe would accumulate one such unreachable,
-		// backend-polling subscription per attempt.
-		h.subs.Cancel(res.Handle)
-	}
+	delivered = deliverResponse(ctx, h, w, "Subscribe", soapVersion(doc), resp)
 }
