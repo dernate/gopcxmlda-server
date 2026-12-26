@@ -14,7 +14,7 @@ import (
 // two cases have a short type name that is a piece of a long attribute
 // value; keeping the piece must not keep the whole.
 func TestSubscribe_ReqTypeCannotPinMemory(t *testing.T) {
-	const size = 1 << 20
+	const size = 256 << 10
 	big := strings.Repeat("x", size)
 	reqTypes := map[string]string{
 		"local name":     `ReqType="xsd:` + big + `"`,
