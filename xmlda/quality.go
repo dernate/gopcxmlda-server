@@ -2,6 +2,7 @@ package xmlda
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -55,9 +56,20 @@ type OPCQuality struct {
 // NewGoodQuality returns the default Good/None/0 quality.
 func NewGoodQuality() OPCQuality { return OPCQuality{} }
 
-// NewQuality returns an OPCQuality with the given fields.
+// NewQuality returns an OPCQuality with the given fields. An empty q or l is
+// the default, good or none.
+//
+// Only the constants of this package are possible values. CheckEncodable
+// reports others, which cannot be sent.
 func NewQuality(q QualityField, l LimitField, vendor uint8) OPCQuality {
-	return OPCQuality{qualityField: &q, limitField: &l, vendorField: vendor}
+	out := OPCQuality{vendorField: vendor}
+	if q != "" {
+		out.qualityField = &q
+	}
+	if l != "" {
+		out.limitField = &l
+	}
+	return out
 }
 
 // QualityField returns q's quality indicator, defaulting to Good if not
@@ -95,10 +107,15 @@ var (
 	definedLimits = map[LimitField]bool{LimitNone: true, LimitLow: true, LimitHigh: true, LimitConstant: true}
 )
 
-// isDefined reports whether both of q's fields hold a value the
-// specification defines.
-func (q OPCQuality) isDefined() bool {
-	return definedQualities[q.QualityField()] && definedLimits[q.LimitField()]
+// CheckEncodable reports whether q can be put on the wire: whether both of
+// its fields hold a value the specification defines. The server package makes
+// this check for every quality a backend returns, as it does for its values,
+// see Value.CheckEncodable.
+func (q OPCQuality) CheckEncodable() error {
+	if !definedQualities[q.QualityField()] || !definedLimits[q.LimitField()] {
+		return errors.New("xmlda: it uses a quality or limit the specification does not define")
+	}
+	return nil
 }
 
 // IsGood reports whether q's QualityField is good or goodLocalOverride.
@@ -118,15 +135,20 @@ func (q OPCQuality) IsUncertain() bool {
 }
 
 // ResolveValuePresence implements the quality-driven value-presence rule
-// from §3.1.5 (REQ-QUALITY-002/003/004): Good and Uncertain quality
+// from §3.1.5 p.32 (REQ-QUALITY-002/003/004). Good and Uncertain quality
 // require a Value element to be present (Uncertain still requires a
-// "reasonable" value); Bad quality omits the Value entirely unless a
-// last-known value is available. This is independent of, and evaluated
+// "reasonable" value). For Bad, "the server will NOT return a value", except
+// for a last known one, which the quality then has to say: "If 'Last Known
+// Value' is available QualityField = 'badLastKnownValue'". haveLastKnown is
+// whether there is a value at all; with any other bad quality it is not one
+// to return, whatever it is.
+//
+// This is independent of, and evaluated
 // separately from, RequestOptions.ReturnItemTime (which gates Timestamp
 // presence, not Value presence) — see docs/architecture/data-flow.md.
 func ResolveValuePresence(q OPCQuality, haveLastKnown bool) bool {
 	if q.IsBad() {
-		return haveLastKnown
+		return haveLastKnown && q.QualityField() == QualityBadLastKnownValue
 	}
 	return true
 }
@@ -135,6 +157,9 @@ func ResolveValuePresence(q OPCQuality, haveLastKnown bool) bool {
 // (testdata/responses/subscribe_680.response.xml):
 // <Quality LimitField="none" QualityField="good" VendorField="0" xsi:type="opc:OPCQuality"/>.
 func (q OPCQuality) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	if err := q.CheckEncodable(); err != nil {
+		return err
+	}
 	start.Attr = mergeAttrs(start.Attr, typeAttrs(e, start.Attr, QName{Space: Namespace, Local: "OPCQuality"})...)
 	if q.qualityField != nil {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "QualityField"}, Value: string(*q.qualityField)})
@@ -161,16 +186,25 @@ func (q OPCQuality) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 // expects.
 func (q *OPCQuality) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	skipErr := d.Skip()
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "QualityField"}); ok {
+	*q = OPCQuality{}
+	// A blank attribute is a missing one (§3.1.2 p.28), which leaves the
+	// schema's default.
+	if v, ok := presentAttr(start.Attr, "QualityField"); ok {
 		qf := QualityField(v)
+		if !definedQualities[qf] {
+			return fmt.Errorf("xmlda: %q is not a QualityField", v)
+		}
 		q.qualityField = &qf
 	}
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "LimitField"}); ok {
+	if v, ok := presentAttr(start.Attr, "LimitField"); ok {
 		lf := LimitField(v)
+		if !definedLimits[lf] {
+			return fmt.Errorf("xmlda: %q is not a LimitField", v)
+		}
 		q.limitField = &lf
 	}
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "VendorField"}); ok {
-		u, err := strconv.ParseUint(strings.TrimSpace(v), 10, 8)
+	if v, ok := presentAttr(start.Attr, "VendorField"); ok {
+		u, err := parseUnsigned(v, 8)
 		if err != nil {
 			return fmt.Errorf("xmlda: invalid Quality VendorField %q: %w", v, err)
 		}

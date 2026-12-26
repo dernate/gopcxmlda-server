@@ -3,6 +3,7 @@ package xmlda
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -35,8 +36,10 @@ func (v Value) CheckEncodable() error {
 	case KindScalar:
 		reason = unencodableScalar(v.scalar, v.typ)
 	case KindQuality:
-		if q, ok := v.scalar.(OPCQuality); ok && !q.isDefined() {
-			reason = "it uses a quality or limit the specification does not define"
+		if q, ok := v.scalar.(OPCQuality); ok {
+			if err := q.CheckEncodable(); err != nil {
+				reason = strings.TrimPrefix(err.Error(), "xmlda: ")
+			}
 		}
 	case KindArray:
 		switch data := v.array.data.(type) {

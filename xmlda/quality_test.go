@@ -117,6 +117,9 @@ func TestResolveValuePresence(t *testing.T) {
 		{"uncertain always present", NewQuality(QualityUncertain, LimitNone, 0), false, true},
 		{"bad without last-known is absent", NewQuality(QualityBad, LimitNone, 0), false, false},
 		{"bad with last-known is present", NewQuality(QualityBadLastKnownValue, LimitNone, 0), true, true},
+		{"last-known without a value is absent", NewQuality(QualityBadLastKnownValue, LimitNone, 0), false, false},
+		{"bad with a value is absent", NewQuality(QualityBad, LimitNone, 0), true, false},
+		{"another bad with a value is absent", NewQuality(QualityBadSensorFailure, LimitNone, 0), true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -270,5 +273,47 @@ func TestQualityValue_WrongAccessorsReportTypeError(t *testing.T) {
 	// not hand back a zero OPCQuality as though it were data.
 	if _, err := NewNil(QName{Space: Namespace, Local: "OPCQuality"}).Quality(); err == nil {
 		t.Error("Quality() on an xsi:nil quality returned no error")
+	}
+}
+
+// TestOPCQuality_OnlyDefinedValues pins that a quality outside the
+// enumerations of §3.1.5 p.30 is neither accepted nor sent, and that a blank
+// attribute is the same as a missing one (§3.1.2 p.28).
+func TestOPCQuality_OnlyDefinedValues(t *testing.T) {
+	for attrs, want := range map[string]any{
+		``: NewGoodQuality(),
+		`QualityField="" LimitField=" " VendorField=""`:                              NewGoodQuality(),
+		`QualityField="badLastKnownValue" LimitField="constant" VendorField=" 255 "`: NewQuality(QualityBadLastKnownValue, LimitConstant, 255),
+		`QualityField="BAD"`:      ErrBadType,
+		`QualityField="badStuff"`: ErrBadType,
+		`LimitField="medium"`:     ErrBadType,
+		`VendorField="x"`:         ErrBadType,
+		`VendorField="256"`:       ErrRange,
+		`VendorField="-1"`:        ErrRange,
+	} {
+		var iv ItemValue
+		if err := Decode([]byte(`<Items ItemName="A"><Quality `+attrs+`/><DiagnosticInfo>after</DiagnosticInfo></Items>`), &iv); err != nil {
+			t.Fatal(err)
+		}
+		if code, ok := want.(ErrorCode); ok {
+			if ItemResultIDFor(iv.DecodeErr) != code || iv.Quality != nil {
+				t.Errorf("%s: %v, %+v; want %v", attrs, iv.DecodeErr, iv.Quality, code)
+			}
+		} else if iv.DecodeErr != nil || iv.Quality == nil || !NewQualityValue(*iv.Quality).Equal(NewQualityValue(want.(OPCQuality))) {
+			t.Errorf("%s: %v, %+v; want %+v", attrs, iv.DecodeErr, iv.Quality, want)
+		}
+		if iv.DiagnosticInfo == nil || *iv.DiagnosticInfo != "after" {
+			t.Errorf("%s: lost the element after the quality", attrs)
+		}
+	}
+
+	for _, q := range []OPCQuality{NewQuality("BAD", LimitNone, 0), NewQuality(QualityGood, "None", 0)} {
+		if out, err := xml.Marshal(q); err == nil || q.CheckEncodable() == nil {
+			t.Errorf("sent an undefined quality: %s", out)
+		}
+	}
+	out, err := xml.Marshal(NewQuality("", "", 0))
+	if err != nil || strings.Contains(string(out), "Field") {
+		t.Errorf("the default quality: %s, %v", out, err)
 	}
 }

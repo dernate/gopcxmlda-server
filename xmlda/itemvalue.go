@@ -311,18 +311,19 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					// right kind, and E_RANGE says so: "The value was
 					// out of range" (§3.1.9 p.38, listed for Write on
 					// p.55).
-					code := ErrBadType
-					if errors.Is(err, strconv.ErrRange) {
-						code = ErrRange
-					}
-					record("Value", code, err)
+					record("Value", literalErrorCode(err), err)
 					continue
 				}
 				iv.Value = &v
 			case "Quality":
 				var q OPCQuality
 				if err := q.UnmarshalXML(d, t); err != nil {
-					record("Quality", ErrFail, err)
+					// The same distinction as for a value: "BAD" is no
+					// literal of its type, and 300 is out of range for
+					// VendorField. E_FAIL is not among the codes for an
+					// item of a Write (p.55), and E_NOTSUPPORTED would say
+					// that a quality cannot be written at all.
+					record("Quality", literalErrorCode(err), err)
 					continue
 				}
 				iv.Quality = &q
@@ -351,6 +352,15 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	}
 	iv.DecodeErr = decodeErr
 	return nil
+}
+
+// literalErrorCode returns the result code for a literal that could not be
+// parsed as what it is declared to be.
+func literalErrorCode(err error) ErrorCode {
+	if errors.Is(err, strconv.ErrRange) {
+		return ErrRange
+	}
+	return ErrBadType
 }
 
 // timeOfDayDate is the date in the xsd:dateTime that a time is transmitted

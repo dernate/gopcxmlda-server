@@ -28,7 +28,7 @@ func hasUsableValue(c xmlda.ErrorCode) bool {
 var checkEncodable = xmlda.Value.CheckEncodable
 
 // buildItemValue is the function of the same name for an outcome that came
-// from the backend: a value no response can carry becomes the item's own
+// from the backend: a value or quality no response can carry becomes the item's own
 // E_FAIL, logged for the operator, instead of failing the encoding of the
 // response with every other item in it.
 //
@@ -37,12 +37,16 @@ var checkEncodable = xmlda.Value.CheckEncodable
 func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
 	// A Value that was never constructed is not an error here:
 	// buildItemValue reports such an item without a value.
-	if haveSample && sample.Value.IsValid() {
-		if err := checkEncodable(sample.Value); err != nil {
-			h.log.Error("the backend's value for an item cannot be encoded; reporting E_FAIL for the item",
+	if haveSample {
+		what, err := "quality", sample.Quality.CheckEncodable()
+		if err == nil && sample.Value.IsValid() {
+			what, err = "value", checkEncodable(sample.Value)
+		}
+		if err != nil {
+			h.log.Error("the backend's "+what+" for an item cannot be encoded; reporting E_FAIL for the item",
 				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrFail
-			reason := "the server's value cannot be represented: " + err.Error()
+			reason := "the server's " + what + " cannot be represented: " + err.Error()
 			if diagnosticInfo != "" {
 				reason = diagnosticInfo + "; " + reason
 			}
@@ -108,6 +112,10 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 	// report as a blanket E_FAIL fault, discarding every other item's data
 	// over one malformed one. server/browse.go's toItemProperty already
 	// gates property values this way; item values were the gap.
+	//
+	// A value next to any bad quality but badLastKnownValue is not sent, and
+	// neither is its timestamp ("If ReturnItemTime, and 'Last Known Value' is
+	// available, the time corresponding to the returned value", p.33).
 	haveLastKnown := sample.Value.IsValid() && !sample.Value.IsNil()
 	if sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, haveLastKnown) {
 		v := sample.Value

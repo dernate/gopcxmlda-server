@@ -676,6 +676,19 @@ func attrValue(attrs []xml.Attr, name xml.Name) (string, bool) {
 	return "", false
 }
 
+// presentAttr returns the value of the attribute local without the white
+// space around it, and whether there is one. A blank attribute counts as a
+// missing one: "Servers and clients should support null parameters by
+// intelligently ignoring them", and "by default, null and "" have the same
+// meaning" (§3.1.2 p.28). It is for the attributes that are numbers,
+// booleans or enumerations, none of which has an empty literal, so that
+// there is nothing else a blank one could mean than the default.
+func presentAttr(attrs []xml.Attr, local string) (string, bool) {
+	v, _ := attrValue(attrs, xml.Name{Local: local})
+	v = strings.TrimSpace(v)
+	return v, v != ""
+}
+
 // qnameAttr renders qn as a plain (non-namespace-prefixed-by-Go) attribute
 // named local, e.g. ID="opc:E_FAIL". It always locally declares whatever
 // namespace prefix it uses — the same self-contained, conventional-prefix
