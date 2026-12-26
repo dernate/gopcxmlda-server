@@ -173,6 +173,25 @@ func TestMemoryBudget_TextIsNotMarkup(t *testing.T) {
 	}
 }
 
+// TestMemoryBudget_UsedUp pins which requests Config.MaxBufferedBytes says
+// are served while others hold all of it.
+func TestMemoryBudget_UsedUp(t *testing.T) {
+	h := newTestHandler(t, amplifyingBackend(), Config{}, nil)
+	h.memory.take(h.memory.limit)
+	for name, tc := range map[string]struct {
+		items int
+		item  string
+	}{
+		"name and handle": {100, `<Items ItemName="Plant.Tag0001" ClientItemHandle="0001"/>`},
+		"everything":      {50, `<Items ItemPath="Path" ItemName="Plant.Tag0001" ClientItemHandle="0001" ReqType="xsd:float" MaxAge="1000"/>`},
+	} {
+		body := opElement("Read", "", `<Options ReturnItemName="true" ReturnItemTime="true"/><ItemList>`+strings.Repeat(tc.item, tc.items)+`</ItemList>`)
+		if f := decodeFault(t, postSOAP(t, h, body)); f != nil {
+			t.Errorf("a Read of %d items, %s: %v", tc.items, name, f)
+		}
+	}
+}
+
 // TestMemoryBudget_NeverEnough: a request the whole budget is too small for
 // must not be told to try again later.
 func TestMemoryBudget_NeverEnough(t *testing.T) {

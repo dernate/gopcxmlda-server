@@ -14,10 +14,10 @@ import (
 
 const (
 	// requestAllowance is what every request may hold without drawing on
-	// Config.MaxBufferedBytes. It covers GetStatus, a cancel, a poll, and a
-	// Read or Write of about a hundred items. Those therefore go on
-	// working while large requests, or clients that take minutes to accept
-	// a large reply, hold all of the budget.
+	// Config.MaxBufferedBytes. It covers GetStatus, a cancel, a small poll,
+	// and a Read of 50 to 100 items. Those therefore go on working while
+	// large requests, or clients that take minutes to accept a large reply,
+	// hold all of the budget.
 	requestAllowance = 128 << 10
 	// decodedNodeSize is what an element or attribute takes in memory once
 	// decoded. Measured on bodies of 4 MiB: 160 bytes for each attribute of

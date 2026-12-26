@@ -112,10 +112,19 @@ type Config struct {
 	// refused for good, with the cause "request_too_large". As with MaxResponseBytes, a Write whose response
 	// does not fit HAS been carried out.
 	//
-	// The first 128 KiB of each request are free, so that small ones, such
-	// as GetStatus, a poll, or a Read of a hundred items, are served even
-	// while large ones use up the budget. The bound is therefore this
-	// value plus MaxConcurrentRequests times 128 KiB.
+	// The first 128 KiB of each request are free, so that small ones are
+	// served even while large ones use up the budget: GetStatus, a poll
+	// with few changes, a Read of 100 items that have a name and a handle,
+	// or of 50 with every attribute there is. Larger ones are refused in
+	// that time, and a poll whose reply does not fit loses the changes it
+	// collected. The bound is therefore this value plus
+	// MaxConcurrentRequests times 128 KiB.
+	//
+	// That time can be long. A client may take its reply as slowly as
+	// ResponseWriteTimeout allows, 17 minutes for 32 MiB, and by default
+	// eight such replies use up the budget. Where not every client is
+	// trusted to read swiftly, lower MaxResponseBytes: it bounds both how
+	// much one of them holds and for how long.
 	//
 	// Not counted is what cannot be seen from here: values the backend
 	// holds or returns, subscriptions (see MaxTotalSubscribedItems and
