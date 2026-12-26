@@ -219,10 +219,22 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 	}
 	s.timer, s.armed = nil, false
 	var batch []*itemState
+	var again time.Time // when the first item of batch is due the next time
 	for _, it := range s.items {
 		if !it.reading && !it.suspect && it.takeIfDue(now) {
 			it.reading = true
 			batch = append(batch, it)
+			if next := it.dueAt(); len(batch) == 1 || next.Before(again) {
+				again = next
+			}
+		}
+	}
+	if len(batch) > 0 {
+		for _, it := range s.items {
+			if !it.reading && !it.suspect && it.takeIfAlmostDue(now, again) {
+				it.reading = true
+				batch = append(batch, it)
+			}
 		}
 	}
 	var inc *incident
@@ -254,6 +266,35 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 		m.testSuspects(s, inc, test)
 		m.schedulePoll(s)
 	}
+}
+
+// earlyFraction of its sampling rate is how much too early an item may be
+// read together with one that is due.
+const earlyFraction = 10
+
+// takeIfAlmostDue is takeIfDue for an item that will be due within a tenth
+// of its rate, called when other items of the subscription are due anyway.
+// An item that can wait until those are due again, at again, does.
+//
+// The client chooses the rates, and without this a thousand slightly
+// different ones cost several hundred reads per second: hardly any two
+// items are ever due at the same instant. As it is, no item is due again
+// for at least a tenth of the fastest item's rate, so a subscription causes
+// at most ten reads per period of its fastest item, however many rates it
+// has.
+//
+// The item stays on its own grid of due times. It is sampled early or on
+// time, never late, and exactly once per period, so its RevisedSamplingRate
+// holds as promised: "Polling at rates faster than this rate is acceptable"
+// (§2.5.3, p. 15).
+func (it *itemState) takeIfAlmostDue(now, again time.Time) bool {
+	return it.dueAt().Before(again) && it.takeIfDue(now.Add(it.revisedSamplingRate/earlyFraction))
+}
+
+func (it *itemState) dueAt() time.Time {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	return it.nextDue
 }
 
 // skipTo moves nextDue on along the item's grid until it is after now.

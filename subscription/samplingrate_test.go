@@ -153,6 +153,78 @@ func TestTakeIfDue_DropsMissedSlots(t *testing.T) {
 	}
 }
 
+// timedReader records when each item was read, and how many calls it took.
+type timedReader struct {
+	clk   *clocktest.Fake
+	calls int
+	times map[string][]time.Time
+}
+
+func (r *timedReader) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	r.calls++
+	for _, it := range items {
+		r.times[it.Ref.ItemName] = append(r.times[it.Ref.ItemName], r.clk.Now())
+	}
+	return make([]backend.Result[backend.ItemSample], len(items)), nil
+}
+
+// TestPoll_ManyRatesAreReadTogether: the client chooses the sampling rates,
+// and a thousand different ones used to cost 27 000 Read calls a minute
+// where one rate costs 60. The number of calls must be bounded by the
+// fastest item alone, and every item must still get its rate: one sample
+// per period, none late, and none more than a tenth of a period early.
+func TestPoll_ManyRatesAreReadTogether(t *testing.T) {
+	const window = time.Minute
+	for _, tc := range []struct {
+		name     string
+		rate     func(i int) time.Duration
+		maxCalls int // within window
+	}{
+		{"500 rates", func(i int) time.Duration { return time.Duration(1000+2*i) * time.Millisecond }, 60 * earlyFraction},
+		{"500 rates over a wide range", func(i int) time.Duration { return time.Duration(1000+74*i) * time.Millisecond }, 60 * earlyFraction},
+		{"nearly equal", func(i int) time.Duration { return []time.Duration{1000, 1001, 1003}[i%3] * time.Millisecond }, 60 * earlyFraction},
+		{"multiples", func(i int) time.Duration { return []time.Duration{1000, 2000, 4000}[i%3] * time.Millisecond }, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(testEpoch)
+			r := &timedReader{clk: fake, times: map[string][]time.Time{}}
+			m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+			defer shutdownManager(t, m)
+			reqs := make([]CreateItemRequest, 500)
+			for i := range reqs {
+				reqs[i] = item(fmt.Sprint(i), tc.rate(i))
+			}
+			res, err := m.Create(context.Background(), CreateRequest{Items: reqs, SubscriptionPingRate: time.Hour})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			r.calls = 0
+			fake.Advance(window)
+
+			if r.calls > tc.maxCalls {
+				t.Errorf("%d Read calls in %v, want at most %d", r.calls, window, tc.maxCalls)
+			}
+			t.Logf("%d Read calls per minute", r.calls/int(window/time.Minute))
+			for i := range reqs {
+				rate := tc.rate(i)
+				if got := res.Items[i].RevisedSamplingRate; got != rate {
+					t.Fatalf("item %d was promised %v, want %v", i, got, rate)
+				}
+				times := r.times[fmt.Sprint(i)][1:] // without Create's own read
+				if want := int((window-time.Second)/rate) + 1; len(times) < want || len(times) > want+1 {
+					t.Fatalf("item at %v was sampled %d times, want %d or one more", rate, len(times), want)
+				}
+				for n, at := range times {
+					due := testEpoch.Add(time.Second + time.Duration(n)*rate)
+					if at.After(due) || due.Sub(at) > rate/earlyFraction {
+						t.Fatalf("item at %v: sample %d was taken %v before it was due", rate, n, due.Sub(at))
+					}
+				}
+			}
+		})
+	}
+}
+
 // partialFailReader fails every Read that includes ref.
 type partialFailReader struct {
 	*fakeReader
