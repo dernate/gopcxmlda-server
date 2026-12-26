@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,15 +68,33 @@ func waitFor(t *testing.T, what string, within time.Duration, cond func() bool) 
 	}
 }
 
+// rendezvousReader answers no Read before as many have arrived as waiting
+// was set to.
+type rendezvousReader struct {
+	backend.Reader
+	waiting sync.WaitGroup
+}
+
+func (r *rendezvousReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	r.waiting.Done()
+	r.waiting.Wait()
+	return r.Reader.Read(ctx, items)
+}
+
 // TestSlowReader_ReleasesItsSlot: a client that sends a request and never
 // reads the answer held its slot for as long as it stayed connected, so
 // MaxConcurrentRequests such clients shut everybody else out for good.
 func TestSlowReader_ReleasesItsSlot(t *testing.T) {
+	// Seeing both slots taken by polling Stats is a race: on a loaded
+	// machine the first can be released before the second is taken. The
+	// backend therefore answers only once both requests have reached it.
 	const slots = 2
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "Big"}, xmlda.NewString(strings.Repeat("v", 12<<20))) // beyond any socket buffer
-	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
-		Config{MaxConcurrentRequests: slots, ResponseWriteTimeout: 300 * time.Millisecond}, nil)
+	both := &rendezvousReader{Reader: r}
+	both.waiting.Add(slots)
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: both},
+		Config{MaxConcurrentRequests: slots, RequestTimeout: eventually, ResponseWriteTimeout: 300 * time.Millisecond}, nil)
 	addr := serveTCP(t, h)
 
 	for range slots {
@@ -83,7 +102,7 @@ func TestSlowReader_ReleasesItsSlot(t *testing.T) {
 		_ = c.SetReadBuffer(4096)
 		sendHTTP(t, c, readRequestBody([]string{"Big"}))
 	}
-	waitFor(t, "both requests hold a slot", eventually, func() bool { return h.Stats().InFlightRequests == slots })
+	both.waiting.Wait()
 	waitFor(t, "the slots of clients that never read are released", eventually,
 		func() bool { return h.Stats().InFlightRequests == 0 })
 
@@ -121,9 +140,9 @@ func TestSlowBody_ReleasesItsSlot(t *testing.T) {
 			}
 		}
 	}()
-	waitFor(t, "the request holds the slot", eventually, func() bool { return h.Stats().InFlightRequests == 1 })
-	waitFor(t, "the slot is released", eventually, func() bool { return h.Stats().InFlightRequests == 0 })
 
+	// The body is only read by a request that holds a slot, so this answer
+	// shows that it did.
 	_ = c.SetReadDeadline(time.Now().Add(eventually))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
@@ -133,6 +152,7 @@ func TestSlowBody_ReleasesItsSlot(t *testing.T) {
 	if resp.StatusCode != http.StatusRequestTimeout {
 		t.Errorf("status %d, want 408", resp.StatusCode)
 	}
+	waitFor(t, "the slot is released", eventually, func() bool { return h.Stats().InFlightRequests == 0 })
 }
 
 // TestTimeouts_LeaveLongPollAlone: the wait of a SubscriptionPolledRefresh
@@ -142,7 +162,7 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
-		Config{BodyReadTimeout: 150 * time.Millisecond, ResponseWriteTimeout: 150 * time.Millisecond}, nil)
+		Config{BodyReadTimeout: 400 * time.Millisecond, ResponseWriteTimeout: 400 * time.Millisecond}, nil)
 	addr := serveTCP(t, h)
 	c := dialTCP(t, addr)
 	br := bufio.NewReader(c)
@@ -163,7 +183,7 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	}
 
 	handle := decodeResponseFrom[xmlda.SubscribeResponse](t, exchange(subscribeRequestBody("A", "h", true))).ServerSubHandle
-	const wait = 700 * time.Millisecond
+	const wait = 1200 * time.Millisecond
 	start := time.Now()
 	hold := start.UTC().Format(time.RFC3339Nano) // a wait needs a HoldTime, here one that is over
 	exchange(polledRefreshRequestBody(handle, hold, int(wait/time.Millisecond), false))
@@ -172,7 +192,7 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	}
 	// Idle for longer than both deadlines, then use the connection again:
 	// neither deadline may outlive the request it was set for.
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 	exchange(getStatusRequestBody("c"))
 }
 
