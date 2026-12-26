@@ -56,6 +56,10 @@ type Handler struct {
 	// statusWarnOnce keeps a backend that reports an invalid ServerStatus
 	// from logging the same complaint on every single request.
 	statusWarnOnce sync.Once
+	// versionWarnOnce does the same for a missing ProductVersion.
+	versionWarnOnce sync.Once
+	// created stands in for a StartTime the backend does not report.
+	created time.Time
 	// invalidState holds the undefined ServerState the backend last
 	// reported (a string), or "" while its state is valid — see
 	// checkedState.
@@ -91,10 +95,14 @@ type Handler struct {
 // the consequential one: ReplyBase omits the attribute when it is empty,
 // and ServerState is use="required" in the schema — so a single forgotten
 // field in a backend made EVERY response this server produced
-// schema-invalid, with nothing anywhere reporting it. StartTime and
-// SupportedLocaleIDs are reported but not substituted: no default this
-// layer could invent would be true (REQ-STATUS-003 wants the real process
-// start; REQ-STATUS-004 wants the locales the backend really supports).
+// schema-invalid, with nothing anywhere reporting it.
+//
+// §3.2.2 requires "valid values for all of the items". For a missing
+// StartTime there is one: this Handler is the server a client sees, so the
+// time it was created is when that was started, and it is constant. (The
+// attribute is mandatory, and the zero time would claim the year 1.) A
+// missing ProductVersion or list of locales is reported but not replaced,
+// as only the application knows them; the schema allows both to be absent.
 func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus {
 	if problems := validateServerStatus(st); len(problems) > 0 {
 		h.statusWarnOnce.Do(func() {
@@ -103,8 +111,18 @@ func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus 
 				"problems", strings.Join(problems, "; "))
 		})
 	}
+	if st.ProductVersion == "" {
+		// Apart from the above, because the reply is valid without it.
+		h.versionWarnOnce.Do(func() {
+			h.log.Warn("backend GetStatus reports no ProductVersion; clients will not see one, " +
+				"though the specification expects \"Major.Minor.Build\"")
+		})
+	}
 	if st.State == "" {
 		st.State = xmlda.ServerStateRunning
+	}
+	if st.StartTime.IsZero() {
+		st.StartTime = h.created
 	}
 	st.State = h.checkedState(st.State)
 	return st
@@ -142,7 +160,7 @@ func validateServerStatus(st backend.ServerStatus) []string {
 		problems = append(problems, "State is empty (ServerState is required on every reply; assuming \"running\")")
 	}
 	if st.StartTime.IsZero() {
-		problems = append(problems, "StartTime is the zero time (REQ-STATUS-003 requires the real process start time)")
+		problems = append(problems, "StartTime is the zero time (REQ-STATUS-003 requires the real process start time; using the time this Handler was created)")
 	}
 	if len(st.SupportedLocaleIDs) == 0 {
 		problems = append(problems, "SupportedLocaleIDs is empty (REQ-STATUS-004 requires at least one entry)")
@@ -390,6 +408,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		statusLock: make(chan struct{}, 1),
 		backend:    deps.Backend,
 		clk:        clk,
+		created:    clk.Now(),
 		log:        log,
 		metrics:    metrics,
 		subs:       subs,

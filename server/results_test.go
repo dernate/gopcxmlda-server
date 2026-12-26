@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -333,4 +335,56 @@ func TestInvalidServerState_IsTreatedAsFailed(t *testing.T) {
 	if lines := errorLines(log); len(lines) != 2 {
 		t.Errorf("want a second line after the state had been valid in between: %v", lines)
 	}
+}
+
+// TestGetStatus_MissingStartTimeAndVersion: §3.2.2 requires "valid values
+// for all of the items". The year 1 is not when any server was started,
+// and it is what a backend that forgets StartTime used to publish.
+func TestGetStatus_MissingStartTimeAndVersion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status    backend.ServerStatus
+		wantStart time.Time
+		wantLog   []string
+	}{
+		"complete": {backend.ServerStatus{StartTime: testEpoch.Add(-time.Hour), ProductVersion: "1.2.3"},
+			testEpoch.Add(-time.Hour), nil},
+		"no StartTime": {backend.ServerStatus{ProductVersion: "1.2.3"}, testEpoch, []string{"ERROR", "StartTime"}},
+		"no ProductVersion": {backend.ServerStatus{StartTime: testEpoch.Add(-time.Hour)},
+			testEpoch.Add(-time.Hour), []string{"WARN", "ProductVersion"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.status.State = xmlda.ServerStateRunning
+			tc.status.SupportedLocaleIDs = []string{"en-US"}
+			clk, log := clocktest.New(testEpoch), &recordingLogger{}
+			h, err := New(Deps{Backend: backend.Backend{Status: fixedStatus(tc.status), Reader: newTestReader()},
+				Clock: clk, Logger: log}, Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Shutdown(context.Background()) }()
+			for range 3 {
+				got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("c"))).Status
+				if !got.StartTime.Equal(tc.wantStart) || got.ProductVersion != tc.status.ProductVersion {
+					t.Errorf("StartTime %v, ProductVersion %q; want %v, %q", got.StartTime, got.ProductVersion, tc.wantStart, tc.status.ProductVersion)
+				}
+				clk.Advance(time.Hour) // the status cache expires, the start time must not move
+			}
+			lines := log.Lines()
+			if tc.wantLog == nil {
+				if len(lines) != 0 {
+					t.Errorf("a complete status was complained about: %q", lines)
+				}
+				return
+			}
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], tc.wantLog[0]) || !strings.Contains(lines[0], tc.wantLog[1]) {
+				t.Errorf("log %q, want one %s line about %s", lines, tc.wantLog[0], tc.wantLog[1])
+			}
+		})
+	}
+}
+
+type fixedStatus backend.ServerStatus
+
+func (s fixedStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+	return backend.ServerStatus(s), nil
 }
