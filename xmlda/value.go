@@ -1399,6 +1399,12 @@ func parseXSDDateTimeZone(s string) (time.Time, error) {
 // a value keeps its meaning on its way through a backend. Use it with
 // time.Time.In or time.Date to say that a time of day or a date is not
 // tied to any timezone.
+//
+// Some clients do not cope with that. An item's time or date is transmitted
+// as a dateTime (§2.7.1 p.24), which then has no timezone either. XML Schema
+// allows it, but there are clients that reject such a dateTime, and with it
+// the whole response, all other items included. Values that such clients are
+// to read should be given a timezone. Any other location has one.
 var NoTimezone = time.FixedZone("unspecified", 0)
 
 // parseLayouts parses s by the first of layouts that fits. The result is

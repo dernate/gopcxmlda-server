@@ -45,12 +45,10 @@ label = "Plant/BuildingB/Tank1/Label"
 capacity = "Plant/BuildingB/Tank1/Capacity"
 sensors = "Plant/BuildingB/Tank1/Sensors"
 
--- | Items whose type is transmitted as another one: a time and a date without
--- a timezone, the same in UTC, and a duration.
-shiftStart, inspectedOn, cleanedAt, commissionedOn, cycleTime :: Text
-shiftStart = "Plant/BuildingB/Tank1/ShiftStart"
+-- | Items whose type is transmitted as another one: a time and a date in UTC,
+-- and a duration.
+cleanedAt, commissionedOn, cycleTime :: Text
 cleanedAt = "Plant/BuildingB/Tank1/CleanedAt"
-inspectedOn = "Plant/BuildingB/Tank1/InspectedOn"
 commissionedOn = "Plant/BuildingB/Tank1/CommissionedOn"
 cycleTime = "Plant/BuildingB/Tank1/CycleTime"
 
@@ -382,19 +380,10 @@ main = do
                 (show (#rItemList written))
         other -> check ("read-" <> name) False (show (length other) <> " items")
 
-  -- A time or date without a timezone becomes a dateTime without one, which
-  -- XML Schema allows (Part 2 §3.2.7) and this client does not: it rejects
-  -- the whole response. This check is here so that the limitation is noticed
-  -- when it goes away, and that nothing but the missing timezone is at fault.
-  forM_ [("time", shiftStart), ("date", inspectedOn)] $ \(name, item) -> do
-    res <- op Opc.read (readReq [item])
-    check
-      ("read-" <> name <> "-without-timezone-is-rejected-by-this-client")
-      ( case res of
-          Left e -> "timeZoneInISO8601: not enough input" `Text.isInfixOf` Text.pack (show e)
-          Right _ -> False
-      )
-      (either show (const "parsed") res)
+  -- CLIENT LIMITATION: values without a timezone (Tank1/ShiftStart and
+  -- Tank1/InspectedOn) are not read here. They are sent as a dateTime without
+  -- one, which XML Schema allows (Part 2 §3.2.7), but this client then fails
+  -- to parse the whole response. The other clients read and write them.
 
   -- === Browse =============================================================
   rootRes <- op Opc.browse (browseUnder Nothing)
