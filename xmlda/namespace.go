@@ -113,6 +113,7 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 	var path []string
 	var op xml.Name
 	var envNS string
+	rootSeen := false
 	for {
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
@@ -134,12 +135,24 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 			}
 			continue
 		}
+		if text, ok := tok.(xml.CharData); ok && depth == 0 && len(bytes.TrimSpace(text)) > 0 {
+			return nil, xml.Name{}, "", errors.New("xmlda: text outside the document's root element")
+		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
 			continue
 		}
 		depth++
 		if depth == 1 {
+			// encoding/xml reads a sequence of elements without complaint,
+			// but a document has exactly one root (XML 1.0 §2.1) — and the
+			// typed decode only ever looks at the first. Without this
+			// check the operation below could come from a later root, and
+			// its handler would run on a payload that was never decoded.
+			if rootSeen {
+				return nil, xml.Name{}, "", fmt.Errorf("xmlda: second root element <%s>", se.Name.Local)
+			}
+			rootSeen = true
 			envNS = se.Name.Space
 		}
 		// Envelope / Body / operation: the first grandchild of a Body that
@@ -169,6 +182,9 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 				table[""] = a.Value
 			}
 		}
+	}
+	if !rootSeen {
+		return nil, xml.Name{}, "", errors.New("xmlda: the document has no root element")
 	}
 	return table, op, envNS, nil
 }
