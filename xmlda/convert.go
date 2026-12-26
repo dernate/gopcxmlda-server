@@ -82,9 +82,13 @@ func (e *ConversionError) Unwrap() error { return e.Err }
 //   - numeric to boolean: 0 is false and any other number true. NaN is
 //     neither and therefore ErrValueOutOfRange.
 //   - boolean to numeric: true is 1 and false is 0.
-//   - numeric and boolean to string: the canonical representation of XML
-//     Schema Part 2, which for a float or double always has an exponent
-//     (1.5E0) and for a decimal always a fraction (2.0).
+//   - integer and boolean to string: the digits, and "true" or "false".
+//   - float and double to string: the shortest decimal number that identifies
+//     the value in its own type, so 1.5, 100, and 0.1 for a float too. It has
+//     an exponent only if the magnitude is less than 0.0001 or at least 1e21
+//     (1.25e-07). The others are INF, -INF and NaN.
+//   - decimal to string: the digits as the value holds them, so 2 stays "2"
+//     and 2.50 stays "2.50".
 //   - dateTime, time, date and duration to string: the literal that is sent
 //     for the value. That of a dateTime is in UTC and in milliseconds.
 //   - string to any of them: the string has to be a literal of the type,
@@ -92,6 +96,15 @@ func (e *ConversionError) Unwrap() error { return e.Err }
 //     does not convert to int, while "300" for byte is ErrValueOutOfRange.
 //     For boolean these are "true", "false", "1" and "0". A dateTime
 //     without a timezone is taken for UTC.
+//
+// Every string that results is a literal of the type it came from, and
+// converting it back yields the same value, except that a dateTime has lost
+// what is below a millisecond.
+//
+// Limitation: strings are the same for every locale, with a point as the
+// decimal separator, whatever LocaleID a client asks for. The specification
+// lets a server convert according to the locale (§3.4.1 p.53) but does not
+// require it. A backend that wants to has to do so itself.
 //
 // The specification does not define any of this. It refers to "the OPC DA
 // Custom Specification to see which conversions are supported" (§3.1.3 p.29),
@@ -269,7 +282,7 @@ func isInteger(t ScalarType) bool {
 func floatTo(f float64, bitSize int, t ScalarType) (Value, error) {
 	switch {
 	case t == TypeString:
-		return NewString(canonicalFloat(f, bitSize)), nil
+		return NewString(floatText(f, bitSize)), nil
 	case t == TypeDouble:
 		return NewFloat64(f), nil
 	case t == TypeFloat:
@@ -309,11 +322,7 @@ func decimalTo(d Decimal, t ScalarType) (Value, error) {
 
 	switch t {
 	case TypeString:
-		text := cmp.Or(integer, "0") + "." + cmp.Or(fraction, "0")
-		if negative && !zero {
-			text = "-" + text
-		}
-		return NewString(text), nil
+		return NewString(string(d)), nil
 	case TypeBoolean:
 		return NewBool(!zero), nil
 	case TypeFloat, TypeDouble:
@@ -431,22 +440,13 @@ func parseFloatTo(s string, t ScalarType) (Value, error) {
 	return NewFloat64(f), nil
 }
 
-// canonicalFloat is the canonical representation of XML Schema Part 2
-// §3.2.4.2 and §3.2.5.2: a mantissa with one digit, not 0 if there is
-// another, before the point and at least one after it, and an exponent
-// without a plus sign or leading zeros.
-func canonicalFloat(f float64, bitSize int) string {
+// floatText writes f for a reader, see ConvertTo.
+func floatText(f float64, bitSize int) string {
+	if abs := math.Abs(f); f == 0 || 1e-4 <= abs && abs < 1e21 {
+		return strconv.FormatFloat(f, 'f', -1, bitSize)
+	}
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return formatXSDFloat(f, bitSize)
 	}
-	mantissa, exponent, _ := strings.Cut(strconv.FormatFloat(f, 'E', -1, bitSize), "E")
-	if !strings.Contains(mantissa, ".") {
-		mantissa += ".0"
-	}
-	negative := strings.HasPrefix(exponent, "-")
-	exponent = cmp.Or(strings.TrimLeft(exponent, "+-0"), "0")
-	if negative {
-		exponent = "-" + exponent
-	}
-	return mantissa + "E" + exponent
+	return strconv.FormatFloat(f, 'e', -1, bitSize)
 }

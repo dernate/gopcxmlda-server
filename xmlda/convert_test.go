@@ -60,17 +60,17 @@ func TestConvertTo_Matrix(t *testing.T) {
 			TypeUnsignedLong: "18446744073709551615", TypeFloat: "1.8446744e+19", TypeDouble: "1.8446744073709552e+19",
 			TypeDecimal: "18446744073709551615", TypeBoolean: "true", TypeString: "18446744073709551615"}},
 		"float": {NewFloat32(2.5), numbers("2", map[ScalarType]string{
-			TypeFloat: "2.5", TypeDouble: "2.5", TypeDecimal: "2.5", TypeBoolean: "true", TypeString: "2.5E0"})},
+			TypeFloat: "2.5", TypeDouble: "2.5", TypeDecimal: "2.5", TypeBoolean: "true", TypeString: "2.5"})},
 		"double": {NewFloat64(-1.5), map[ScalarType]string{
 			TypeByte: "-2", TypeShort: "-2", TypeInt: "-2", TypeLong: "-2",
 			TypeUnsignedByte: rng, TypeUnsignedShort: rng, TypeUnsignedInt: rng, TypeUnsignedLong: rng,
-			TypeFloat: "-1.5", TypeDouble: "-1.5", TypeDecimal: "-1.5", TypeBoolean: "true", TypeString: "-1.5E0"}},
+			TypeFloat: "-1.5", TypeDouble: "-1.5", TypeDecimal: "-1.5", TypeBoolean: "true", TypeString: "-1.5"}},
 		"NaN": {NewFloat64(math.NaN()), numbers(rng, map[ScalarType]string{
 			TypeFloat: "NaN", TypeDouble: "NaN", TypeBoolean: rng, TypeString: "NaN"})},
 		"INF": {NewFloat32(float32(math.Inf(1))), numbers(rng, map[ScalarType]string{
 			TypeFloat: "INF", TypeDouble: "INF", TypeBoolean: "true", TypeString: "INF"})},
 		"decimal": {NewDecimalValue("+03.50"), numbers("4", map[ScalarType]string{
-			TypeFloat: "3.5", TypeDouble: "3.5", TypeDecimal: "+03.50", TypeBoolean: "true", TypeString: "3.5"})},
+			TypeFloat: "3.5", TypeDouble: "3.5", TypeDecimal: "+03.50", TypeBoolean: "true", TypeString: "+03.50"})},
 		"boolean": {NewBool(true), numbers("1", map[ScalarType]string{TypeBoolean: "true", TypeString: "true"})},
 		"string with a number": {NewString(" 12\n"), numbers("12", map[ScalarType]string{
 			TypeString: " 12\n"})},
@@ -124,22 +124,30 @@ func TestConvertTo_Nil(t *testing.T) {
 }
 
 // TestConvertTo_Literals covers the forms of a literal that differ between
-// Go and XML Schema, and the canonical ones.
+// Go and XML Schema, and what a number looks like as a string.
 func TestConvertTo_Literals(t *testing.T) {
 	for _, tc := range []struct {
 		in     Value
 		target ScalarType
 		want   any // a string, or the error
 	}{
-		{NewFloat64(0), TypeString, "0.0E0"},
-		{NewFloat64(100), TypeString, "1.0E2"},
-		{NewFloat64(1.25e-7), TypeString, "1.25E-7"},
-		{NewFloat64(math.MaxFloat64), TypeString, "1.7976931348623157E308"},
-		{NewFloat32(0.1), TypeString, "1.0E-1"},
+		{NewFloat64(0), TypeString, "0"},
+		{NewFloat64(math.Copysign(0, -1)), TypeString, "-0"},
+		{NewFloat64(1.5), TypeString, "1.5"},
+		{NewFloat64(1234567.25), TypeString, "1234567.25"},
+		{NewFloat64(0.0001), TypeString, "0.0001"},
+		{NewFloat64(0.00001), TypeString, "1e-05"},
+		{NewFloat64(123456789012345680000), TypeString, "123456789012345680000"},
+		{NewFloat64(-1e21), TypeString, "-1e+21"},
+		{NewFloat64(100), TypeString, "100"},
+		{NewFloat64(1.25e-7), TypeString, "1.25e-07"},
+		{NewFloat64(math.MaxFloat64), TypeString, "1.7976931348623157e+308"},
+		{NewFloat32(0.1), TypeString, "0.1"},
 		{NewFloat32(float32(math.Inf(-1))), TypeString, "-INF"},
-		{NewDecimalValue("-0.00"), TypeString, "0.0"},
-		{NewDecimalValue("-012."), TypeString, "-12.0"},
-		{NewDecimalValue(".5"), TypeString, "0.5"},
+		{NewDecimalValue("-0.00"), TypeString, "-0.00"},
+		{NewDecimalValue("-012."), TypeString, "-012."},
+		{NewDecimalValue("2"), TypeString, "2"},
+		{NewDecimalValue("2.50"), TypeString, "2.50"},
 		{NewDecimalValue("0.000"), TypeBoolean, "false"},
 		{NewDecimalValue("-.001"), TypeBoolean, "true"},
 		{NewFloat32(0.1), TypeDecimal, "0.1"},
