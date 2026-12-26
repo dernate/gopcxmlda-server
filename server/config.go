@@ -1,6 +1,9 @@
 package server
 
 import (
+	"errors"
+	"fmt"
+	"math"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/subscription"
@@ -11,6 +14,11 @@ import (
 // specification defines no numeric limits at all (REQ-LIMITS-001); every
 // field below is an implementation default, not a specification
 // requirement — see ADR-011.
+//
+// A field left at zero takes its built-in default, so Config{} is a safe
+// configuration. A negative value switches a limit off, but only where the
+// field says so; elsewhere New and NewServer refuse it, as they do settings
+// that contradict each other, with an error naming the fields.
 type Config struct {
 	// MaxItemsPerRequest bounds how many items a single Read/Write/
 	// Subscribe/GetProperties request may carry. Zero (the Go zero value)
@@ -30,7 +38,11 @@ type Config struct {
 	// safe-by-default limits must not silently lose them.)
 	MaxConcurrentSubscriptions int
 	// MaxRequestBodyBytes bounds the size of an incoming HTTP request
-	// body, enforced via http.MaxBytesReader before any XML parsing.
+	// body, enforced via http.MaxBytesReader before any XML parsing, and
+	// again of the document decoded from it, which is larger if it came in
+	// another encoding than UTF-8. Zero applies the built-in default
+	// (4 MiB, some thirty times a Write of MaxItemsPerRequest scalars); it
+	// cannot be switched off.
 	MaxRequestBodyBytes int64
 	// MaxIdentifierLength bounds, in bytes, each string a client sends
 	// that the server stores, passes to the backend as an identifier, or
@@ -103,8 +115,12 @@ type Config struct {
 	// front of the server, "enough" is whatever one client chooses to
 	// open. Zero applies the built-in default (three quarters of the
 	// effective MaxConcurrentRequests, leaving a quarter that short
-	// operations can always reach); a negative value explicitly requests
-	// no separate limit.
+	// operations can always reach; no limit if MaxConcurrentRequests has
+	// none); a negative value explicitly requests no separate limit.
+	//
+	// It has to be below MaxConcurrentRequests, so that a slot is left for
+	// the other operations. New refuses anything else, a
+	// MaxConcurrentRequests of 1 included, unless this field is negative.
 	MaxConcurrentPolledRefresh int
 	// BackendTimeout bounds how long the server waits for one
 	// backend.Backend call before answering E_TIMEDOUT, enforced rather
@@ -126,31 +142,48 @@ type Config struct {
 	// default (RequestTimeout plus a small grace); a negative value
 	// restores the previous cooperative-only behavior.
 	BackendTimeout time.Duration
-	// RequestTimeout bounds every non-subscription-poll operation.
+	// RequestTimeout bounds the processing of every operation except
+	// SubscriptionPolledRefresh, from the request having been read to its
+	// reply being assembled. Zero applies the built-in default (30s, within
+	// the time most clients wait themselves); it cannot be switched off.
 	RequestTimeout time.Duration
 	// MaxPolledRefreshWait caps the client-requested Hold+Wait duration
 	// for SubscriptionPolledRefresh — deliberately somewhat above the
 	// specification's own loose guidance ("generally no more than a
-	// minute or two", §3.1.6) to give headroom.
+	// minute or two", §3.1.6) to give headroom. Zero applies the built-in
+	// default (120s, the longer of those two); it cannot be switched off.
+	//
+	// It needs no relation to the timeouts below: none of them runs while a
+	// poll waits.
 	MaxPolledRefreshWait time.Duration
 	// MaxConcurrentPolls bounds concurrent poll-mode backend calls
-	// across all subscriptions (forwarded to subscription.Config).
+	// across all subscriptions (forwarded to subscription.Config). Zero
+	// applies the built-in default (32); it cannot be switched off.
 	MaxConcurrentPolls int
-	// ReapInterval and ReapGraceMultiplier control abandonment cleanup
-	// (forwarded to subscription.Config).
+	// ReapInterval is how often abandoned subscriptions are looked for,
+	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
+	// subscription may go without a poll before it counts as one
+	// (forwarded to subscription.Config). Zero applies the built-in
+	// defaults (10s, and 2 so that one late poll costs nothing). Neither
+	// can be switched off, and a multiplier below 1 is refused: it would
+	// end subscriptions whose clients poll on time.
 	ReapInterval        time.Duration
 	ReapGraceMultiplier float64
 	// DefaultSubscriptionPingRate is substituted when a client sends
-	// SubscriptionPingRate=0 (forwarded to subscription.Config).
+	// SubscriptionPingRate=0 (forwarded to subscription.Config). Zero
+	// applies the built-in default (60s); a negative value is refused.
 	DefaultSubscriptionPingRate time.Duration
 	// DefaultSamplingRate is substituted when a client requests
-	// RequestedSamplingRate=0 (forwarded to subscription.Config).
+	// RequestedSamplingRate=0 (forwarded to subscription.Config). Zero
+	// applies the built-in default (1s); a negative value is refused.
 	DefaultSamplingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds per-item buffered changes
-	// (forwarded to subscription.Config).
+	// (forwarded to subscription.Config). Zero applies the built-in default
+	// (100); it cannot be switched off.
 	MaxBufferedSamplesPerItem int
 	// PollTimeout bounds each poll-mode backend.Reader.Read call
-	// (forwarded to subscription.Config).
+	// (forwarded to subscription.Config). Zero applies the built-in default
+	// (30s, like RequestTimeout); it cannot be switched off.
 	PollTimeout time.Duration
 	// MaxBrowseElements bounds how many elements one Browse response may
 	// carry. It is both a clamp on the client's own MaxElementsReturned
@@ -345,8 +378,8 @@ type Config struct {
 	// "response_not_sent". See BodyReadTimeout for how it relates to the
 	// other timeouts.
 	//
-	// Raise it for clients on links slower than that. Zero applies the built-in default (30s); a negative value
-	// sets no deadline.
+	// Raise it for clients on links slower than that. Zero applies the
+	// built-in default (30s); a negative value sets no deadline.
 	ResponseWriteTimeout time.Duration
 
 	// ReadHeaderTimeout bounds how long server.NewServer's http.Server
@@ -357,20 +390,22 @@ type Config struct {
 	// it cannot bound header- or body-read time. This field only applies
 	// to the server.NewServer convenience wrapper; a caller that mounts
 	// Handler into their own http.Server must set connection-level
-	// timeouts themselves. Zero or negative applies the built-in default
-	// (10s).
+	// timeouts themselves. With Server.TLSConfig it also bounds the TLS
+	// handshake. Zero applies the built-in default (10s, or ReadTimeout if
+	// that is shorter); it cannot be switched off, and may not exceed
+	// ReadTimeout, which covers the headers too.
 	ReadHeaderTimeout time.Duration
 	// ReadTimeout is the http.Server.ReadTimeout of server.NewServer,
 	// covering a request's headers and body. For the body, the Handler
 	// replaces it with BodyReadTimeout, which is therefore the field to
 	// raise for large or slow requests; this one remains in effect until
-	// the Handler runs. Only applies to server.NewServer. Zero or negative
-	// applies the built-in default (30s).
+	// the Handler runs. Only applies to server.NewServer. Zero applies the
+	// built-in default (30s); it cannot be switched off.
 	ReadTimeout time.Duration
 	// IdleTimeout bounds how long server.NewServer's http.Server keeps an
 	// idle keep-alive connection open between requests. Only applies to
-	// server.NewServer. Zero or negative applies the built-in default
-	// (120s).
+	// server.NewServer. Zero applies the built-in default (120s, so that
+	// clients polling every minute keep theirs); it cannot be switched off.
 	//
 	// http.Server.WriteTimeout is deliberately not set: it counts from the
 	// end of the request's headers, so it would include a
@@ -384,6 +419,50 @@ type Config struct {
 // cooperative backend observes, and this hard ceiling only catches the
 // ones that do not.
 const backendTimeoutGrace = 5 * time.Second
+
+// validate reports the settings that have no meaning or contradict each
+// other, all of them at once. c must not have been through WithDefaults,
+// which would hide some.
+func (c Config) validate() error {
+	var problems []error
+	add := func(format string, args ...any) {
+		problems = append(problems, fmt.Errorf("server: "+format, args...))
+	}
+	for _, f := range []struct {
+		name     string
+		negative bool
+	}{
+		{"MaxRequestBodyBytes", c.MaxRequestBodyBytes < 0},
+		{"RequestTimeout", c.RequestTimeout < 0},
+		{"MaxPolledRefreshWait", c.MaxPolledRefreshWait < 0},
+		{"MaxConcurrentPolls", c.MaxConcurrentPolls < 0},
+		{"ReapInterval", c.ReapInterval < 0},
+		{"DefaultSubscriptionPingRate", c.DefaultSubscriptionPingRate < 0},
+		{"DefaultSamplingRate", c.DefaultSamplingRate < 0},
+		{"MaxBufferedSamplesPerItem", c.MaxBufferedSamplesPerItem < 0},
+		{"PollTimeout", c.PollTimeout < 0},
+		{"ReadHeaderTimeout", c.ReadHeaderTimeout < 0},
+		{"ReadTimeout", c.ReadTimeout < 0},
+		{"IdleTimeout", c.IdleTimeout < 0},
+	} {
+		if f.negative {
+			add("Config.%s is negative, but cannot be switched off; leave it at zero for the default", f.name)
+		}
+	}
+	if m := c.ReapGraceMultiplier; m != 0 && !(m >= 1 && m <= math.MaxFloat64) {
+		add("Config.ReapGraceMultiplier is %v, but has to be a number of at least 1", m)
+	}
+
+	d := c.WithDefaults()
+	if polls, requests := d.MaxConcurrentPolledRefresh, d.MaxConcurrentRequests; polls > 0 && requests > 0 && polls >= requests {
+		add("Config.MaxConcurrentPolledRefresh (%d) leaves other operations nothing of Config.MaxConcurrentRequests (%d); "+
+			"raise the latter, or set the former to a negative value if long polls may take every slot", polls, requests)
+	}
+	if d.ReadTimeout > 0 && d.ReadHeaderTimeout > d.ReadTimeout {
+		add("Config.ReadHeaderTimeout (%v) is longer than Config.ReadTimeout (%v), which includes it", d.ReadHeaderTimeout, d.ReadTimeout)
+	}
+	return errors.Join(problems...)
+}
 
 // WithDefaults returns a copy of c with every unset (zero-value) field
 // replaced by its built-in default. server.New/server.NewServer call
@@ -424,7 +503,7 @@ func (c Config) WithDefaults() Config {
 	if c.StatusCacheTTL == 0 {
 		c.StatusCacheTTL = 250 * time.Millisecond
 	}
-	if c.MaxRequestBodyBytes <= 0 {
+	if c.MaxRequestBodyBytes == 0 {
 		c.MaxRequestBodyBytes = 4 << 20 // 4 MiB
 	}
 	if c.MaxIdentifierLength == 0 {
@@ -436,7 +515,7 @@ func (c Config) WithDefaults() Config {
 	if c.MaxElementDepth == 0 {
 		c.MaxElementDepth = xmlda.DefaultMaxElementDepth
 	}
-	if c.RequestTimeout <= 0 {
+	if c.RequestTimeout == 0 {
 		c.RequestTimeout = 30 * time.Second
 	}
 	if c.MaxConcurrentPolledRefresh == 0 && c.MaxConcurrentRequests > 0 {
@@ -449,7 +528,7 @@ func (c Config) WithDefaults() Config {
 	if c.BackendTimeout == 0 {
 		c.BackendTimeout = c.RequestTimeout + backendTimeoutGrace
 	}
-	if c.MaxPolledRefreshWait <= 0 {
+	if c.MaxPolledRefreshWait == 0 {
 		// 120s, not 90s: the specification's own guidance is "generally no
 		// more than a minute or two" (§3.1.6), and a client that reads it
 		// literally picks two minutes. A ceiling below the number clients
@@ -463,13 +542,16 @@ func (c Config) WithDefaults() Config {
 	if c.ResponseWriteTimeout == 0 {
 		c.ResponseWriteTimeout = 30 * time.Second
 	}
-	if c.ReadHeaderTimeout <= 0 {
-		c.ReadHeaderTimeout = 10 * time.Second
-	}
-	if c.ReadTimeout <= 0 {
+	if c.ReadTimeout == 0 {
 		c.ReadTimeout = 30 * time.Second
 	}
-	if c.IdleTimeout <= 0 {
+	if c.ReadHeaderTimeout == 0 {
+		c.ReadHeaderTimeout = 10 * time.Second
+		if c.ReadTimeout > 0 {
+			c.ReadHeaderTimeout = min(c.ReadHeaderTimeout, c.ReadTimeout)
+		}
+	}
+	if c.IdleTimeout == 0 {
 		c.IdleTimeout = 120 * time.Second
 	}
 	// The seven fields this struct only forwards to subscription.Config

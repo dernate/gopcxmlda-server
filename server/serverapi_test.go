@@ -46,6 +46,12 @@ func testCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return ts.TLS.Certificates[0], pool
 }
 
+func tlsConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{Certificates: []tls.Certificate{cert}}
+}
+
+func tlsClientConfig(pool *x509.CertPool) *tls.Config { return &tls.Config{RootCAs: pool} }
+
 // TestServer_TLS: over HTTPS, with a client certificate demanded, the
 // server works the same, down to a long poll that Shutdown ends at once.
 func TestServer_TLS(t *testing.T) {

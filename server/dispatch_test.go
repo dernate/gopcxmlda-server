@@ -295,7 +295,7 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
 	blocking := &blockingStatus{testStatus: st, gate: release}
 
 	h := newTestHandler(t, backend.Backend{Status: blocking, Reader: r},
-		Config{MaxConcurrentRequests: 1, StatusCacheTTL: -1}, clock.Real{})
+		Config{MaxConcurrentRequests: 1, MaxConcurrentPolledRefresh: -1, StatusCacheTTL: -1}, clock.Real{})
 
 	// Occupy the single slot with a request parked inside the backend.
 	inFlight := make(chan *http.Response, 1)

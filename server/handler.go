@@ -367,11 +367,14 @@ func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
 }
 
 // New constructs a Handler. It validates deps.Backend (Status and Reader
-// are required — backend.Backend.Validate) so a misconfigured backend
-// fails fast at construction rather than behaving unpredictably at
-// request time.
+// are required — backend.Backend.Validate) and cfg (see Config) so that a
+// mistake in either fails fast at construction rather than behaving
+// unpredictably at request time.
 func New(deps Deps, cfg Config) (*Handler, error) {
 	if err := deps.Backend.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
 	cfg = cfg.WithDefaults()
