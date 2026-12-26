@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
@@ -392,5 +394,54 @@ func TestHandleWrite_WhatAnItemSupplies(t *testing.T) {
 				t.Errorf("the backend got %+v, want a nil %s", written, tc.nilType)
 			}
 		})
+	}
+}
+
+// TestHandleWrite_RequestReachesTheBackend: quality and timestamp as the
+// client gave them, and nothing where it gave none.
+func TestHandleWrite_RequestReachesTheBackend(t *testing.T) {
+	var got []backend.WriteRequestItem
+	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+		Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+			got = items
+			return make(writeResults, len(items)), nil
+		})}
+	h := newTestHandler(t, be, Config{}, nil)
+	const quality = `<Quality QualityField="uncertain" LimitField="low" VendorField="7"/>`
+	postSOAP(t, h, writeBody("false", "", `<Items ItemName="all" Timestamp="2024-05-01T12:00:00.5Z">`+intValue+quality+`</Items>`+
+		`<Items ItemName="value">`+intValue+`</Items><Items ItemName="defaults">`+intValue+`<Quality/></Items>`))
+	if len(got) != 3 {
+		t.Fatalf("the backend got %d items, want 3", len(got))
+	}
+	q, ts := got[0].Quality, got[0].Timestamp
+	if q == nil || q.QualityField() != xmlda.QualityUncertain || q.LimitField() != xmlda.LimitLow || q.VendorField() != 7 {
+		t.Errorf("Quality %+v, want uncertain, low, 7", q)
+	}
+	if ts == nil || !ts.Equal(time.Date(2024, 5, 1, 12, 0, 0, 500_000_000, time.UTC)) {
+		t.Errorf("Timestamp %v", ts)
+	}
+	if got[1].Quality != nil || got[1].Timestamp != nil {
+		t.Errorf("quality or timestamp was made up: %+v", got[1])
+	}
+	if got[2].Quality == nil || got[2].Quality.QualityField() != xmlda.QualityGood {
+		t.Errorf("<Quality/> arrived as %+v, want the defaults", got[2].Quality)
+	}
+}
+
+// TestHandleWrite_ItemCountLimit: an item over the limit costs the whole
+// request, before anything is written.
+func TestHandleWrite_ItemCountLimit(t *testing.T) {
+	for n, want := range map[int]int{3: 3, 4: 0} {
+		w := &countingBackend{}
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: w, Writer: w}, Config{MaxItemsPerRequest: 3}, nil)
+		resp := postSOAP(t, h, writeBody("false", "", strings.Repeat(writeItem("A", intValue), n)))
+		if w.items != want {
+			t.Errorf("%d items: %d written, want %d", n, w.items, want)
+		}
+		if n > 3 {
+			if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+				t.Errorf("%d items: got %+v, want E_OUTOFMEMORY", n, f)
+			}
+		}
 	}
 }

@@ -43,8 +43,54 @@ func TestServeHTTP_MalformedXML(t *testing.T) {
 		t.Fatalf("got status %d, want %d", resp.StatusCode, http.StatusInternalServerError)
 	}
 	f := decodeFault(t, resp)
-	if f == nil {
-		t.Fatalf("expected a SOAP fault body")
+	if f == nil || f.Code != (soap.QName{Space: soap.NS11, Local: "Client"}) || !strings.HasPrefix(f.Text, "malformed request: ") {
+		t.Fatalf("got %+v, want a Client fault saying that the request is malformed", f)
+	}
+}
+
+// TestCheckSOAPAction: dispatch goes by the body, whatever the header says;
+// one that names another operation is a client's bug worth a debug line.
+func TestCheckSOAPAction(t *testing.T) {
+	const right = xmlda.Namespace + "Read"
+	for name, tc := range map[string]struct {
+		set    bool
+		header string
+		logged bool
+	}{
+		"absent":            {},
+		"empty":             {set: true},
+		"empty, quoted":     {set: true, header: `""`},
+		"right":             {set: true, header: `"` + right + `"`},
+		"right, unquoted":   {set: true, header: right},
+		"right, spaces":     {set: true, header: ` "` + right + `" `},
+		"another operation": {set: true, header: `"` + xmlda.Namespace + `Write"`, logged: true},
+		"nonsense":          {set: true, header: "read", logged: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be, _, r := newMinimalBackend()
+			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+			h, log := newLoggedHandler(t, be)
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(readRequestBody([]string{"A"})))
+			if tc.set {
+				req.Header["Soapaction"] = []string{tc.header}
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if got := decodeResponse[xmlda.ReadResponse](t, rec.Result()); got.RItemList.Items[0].Value == nil {
+				t.Error("the Read was not carried out")
+			}
+			lines := log.Lines()
+			if !tc.logged {
+				if len(lines) != 0 {
+					t.Errorf("logged %q", lines)
+				}
+				return
+			}
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], "DEBUG SOAPAction") ||
+				!strings.Contains(lines[0], "operation Read") || !strings.HasSuffix(lines[0], "expected "+right) {
+				t.Errorf("logged %q, want one debug line with the operation and the header expected", lines)
+			}
+		})
 	}
 }
 
