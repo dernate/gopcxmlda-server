@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,6 +184,44 @@ func TestRequestFaults_TooLarge(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestBusy_AnswersInTheClientsVersion: with no slot free the body is not
+// read, but the media type tells the version of a client that goes by the
+// standard.
+func TestBusy_AnswersInTheClientsVersion(t *testing.T) {
+	h := newTestHandler(t, amplifyingBackend(), Config{MaxConcurrentRequests: 2}, nil)
+	for range 2 {
+		release, ok := h.acquireRequestSlot()
+		if !ok {
+			t.Fatal("no slot")
+		}
+		defer release()
+	}
+	for contentType, want := range map[string]string{
+		"text/xml; charset=utf-8":             soap.NS11,
+		"application/soap+xml; charset=utf-8": soap.NS12,
+		"":                                    soap.NS11,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", failingBody{t})
+		r.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if body := w.Body.String(); !strings.Contains(body, want) || !strings.Contains(body, "E_OUTOFMEMORY") {
+			t.Errorf("%q: %s", contentType, body)
+		}
+		if ct := w.Header().Get("Content-Type"); (want == soap.NS12) != strings.HasPrefix(ct, "application/soap+xml") {
+			t.Errorf("%q: answered as %q", contentType, ct)
+		}
+	}
+}
+
+// failingBody must not be read.
+type failingBody struct{ t *testing.T }
+
+func (b failingBody) Read([]byte) (int, error) {
+	b.t.Error("the body was read")
+	return 0, io.EOF
 }
 
 func TestApparentVersion(t *testing.T) {

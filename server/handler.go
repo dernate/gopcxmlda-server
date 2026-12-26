@@ -580,7 +580,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// opName is still "unknown" here by construction: admission
 		// control runs before the body is read, which is the point.
-		h.refuseOverload(w, version, opName, "busy")
+		h.refuseOverload(w, apparentVersion(r, nil), opName, "busy")
 		return
 	}
 	defer release()
