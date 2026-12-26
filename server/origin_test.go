@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -152,15 +153,16 @@ func TestPreflight(t *testing.T) {
 }
 
 func TestNew_RejectsUnusableOriginsAndHosts(t *testing.T) {
-	for _, o := range []string{"", "*", "null", "hmi.example", "https://hmi.example/", "https://hmi.example/app", "https://", "https://u@hmi.example"} {
+	for _, o := range []string{"", "*", "null", "hmi.example", "https://hmi.example/", "https://hmi.example/app", "https://", "https://u@hmi.example",
+		"https://*.plant", "https://hmi.*", "https://*", "http://bücher.example", "https://hmi.example:*"} {
 		_, err := New(Deps{Backend: amplifyingBackend()}, Config{AllowedOrigins: []string{o}})
-		if err == nil || !strings.Contains(err.Error(), "AllowedOrigins") {
-			t.Errorf("AllowedOrigins %q: error %v, want one naming the field", o, err)
+		if err == nil || !strings.Contains(err.Error(), "AllowedOrigins") || !strings.Contains(err.Error(), strconv.Quote(o)) {
+			t.Errorf("AllowedOrigins %q: error %v, want one naming the field and the entry", o, err)
 		}
 	}
-	for _, o := range []string{"", "*", "*.example", "http://plant.example", "plant.example/x", "::1"} {
+	for _, o := range []string{"", "*", "*.example", "http://plant.example", "plant.example/x", "::1", "bücher.example"} {
 		_, err := New(Deps{Backend: amplifyingBackend()}, Config{AllowedHosts: []string{o}})
-		if err == nil || !strings.Contains(err.Error(), "AllowedHosts") {
+		if err == nil || !strings.Contains(err.Error(), "AllowedHosts") || !strings.Contains(err.Error(), strconv.Quote(o)) {
 			t.Errorf("AllowedHosts %q: error %v, want one naming the field", o, err)
 		}
 	}

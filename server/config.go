@@ -342,12 +342,15 @@ type Config struct {
 	// unless a proxy in front changes the Host header: then its origin has
 	// to be listed here. Pages of a listed origin may also read the replies
 	// (CORS), though without cookies or other browser-held credentials.
+	//
+	// Each origin is listed in full; New refuses wildcards.
 	AllowedOrigins []string
 	// AllowedHosts lists the host names and addresses clients may address
 	// this server by, each as "host", for any port, or "host:port". A
 	// request with another Host header is answered with 403. Empty, the
 	// default, accepts any, because the names a server is reached by are
-	// not known to it and OPC clients often use its IP address.
+	// not known to it and OPC clients often use its IP address. New
+	// refuses wildcards.
 	//
 	// Set it where browsers can reach a server that has no authentication:
 	// an attacker can let a name of their own resolve to this server's

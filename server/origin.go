@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // originPolicy decides which requests are refused because of where they
@@ -34,14 +35,20 @@ func newOriginPolicy(cfg Config) (*originPolicy, error) {
 	}
 	for _, host := range cfg.AllowedHosts {
 		u, err := url.Parse("//" + host)
-		if err != nil || host == "" || u.Host != host || strings.Contains(host, "*") ||
+		if err != nil || host == "" || u.Host != host || !plainHost(host) ||
 			strings.Count(host, ":") > 1 && !strings.HasPrefix(host, "[") {
 			return nil, fmt.Errorf("server: Config.AllowedHosts: %q is not a host name or address, optionally with a port; "+
-				"wildcards are not supported and an IPv6 address needs brackets", host)
+				"wildcards are not supported, an IPv6 address needs brackets, and other names than ASCII their xn-- form", host)
 		}
 		p.hosts[strings.ToLower(host)] = true
 	}
 	return p, nil
+}
+
+// plainHost reports whether host can turn up in a header at all, where
+// other names than ASCII have been encoded.
+func plainHost(host string) bool {
+	return !strings.ContainsFunc(host, func(r rune) bool { return r == '*' || r > unicode.MaxASCII })
 }
 
 // canonicalOrigin returns o the way browsers write an Origin header, which
@@ -50,6 +57,9 @@ func canonicalOrigin(o string) (string, error) {
 	u, err := url.Parse(o)
 	if err != nil || u.Scheme == "" || u.Host == "" || o != u.Scheme+"://"+u.Host && !strings.EqualFold(o, u.Scheme+"://"+u.Host) {
 		return "", fmt.Errorf("%q is not an origin of the form scheme://host[:port]", o)
+	}
+	if !plainHost(u.Host) {
+		return "", fmt.Errorf("%q can never match: wildcards are not supported, and browsers send the ASCII form of a name (xn--...)", o)
 	}
 	host := strings.ToLower(u.Host)
 	switch u.Scheme {
