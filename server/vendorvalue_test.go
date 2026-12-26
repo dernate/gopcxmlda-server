@@ -1,6 +1,9 @@
 package server
 
 import (
+	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,5 +60,77 @@ func TestVendorValue_CannotBreakOtherClientsResponses(t *testing.T) {
 	read := decodeResponseFrom[xmlda.ReadResponse](t, raw)
 	if v := read.RItemList.Items[2].Value; v == nil || !v.Equal(xmlda.NewInt32(7)) {
 		t.Errorf("the healthy item was lost: %+v", read.RItemList.Items[2])
+	}
+}
+
+// TestVendorValue_NamespacesCountAgainstTheResponseLimit covers what the
+// limit on the length of a namespace name leaves open: a document declares
+// many of them once, uses each in every item for a few bytes, and a stored
+// value repeats all of its declarations each time it is read. What bounds
+// that is Config.MaxResponseBytes, and it has to while encoding.
+func TestVendorValue_NamespacesCountAgainstTheResponseLimit(t *testing.T) {
+	const namespaces, limit = 200, 1 << 20
+	var declarations, content strings.Builder
+	for i := range namespaces {
+		p := "n" + strconv.Itoa(i)
+		declarations.WriteString(` xmlns:` + p + `="` + p + strings.Repeat("x", 1000) + `"`)
+		content.WriteString(`<` + p + `:a/>`)
+	}
+	write := func(items int, returnValues string) string {
+		return opElement("Write", `ReturnValuesOnReply="`+returnValues+`" xmlns:v="urn:v"`+declarations.String(),
+			`<ItemList>`+strings.Repeat(`<Items ItemName="x"><Value xsi:type="v:T">`+content.String()+`</Value></Items>`, items)+`</ItemList>`)
+	}
+	read := func(items int) string {
+		return readRequestBody(slices.Repeat([]string{"x"}, items))
+	}
+	be, _, reader := newRWBackend(t)
+	reader.Set(backend.ItemRef{ItemName: "x"}, xmlda.NewString("initial"))
+	handler := func(maxResponse int64) *Handler {
+		return newTestHandler(t, be, Config{MaxResponseBytes: maxResponse}, clock.Real{})
+	}
+
+	h := handler(limit)
+	if f := decodeFault(t, postSOAP(t, h, write(1, "false"))); f != nil {
+		t.Fatalf("storing the value: %v", f)
+	}
+	for name, body := range map[string]string{
+		"Read a stored value":      read(1000), // would be 200 MB
+		"Write and return a value": write(500, "true"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var resp *http.Response
+			allocated := allocatedDuring(func() { resp = doPostSOAP(h, body) })
+			raw := readBody(t, resp)
+			if !strings.Contains(raw, "E_OUTOFMEMORY") || len(raw) > 2000 {
+				t.Errorf("got %d bytes, want an E_OUTOFMEMORY fault: %.500s", len(raw), raw)
+			}
+			// The reading of the request, and the response up to the limit.
+			if most := uint64(100*len(body) + 10*limit); allocated > most {
+				t.Errorf("a request of %d bytes allocated %d bytes, want at most %d", len(body), allocated, most)
+			}
+		})
+	}
+
+	// Every byte counts, those of the declarations and of the prefix that an
+	// xmlns on <Value> makes necessary included.
+	defaultNamespace := opElement("Write", `ReturnValuesOnReply="false" xmlns:v="urn:v"`,
+		`<ItemList><Items ItemName="x"><Value xmlns="urn:d" xsi:type="v:T"><a/></Value></Items></ItemList>`)
+	for name, store := range map[string]string{"prefixes": write(1, "false"), "default namespace": defaultNamespace} {
+		t.Run("exact size, "+name, func(t *testing.T) {
+			if f := decodeFault(t, postSOAP(t, h, store)); f != nil {
+				t.Fatal(f)
+			}
+			size := func(maxResponse int64) (int, int) {
+				resp := postSOAP(t, newTestHandler(t, be, Config{MaxResponseBytes: maxResponse}, &steppableClock{now: testEpoch}), read(2))
+				return resp.StatusCode, len(readBody(t, resp))
+			}
+			_, full := size(-1)
+			if status, got := size(int64(full)); status != http.StatusOK || got != full {
+				t.Errorf("limit of the exact size %d: status %d, %d bytes", full, status, got)
+			}
+			if status, _ := size(int64(full - 1)); status != http.StatusInternalServerError {
+				t.Errorf("limit one byte below the size %d: status %d, want a fault", full, status)
+			}
+		})
 	}
 }
