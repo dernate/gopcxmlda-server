@@ -141,8 +141,8 @@ func TestPolledRefresh_SpecTimestampTable(t *testing.T) {
 			h := createOneItem(t, m, tableRef, 2*time.Second, tc.be)
 			// The engine reads once more when the watch is in place; let
 			// that happen at t0, before the device moves on.
-			for tc.exception && ex.reads.Load() < 2 {
-				time.Sleep(100 * time.Microsecond)
+			if tc.exception {
+				eventually(t, 5*time.Second, "the read after the watch is in place", func() bool { return ex.reads.Load() >= 2 })
 			}
 
 			var got []string
