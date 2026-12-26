@@ -410,6 +410,16 @@ func (a Array) equal(other Array) bool {
 		}
 		return true
 	}
+	// For the same reason as in scalarEqual, NaN is equal to NaN.
+	sameFloat64 := func(x, y float64) bool { return x == y || x != x && y != y }
+	switch av := a.data.(type) {
+	case []float32:
+		bv, ok := other.data.([]float32)
+		return ok && slices.EqualFunc(av, bv, func(x, y float32) bool { return sameFloat64(float64(x), float64(y)) })
+	case []float64:
+		bv, ok := other.data.([]float64)
+		return ok && slices.EqualFunc(av, bv, sameFloat64)
+	}
 	return reflect.DeepEqual(a.data, other.data)
 }
 
