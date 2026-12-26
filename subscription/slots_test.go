@@ -160,7 +160,7 @@ func TestSlots_BoundTheReadsInTime(t *testing.T) {
 // up with 60 subscriptions as long as they queue here. If they queue
 // inside it instead, every one of them runs into its own timeout, for good.
 func TestSlots_SerialDevice(t *testing.T) {
-	const timeout = 400 * time.Millisecond
+	const timeout = time.Second // reads take 40 ms: a busy machine must not matter
 	for _, dead := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dead=%v", dead), func(t *testing.T) {
 			t.Parallel()
@@ -173,10 +173,10 @@ func TestSlots_SerialDevice(t *testing.T) {
 			}
 			var healthy []Handle
 			for i := range 60 {
-				healthy = append(healthy, subscribe(t, m, item(fmt.Sprint("ok", i), 2*time.Second)))
+				healthy = append(healthy, subscribe(t, m, item(fmt.Sprint("ok", i), 5*time.Second)))
 			}
-			r.set(15 * time.Millisecond)
-			for look := range 16 {
+			r.set(40 * time.Millisecond)
+			for look := range 24 {
 				time.Sleep(500 * time.Millisecond)
 				if n := failing(t, m, healthy...); n > 0 {
 					t.Errorf("look %d: %d healthy items are reported as failing", look, n)
