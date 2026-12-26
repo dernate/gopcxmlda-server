@@ -33,9 +33,17 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 // be the very first thing in a document), and the decoders reject it — see
 // newDecoder and buildPrefixTable.
 //
-// maxSize bounds the size of the result, which can be up to twice that of
-// raw; zero or less disables the check.
-func normalizeDocument(raw []byte, maxSize int64) ([]byte, error) {
+// charset is the encoding the transport named, "" if none. It only counts if
+// the document itself says nothing about its encoding, and only for the
+// encodings that ASCII, and with it nearly every request, looks the same in:
+// anything else it could name is either visible in the bytes (UTF-16) or
+// unknown, and then XML's default, UTF-8, stays in place. That the document
+// is asked first is a deliberate choice of tolerance: HTTP libraries add a
+// charset without looking at the document, whose author knew the encoding.
+//
+// maxSize bounds the size of the result, which can be up to three times that
+// of raw; zero or less disables the check.
+func normalizeDocument(raw []byte, charset string, maxSize int64) ([]byte, error) {
 	// The byte-order mark, or the bytes themselves, already settle the
 	// encoding in these two cases. The label is then redundant — and in a
 	// UTF-16 document it could not even be read before transcoding.
@@ -51,6 +59,12 @@ func normalizeDocument(raw []byte, maxSize int64) ([]byte, error) {
 		return nil, err
 	}
 	raw = raw[length:]
+	if label == "" {
+		switch normalizeCharsetLabel(charset) {
+		case "iso88591", "windows1252":
+			label = charset
+		}
+	}
 	if label != "" && !knownEncoding {
 		if strings.HasPrefix(normalizeCharsetLabel(label), "utf16") {
 			return nil, fmt.Errorf("xmlda: the document declares encoding %q but is not encoded in it", label)
@@ -72,7 +86,7 @@ func normalizeDocument(raw []byte, maxSize int64) ([]byte, error) {
 
 // readXMLDeclaration reports the length of the XML declaration raw begins
 // with, zero if there is none, and the encoding it names, "" if it names
-// none or UTF-8.
+// none.
 //
 // The declaration alone is given to encoding/xml, so that what counts as
 // one, and the check of its version, stay exactly the decoder's own.
@@ -96,6 +110,8 @@ func readXMLDeclaration(raw []byte) (length int, label string, err error) {
 	}
 	if pi, ok := tok.(xml.ProcInst); !ok || pi.Target != "xml" {
 		return 0, "", nil // e.g. <?xml-stylesheet …?>
+	} else if label == "" && bytes.Contains(pi.Inst, []byte("encoding")) {
+		label = "utf-8" // the decoder asks for no reader for this one
 	}
 	return length, label, nil
 }
@@ -142,12 +158,10 @@ func newCharsetReader(label string, input io.Reader) (io.Reader, error) {
 		return bytes.NewReader(decodeUTF16(raw, true)), nil
 	case "utf16le":
 		return bytes.NewReader(decodeUTF16(raw, false)), nil
-	case "iso88591", "windows1252", "usascii":
-		// Windows-1252 differs from Latin-1 only in 0x80-0x9F, a range
-		// that holds no character any conforming XML document needs; both
-		// are decoded as Latin-1, which maps every byte to the code point
-		// of the same value.
-		return bytes.NewReader(decodeLatin1(raw)), nil
+	case "iso88591", "usascii":
+		return bytes.NewReader(decodeSingleByte(raw, nil)), nil
+	case "windows1252":
+		return bytes.NewReader(decodeSingleByte(raw, &windows1252)), nil
 	default:
 		return nil, fmt.Errorf("xmlda: unsupported character encoding %q "+
 			"(supported: UTF-8, UTF-16, ISO-8859-1, Windows-1252, US-ASCII)", label)
@@ -233,15 +247,26 @@ func decodeUTF16(raw []byte, bigEndian bool) []byte {
 	return []byte(string(utf16.Decode(units)))
 }
 
-// decodeLatin1 transcodes ISO-8859-1 to UTF-8. Every byte is the code
-// point of the same value, which is what makes the mapping table
-// unnecessary.
-func decodeLatin1(raw []byte) []byte {
+// windows1252 holds the characters of the bytes 0x80 to 0x9F in
+// Windows-1252, the only ones in which it differs from ISO-8859-1. The five
+// bytes it does not assign stand for the control characters of the same
+// value, as they do in ISO-8859-1.
+var windows1252 = [32]rune{
+	'€', 0x81, '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', 0x8D, 'Ž', 0x8F,
+	0x90, '‘', '’', '“', '”', '•', '–', '—', '\u02DC', '™', 'š', '›', 'œ', 0x9D, 'ž', 'Ÿ',
+}
+
+// decodeSingleByte transcodes raw to UTF-8 from ISO-8859-1, where every byte
+// is the code point of the same value. If c1 is set, it replaces those of
+// the bytes 0x80 to 0x9F.
+func decodeSingleByte(raw []byte, c1 *[32]rune) []byte {
 	out := make([]byte, 0, len(raw)+len(raw)/4)
-	var buf [utf8.UTFMax]byte
 	for _, b := range raw {
-		n := utf8.EncodeRune(buf[:], rune(b))
-		out = append(out, buf[:n]...)
+		r := rune(b)
+		if c1 != nil && 0x80 <= b && b <= 0x9F {
+			r = c1[b-0x80]
+		}
+		out = utf8.AppendRune(out, r)
 	}
 	return out
 }

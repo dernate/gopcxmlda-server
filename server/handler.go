@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"runtime/debug"
@@ -582,7 +583,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One Document for the whole request: its namespace-prefix table is
 	// built once here and reused by the typed decode in each handler,
 	// instead of being rebuilt from scratch per decode.
-	doc, err := xmlda.NewDocumentWithLimits(body, xmlda.DocumentLimits{
+	doc, err := xmlda.NewDocumentWithCharset(body, charsetOf(r.Header.Get("Content-Type")), xmlda.DocumentLimits{
 		MaxElementDepth:    h.cfg.MaxElementDepth,
 		MaxSize:            h.cfg.MaxRequestBodyBytes,
 		MaxNamespaceLength: h.cfg.MaxIdentifierLength,
@@ -812,6 +813,16 @@ func acceptableContentType(ct string) bool {
 	default:
 		return false
 	}
+}
+
+// charsetOf returns the charset parameter of the Content-Type ct, "" if it
+// has none or cannot be parsed.
+func charsetOf(ct string) string {
+	_, params, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return ""
+	}
+	return params["charset"]
 }
 
 // soapVersion reports the SOAP version a decoded request was written in,

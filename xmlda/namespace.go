@@ -620,7 +620,16 @@ func (e *DocumentError) Unwrap() error { return e.Err }
 // NewDocumentWithLimits is NewDocument with explicit resource limits. Its
 // error is always a *DocumentError.
 func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error) {
-	raw, err := normalizeDocument(raw, limits.MaxSize)
+	return NewDocumentWithCharset(raw, "", limits)
+}
+
+// NewDocumentWithCharset is NewDocumentWithLimits for a document that came
+// with a statement about its encoding: charset is the parameter of that name
+// in the Content-Type header, "" if there was none. It applies if the
+// document has neither a byte-order mark nor an encoding declaration, and
+// names ISO-8859-1 or Windows-1252; otherwise it is ignored.
+func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (*Document, error) {
+	raw, err := normalizeDocument(raw, charset, limits.MaxSize)
 	if err != nil {
 		return nil, &DocumentError{Err: err}
 	}
