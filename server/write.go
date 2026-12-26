@@ -158,7 +158,9 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		res := results[i]
 		var sample backend.ItemSample
 		haveSample := false
-		if req.ReturnValuesOnReply && res.ResultID.IsZero() {
+		// hasUsableValue, as for Read: a success code qualifies the value,
+		// it does not replace it.
+		if req.ReturnValuesOnReply && hasUsableValue(res.ResultID) {
 			if it.Value != nil {
 				sample.Value = *it.Value
 			}
