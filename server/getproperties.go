@@ -84,6 +84,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	// reqIdx maps each backend request slot back to its position in
 	// req.ItemIDs: an item this server rejects itself is never sent.
 	reqIdx := make([]int, 0, len(req.ItemIDs))
+	refused := 0
 	for i, id := range req.ItemIDs {
 		ref := backend.ItemRef{ItemName: id.ItemName}
 		switch {
@@ -95,6 +96,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		refs[i] = ref
 		if err := h.itemIdentifierError(id.ItemName, id.ItemPath, "", nil); err != nil {
 			results[i].ResultID = xmlda.ItemResultIDFor(err)
+			refused++
 			continue
 		}
 		reqs = append(reqs, backend.PropertyRequest{
@@ -105,6 +107,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		})
 		reqIdx = append(reqIdx, i)
 	}
+	h.logRefusedItems("GetProperties", refused)
 
 	if len(reqs) > 0 {
 		backendResults, err := observeBackend(ctx, h.metrics, h.clk, "GetProperties", h.cfg.BackendTimeout, func() ([]backend.Result[[]backend.Property], error) {
@@ -172,7 +175,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		PropertyLists: lists,
 		Errors:        buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
+	writeResponse(h, w, "GetProperties", soapVersion(doc), resp)
 }
 
 // standardPropertyIDs are the standard property IDs this server can

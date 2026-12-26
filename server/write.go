@@ -40,15 +40,21 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		itemParamStrings(req.ItemList.Params)...) {
 		return
 	}
+	refused := 0
 	for i := range req.ItemList.Items {
 		it := &req.ItemList.Items[i]
 		if it.DecodeErr == nil {
-			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.ItemPath, it.ClientItemHandle, nil)
+			if it.DecodeErr = h.itemIdentifierError(it.ItemName, it.ItemPath, it.ClientItemHandle, nil); it.DecodeErr != nil {
+				refused++
+			}
 		}
 		if it.DecodeErr == nil {
-			it.DecodeErr = h.valueIdentifierError(it.Value)
+			if it.DecodeErr = h.valueIdentifierError(it.Value); it.DecodeErr != nil {
+				refused++
+			}
 		}
 	}
+	h.logRefusedItems("Write", refused)
 
 	now := h.clk.Now()
 	readOnly := h.cfg.ReadOnly || h.backend.Writer == nil
@@ -202,5 +208,5 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
+	writeResponse(h, w, "Write", soapVersion(doc), resp)
 }

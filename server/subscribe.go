@@ -66,12 +66,16 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		itemParamStrings(req.Params, req.ItemList.Params)...) {
 		return
 	}
+	refused := 0
 	for i := range req.ItemList.Items {
 		it := &req.ItemList.Items[i]
 		if it.DecodeErr == nil {
-			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle, it.Params.ReqType)
+			if it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle, it.Params.ReqType); it.DecodeErr != nil {
+				refused++
+			}
 		}
 	}
+	h.logRefusedItems("Subscribe", refused)
 
 	// An item whose own attributes could not be interpreted is never
 	// offered to the subscription engine: it resolves to a per-item
@@ -245,7 +249,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		},
 		Errors: buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	if !writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp) {
+	if !writeResponse(h, w, "Subscribe", soapVersion(doc), resp) {
 		// The subscription exists, but the client never learned its
 		// handle — it can neither poll nor cancel it, and only the
 		// abandonment reaper would eventually collect it (after

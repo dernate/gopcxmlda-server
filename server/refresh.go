@@ -119,7 +119,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		RItemList:               rItemLists,
 		Errors:                  buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
+	writeResponse(h, w, "SubscriptionPolledRefresh", soapVersion(doc), resp)
 }
 
 // resolveHoldTime validates a requested HoldTime and returns the hold

@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -324,7 +326,7 @@ func TestMaxResponseBytes_EveryOperationFaultsInsteadOfGrowing(t *testing.T) {
 			if len(raw) > 2_000 {
 				t.Errorf("the fault itself is %d bytes long", len(raw))
 			}
-			if !strings.Contains(strings.Join(log.Lines(), "\n"), "ERROR the response exceeds Config.MaxResponseBytes") {
+			if !strings.Contains(strings.Join(log.Lines(), "\n"), "limit Config.MaxResponseBytes") {
 				t.Errorf("nothing told the operator which limit was hit: %v", log.Lines())
 			}
 			if n := h.subs.Count(); n != 0 {
@@ -475,5 +477,78 @@ func TestHandleBrowse_ManyPropertyNames_DefaultConfig(t *testing.T) {
 	}
 	if len(raw) > 10<<20 {
 		t.Errorf("the response is %d bytes long", len(raw))
+	}
+}
+
+// causeMetrics records the causes of request errors.
+type causeMetrics struct {
+	telemetry.Metrics
+	mu     sync.Mutex
+	causes []string
+}
+
+func newCauseMetrics() *causeMetrics { return &causeMetrics{Metrics: telemetry.NoopMetrics()} }
+
+func (m *causeMetrics) IncRequestError(operation, cause string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.causes = append(m.causes, operation+":"+cause)
+}
+
+func (m *causeMetrics) count(cause string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, c := range m.causes {
+		if c == cause {
+			n++
+		}
+	}
+	return n
+}
+
+// TestLimitRefusals_TellTheOperatorWhichLimit: whoever runs a plant that
+// legitimately exceeds a default has to find out which field to raise,
+// from the log, from the metric, and from what the client's user reports.
+func TestLimitRefusals_TellTheOperatorWhichLimit(t *testing.T) {
+	long := strings.Repeat("x", 200)
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(strings.Repeat("v", 5000)))
+	cases := map[string]struct {
+		body, cause, log, text string
+	}{
+		"response": {readRequestBody([]string{"A"}), "Read:response_too_large",
+			"WARN request refused by a configured limit operation Read limit Config.MaxResponseBytes value 4000",
+			"larger than the 4000 bytes this server is configured to send"},
+		"request identifier": {opElement("Browse", `ItemPath="`+long+`"`, ""), "Browse:identifier_too_long",
+			"WARN request refused by a configured limit operation Browse limit Config.MaxIdentifierLength value 100 field ItemPath",
+			"ItemPath is longer than the 100 bytes this server is configured to accept"},
+		"item identifier": {opElement("Read", "", `<ItemList><Items ItemName="`+long+`"/><Items ItemName="`+long+`"/><Items ItemName="B"/></ItemList>`), "",
+			"WARN items refused by a configured limit operation Read limit Config.MaxIdentifierLength value 100 items 2", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			log, metrics := &recordingLogger{}, newCauseMetrics()
+			be := backend.Backend{Status: newTestStatus(), Reader: r, Browser: &testBrowser{}}
+			h, err := New(Deps{Backend: be, Logger: log, Metrics: metrics}, Config{MaxIdentifierLength: 100, MaxResponseBytes: 4000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Shutdown(context.Background()) }()
+			raw := readBody(t, postSOAP(t, h, tc.body))
+			if lines := log.Lines(); len(lines) != 1 || lines[0] != tc.log {
+				t.Errorf("log %q\nwant %q", lines, tc.log)
+			}
+			if !strings.Contains(raw, tc.text) {
+				t.Errorf("the fault does not say %q: %s", tc.text, raw)
+			}
+			if tc.cause == "" {
+				if len(metrics.causes) != 0 {
+					t.Errorf("a served request was counted as failed: %v", metrics.causes)
+				}
+			} else if len(metrics.causes) != 1 || metrics.count(tc.cause) != 1 {
+				t.Errorf("counted %v, want %s once", metrics.causes, tc.cause)
+			}
+		})
 	}
 }

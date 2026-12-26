@@ -32,5 +32,5 @@ func (h *Handler) handleSubscriptionCancel(ctx context.Context, w http.ResponseW
 	// inspected, since the response has no field to report it in anyway.
 	h.subs.Cancel(subscription.Handle(req.ServerSubHandle))
 
-	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), xmlda.SubscriptionCancelResponse{ClientRequestHandle: req.ClientRequestHandle})
+	writeResponse(h, w, "SubscriptionCancel", soapVersion(doc), xmlda.SubscriptionCancelResponse{ClientRequestHandle: req.ClientRequestHandle})
 }

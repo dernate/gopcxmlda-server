@@ -74,5 +74,5 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 			SupportedInterfaceVersions: []string{xmlda.InterfaceVersion10},
 		},
 	}
-	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
+	writeResponse(h, w, "GetStatus", soapVersion(doc), resp)
 }

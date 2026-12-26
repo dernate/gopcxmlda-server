@@ -746,7 +746,7 @@ const polledRefreshGrace = 5 * time.Second
 // state before writing (handleSubscribe, which by then holds a live
 // subscription the client is about to be told about) roll that state back
 // instead of leaving it stranded.
-func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, maxBytes int64, version soap.Version, resp T) bool {
+func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
 	// The three namespaces every response element references are declared
 	// once, on the Envelope, and the payload is told so. Each element
 	// declaring its own is correct XML and is what keeps a standalone
@@ -759,7 +759,7 @@ func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, maxBytes 
 		byPrefix[prefix] = uri
 	}
 	env := soap.Envelope[T]{Version: version, Body: soap.Body[T]{Content: &resp}, ExtraNamespaces: byPrefix}
-	out := &limitedBuffer{limit: maxBytes}
+	out := &limitedBuffer{limit: h.cfg.MaxResponseBytes}
 	out.buf.WriteString(xml.Header)
 	enc := xml.NewEncoder(out)
 	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
@@ -773,13 +773,15 @@ func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, maxBytes 
 		// request was understood, the server declines the resources its
 		// reply would take (§2.6: an operation that fails entirely is
 		// answered with a fault and no other results).
-		log.Error("the response exceeds Config.MaxResponseBytes; replying with a fault instead",
-			"responseType", fmt.Sprintf("%T", resp), "limit", maxBytes)
-		writeFault(w, version, limitExceededFault("the response would exceed the size this server is configured to send"))
+		h.metrics.IncRequestError(opName, "response_too_large")
+		h.log.Warn("request refused by a configured limit", "operation", opName,
+			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		writeFault(w, version, limitExceededFault(fmt.Sprintf(
+			"the response would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)))
 		return false
 	}
 	if err != nil {
-		log.Error("encoding the response failed; replying with a fault instead",
+		h.log.Error("encoding the response failed; replying with a fault instead",
 			"responseType", fmt.Sprintf("%T", resp), "error", err.Error())
 		writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
 		return false

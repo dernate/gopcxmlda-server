@@ -41,12 +41,16 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		itemParamStrings(req.Params, req.ItemList.Params)...) {
 		return
 	}
+	refused := 0
 	for i := range req.ItemList.Items {
 		it := &req.ItemList.Items[i]
 		if it.DecodeErr == nil {
-			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle, it.Params.ReqType)
+			if it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle, it.Params.ReqType); it.DecodeErr != nil {
+				refused++
+			}
 		}
 	}
+	h.logRefusedItems("Read", refused)
 
 	// An item whose own attributes could not be interpreted is never sent
 	// to the backend: it resolves to a per-item ResultID directly
@@ -141,5 +145,5 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
+	writeResponse(h, w, "Read", soapVersion(doc), resp)
 }

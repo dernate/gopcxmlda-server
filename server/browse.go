@@ -173,7 +173,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		Elements:          elements,
 		Errors:            buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
+	writeResponse(h, w, "Browse", soapVersion(doc), resp)
 }
 
 // toItemProperty converts a backend.Property to the wire xmlda.ItemProperty

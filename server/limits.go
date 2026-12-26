@@ -44,7 +44,9 @@ func (h *Handler) rejectOverlong(w http.ResponseWriter, doc *xmlda.Document, opN
 		if code.IsZero() {
 			code = xmlda.ErrOutOfMemory
 		}
-		h.metrics.IncRequestError(opName, "limit_exceeded")
+		h.metrics.IncRequestError(opName, "identifier_too_long")
+		h.log.Warn("request refused by a configured limit", "operation", opName,
+			"limit", "Config.MaxIdentifierLength", "value", h.cfg.MaxIdentifierLength, "field", f.field)
 		writeFault(w, soapVersion(doc), fault(code, h.overlongText(f.field)))
 		return true
 	}
@@ -147,8 +149,18 @@ func (h *Handler) overlongItemField(field string, code xmlda.ErrorCode) error {
 	return &xmlda.ItemDecodeError{Field: field, Code: code, Err: errors.New(h.overlongText(field))}
 }
 
+// logRefusedItems reports, in one line per request, how many of its items
+// itemIdentifierError or valueIdentifierError refused. The request itself
+// is served, so it does not count as a request error.
+func (h *Handler) logRefusedItems(opName string, n int) {
+	if n > 0 {
+		h.log.Warn("items refused by a configured limit", "operation", opName,
+			"limit", "Config.MaxIdentifierLength", "value", h.cfg.MaxIdentifierLength, "items", n)
+	}
+}
+
 func (h *Handler) overlongText(field string) string {
-	return fmt.Sprintf("%s is longer than the %d bytes this server accepts", field, h.cfg.MaxIdentifierLength)
+	return fmt.Sprintf("%s is longer than the %d bytes this server is configured to accept", field, h.cfg.MaxIdentifierLength)
 }
 
 // identifierFits checks s against Config.MaxIdentifierLength; negative
