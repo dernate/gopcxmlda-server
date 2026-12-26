@@ -240,11 +240,26 @@ func (m *Manager) pollOnce(s *subState) {
 	ctx, cancel := context.WithTimeout(s.ctx, m.cfg.PollTimeout)
 	defer cancel()
 	results, err := m.backend.Reader.Read(ctx, readItems)
-	if err != nil {
-		m.log.Warn("subscription poll failed", "handle", string(s.handle), "error", err.Error())
+	if s.ctx.Err() != nil {
+		// Cancelled meanwhile: whatever the read returned (most likely the
+		// cancellation itself) says nothing about the items.
 		return
 	}
-	if len(results) < len(due) {
+	// missing is what an item without a Result of its own reports.
+	missing := xmlda.ErrFail
+	switch {
+	case err != nil:
+		// The whole read failed, so the server no longer knows the state
+		// of any item in it. That is a change the client must learn about
+		// (§2.5.1: "value and/or quality changes"): leaving the items
+		// alone kept presenting their last value as good for as long as
+		// the device stayed unreachable. The same mapping turns this
+		// error into a fault for Read and into the item's condition for a
+		// push-mode ChangeEvent.Err.
+		results, missing = nil, backend.ErrorCodeFor(err)
+		m.log.Warn("subscription poll failed", "handle", string(s.handle),
+			"resultID", missing.Local, "error", err.Error())
+	case len(results) < len(due):
 		// A conforming backend returns exactly one Result per requested
 		// item (docs/backend-implementation.md). Report the missing tail
 		// as E_FAIL rather than silently leaving those items untouched and
@@ -255,7 +270,7 @@ func (m *Manager) pollOnce(s *subState) {
 
 	changed := false
 	for i, it := range due {
-		res := backend.Result[backend.ItemSample]{ResultID: xmlda.ErrFail}
+		res := backend.Result[backend.ItemSample]{ResultID: missing}
 		if i < len(results) {
 			res = results[i]
 		}

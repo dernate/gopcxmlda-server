@@ -152,3 +152,53 @@ func TestTakeIfDue_DropsMissedSlots(t *testing.T) {
 		}
 	}
 }
+
+// partialFailReader fails every Read that includes ref.
+type partialFailReader struct {
+	*fakeReader
+	ref  backend.ItemRef
+	fail bool
+}
+
+func (r *partialFailReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	results, err := r.fakeReader.Read(ctx, items)
+	for _, it := range items {
+		if r.fail && it.Ref == r.ref {
+			return nil, context.DeadlineExceeded
+		}
+	}
+	return results, err
+}
+
+// TestPoll_FailedReadAffectsOnlyTheItemsRead: only the items that were due
+// — and therefore part of the failed read — report the failure.
+func TestPoll_FailedReadAffectsOnlyTheItemsRead(t *testing.T) {
+	fake := clocktest.New(testEpoch)
+	fast, slow := backend.ItemRef{ItemName: "Fast"}, backend.ItemRef{ItemName: "Slow"}
+	r := &partialFailReader{fakeReader: newFakeReader(), ref: fast}
+	r.Set(fast, xmlda.NewInt32(1))
+	r.Set(slow, xmlda.NewInt32(1))
+	m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{
+		{Ref: fast, ClientItemHandle: "fast", RequestedSamplingRate: time.Second},
+		{Ref: slow, ClientItemHandle: "slow", RequestedSamplingRate: 10 * time.Second},
+	}})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	fake.Advance(time.Second) // both items' first tick
+	r.fail = true
+	fake.Advance(time.Second) // only the fast item is due
+
+	got, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
+	if err != nil {
+		t.Fatalf("PolledRefresh: %v", err)
+	}
+	if len(got.Subscriptions) != 1 || len(got.Subscriptions[0].Items) != 1 {
+		t.Fatalf("got %+v, want exactly the fast item", got.Subscriptions)
+	}
+	if it := got.Subscriptions[0].Items[0]; it.Ref != fast || it.ResultID != xmlda.ErrTimedOut || it.HaveSample {
+		t.Errorf("got %+v, want the fast item with E_TIMEDOUT and no sample", it)
+	}
+}
