@@ -391,17 +391,29 @@ func (m *Manager) readForPoll(s *subState, items []*itemState, repeat bool) (res
 	return results, err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded), err
 }
 
+// lendAfter is the fraction of callTimeout after which a read gives back
+// its slot, if it may.
+const lendAfter = 16
+
 // pollSlot takes one of the MaxConcurrentPolls slots from sem. release
 // must be called when the read is over; it may be called more than once.
 //
-// The limit is strict as long as every call returns in time. Once some are
-// stuck for good, a call that is slow to return is more likely to be the
-// next one of those than a slow one, and it gives its slot back early:
-// otherwise all the subscriptions of a device that has just died would,
-// one group of MaxConcurrentPolls after the other, block everybody else
-// for a whole timeout each. The more calls are running, the earlier, so that
-// the wait for a slot stays well under two timeouts however many
-// subscriptions there are. The callGates still count such a call.
+// While calls are stuck, one that is slow to return is likely to be the next
+// of those, and it gives its slot back early: otherwise all the
+// subscriptions of a device that has just died would, one group of
+// MaxConcurrentPolls after the other, block everybody else for a whole
+// timeout each.
+//
+// But it stays inside the backend, and so counts as lent until it is over.
+// There are only MaxConcurrentPolls slots to be lent as well. Without that
+// limit a single item that hangs, anywhere, would let every read of the
+// server into the device at once; one that does them in turn then fails
+// them all. The price is that healthy subscriptions wait for a slot, and may
+// report E_TIMEDOUT, until every subscription of a dead device has had its
+// first hung read: about n/(2*MaxConcurrentPolls) timeouts for n of them.
+//
+// Together: at most 2*MaxConcurrentPolls reads with a slot from pollSem, and
+// MaxConcurrentPolls from testSem, are running and have not timed out.
 func (m *Manager) pollSlot(s *subState, sem chan struct{}, wait time.Duration) (release func(), err error) {
 	select {
 	case sem <- struct{}{}:
@@ -422,13 +434,23 @@ func (m *Manager) pollSlot(s *subState, sem chan struct{}, wait time.Duration) (
 	}
 	var once sync.Once
 	giveBack := func() { once.Do(func() { <-sem }) }
-	running, stuck := m.pollGate.counts()
-	if stuck == 0 {
+	if sem != m.pollSem || m.pollGate.stuckCalls() == 0 {
 		return giveBack, nil
 	}
-	// running, because a call that has given back its slot is not counted
-	// as stuck until its timeout has passed.
-	rounds := 1 + running/m.cfg.MaxConcurrentPolls
-	early := time.AfterFunc(m.cfg.callTimeout()/time.Duration(16*rounds), giveBack)
-	return func() { early.Stop(); giveBack() }, nil
+	over := make(chan struct{})
+	early := time.AfterFunc(m.cfg.callTimeout()/lendAfter, func() {
+		select {
+		case m.lentSem <- struct{}{}:
+			giveBack()
+			<-over
+			<-m.lentSem
+		case <-over:
+		}
+	})
+	var end sync.Once
+	return func() {
+		early.Stop()
+		end.Do(func() { close(over) })
+		giveBack()
+	}, nil
 }
