@@ -271,35 +271,37 @@ func TestStuck_OthersKeepTheirRate(t *testing.T) {
 	}
 	r.kill(dead...)
 
-	// The device dies. Two of the first reads block the slots for a whole
-	// timeout before calls are known to be stuck; even then nobody who
-	// waits for one is reported as failing.
-	var ok tally
-	look := func() {
-		for i, h := range healthy {
-			ok.look(conditions(t, m, h)[fmt.Sprint("ok", i)])
-		}
-	}
+	// The device dies. Every one of the first reads occupies a slot for a
+	// whole timeout, and there are four with those that can be lent: ten
+	// timeouts, during which the healthy items may have to wait. That time
+	// is limited; once it is over, they must not notice the dead ones.
+	died := time.Now()
 	eventually(t, 20*time.Second, "every dead item to be read", func() bool {
-		look()
 		return r.stuck.Load() >= int64(len(dead))
 	})
+	if took := time.Since(died); took > 20*timeout {
+		t.Errorf("it took %v until every dead item had been read, want about %v", took, 10*timeout)
+	}
+	eventually(t, 5*timeout, "the healthy items to be good", func() bool { return failing(t, m, healthy...) == 0 })
 	for range 2 { // the second time after the device has recovered while the old reads stay stuck
+		var ok tally
 		before, start := make([]int, len(healthy)), time.Now()
 		for i := range healthy {
 			before[i] = r.count(fmt.Sprint("ok", i))
 		}
 		for time.Since(start) < 20*timeout {
-			look()
+			for i, h := range healthy {
+				ok.look(conditions(t, m, h)[fmt.Sprint("ok", i)])
+			}
 			time.Sleep(timeout / 4)
 		}
 		for i := range healthy {
 			name := fmt.Sprint("ok", i)
 			checkRate(t, name, r.count(name)-before[i], time.Since(start), rate)
 		}
+		ok.check(t)
 		r.revive()
 	}
-	ok.check(t)
 }
 
 // TestStuck_GlobalLimit fills the limit across all subscriptions with
