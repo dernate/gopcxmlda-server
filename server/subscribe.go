@@ -38,7 +38,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	var env soap.Envelope[xmlda.SubscribeRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Subscribe", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("Subscribe", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("Subscribe", err))
 		return
 	}
 	req := env.Body.Content

@@ -15,7 +15,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 	var env soap.Envelope[xmlda.SubscriptionPolledRefreshRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("SubscriptionPolledRefresh", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("SubscriptionPolledRefresh", err))
 		return
 	}
 	req := env.Body.Content

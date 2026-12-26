@@ -641,7 +641,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Bucket 1: not well-formed XML/SOAP at all.
 		h.metrics.IncParseError()
-		writeFault(w, version, soapClientFault("malformed request: "+err.Error()))
+		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
 		return
 	}
 	// From here on, answer in the version the peer spoke: a SOAP 1.2
@@ -651,7 +651,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
 		h.metrics.IncParseError()
-		writeFault(w, version, soapClientFault("malformed request: "+err.Error()))
+		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
 		return
 	}
 	if !ok {

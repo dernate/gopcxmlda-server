@@ -17,7 +17,7 @@ func (h *Handler) handleSubscriptionCancel(ctx context.Context, w http.ResponseW
 	var env soap.Envelope[xmlda.SubscriptionCancelRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("SubscriptionCancel", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("SubscriptionCancel", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("SubscriptionCancel", err))
 		return
 	}
 	req := env.Body.Content

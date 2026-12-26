@@ -99,7 +99,7 @@ func soapClientFault(text string) *soap.Fault {
 func mustUnderstandFault(err *soap.MustUnderstandError) *soap.Fault {
 	return &soap.Fault{
 		Code: soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
-		Text: err.Error(),
+		Text: xmlda.ClientErrorText(err),
 	}
 }
 
@@ -107,18 +107,31 @@ func mustUnderstandFault(err *soap.MustUnderstandError) *soap.Fault {
 // xmlda.IdentifyOperation's documented failure model: the operation was
 // recognized, but decoding its typed request body failed (e.g. an
 // invalid dateTime). This text is about the client's own malformed
-// input, not a server secret, so including the underlying parse error is
-// appropriate here (mirrors the real-world fault text observed in
+// input, not a server secret, so telling it what is wrong there is
+// appropriate (mirrors the real-world fault text observed in
 // testdata/faults/fault_soap12_invalid_datetime.response.xml).
-func requestDecodeFault(opName string, err error) *soap.Fault {
+func (h *Handler) requestDecodeFault(opName string, err error) *soap.Fault {
 	// A mustUnderstand header block is not a malformed request — the
 	// document is fine, the server just cannot honor what it promises —
 	// and SOAP gives it its own fault code (§4.2.3, §4.4).
 	var mu *soap.MustUnderstandError
 	if errors.As(err, &mu) {
+		h.logUnreadable(opName, err)
 		return mustUnderstandFault(mu)
 	}
-	return soapClientFault("invalid " + opName + " request: " + err.Error())
+	return h.unreadableFault(opName, "invalid "+opName+" request: ", err)
+}
+
+// unreadableFault answers a request that could not be read. The client is
+// told in its own terms (xmlda.ClientErrorText); the error as it is goes to
+// the log.
+func (h *Handler) unreadableFault(opName, intro string, err error) *soap.Fault {
+	h.logUnreadable(opName, err)
+	return soapClientFault(intro + xmlda.ClientErrorText(err))
+}
+
+func (h *Handler) logUnreadable(opName string, err error) {
+	h.log.Warn("the request could not be read", "operation", opName, "error", truncateText(err.Error(), maxFaultTextLen))
 }
 
 // limitExceededFault builds the fault for a request that exceeds a

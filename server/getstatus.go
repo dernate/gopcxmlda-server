@@ -13,7 +13,7 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 	var env soap.Envelope[xmlda.GetStatusRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("GetStatus", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("GetStatus", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("GetStatus", err))
 		return
 	}
 	req := env.Body.Content

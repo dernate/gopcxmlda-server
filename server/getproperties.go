@@ -13,7 +13,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	var env soap.Envelope[xmlda.GetPropertiesRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("GetProperties", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("GetProperties", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("GetProperties", err))
 		return
 	}
 	req := env.Body.Content

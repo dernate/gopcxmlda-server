@@ -14,7 +14,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 	var env soap.Envelope[xmlda.ReadRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Read", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("Read", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("Read", err))
 		return
 	}
 	req := env.Body.Content

@@ -91,10 +91,26 @@ func (m *requestMemory) release(n int64) {
 // close gives back everything.
 func (m *requestMemory) close() { m.release(m.held) }
 
+// deadlineWriterOf finds the deadlineWriter ServeHTTP put around the
+// response, in w or in what w wraps; nil if there is none, as in a test.
+func deadlineWriterOf(w http.ResponseWriter) *deadlineWriter {
+	for w != nil {
+		if dw, ok := w.(*deadlineWriter); ok {
+			return dw
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = u.Unwrap()
+	}
+	return nil
+}
+
 // memoryOf returns the account of the request w answers, or nil if w is
 // not from ServeHTTP.
 func memoryOf(w http.ResponseWriter) *requestMemory {
-	if dw, ok := w.(*deadlineWriter); ok {
+	if dw := deadlineWriterOf(w); dw != nil {
 		return dw.mem
 	}
 	return nil
@@ -176,8 +192,8 @@ func (b *responseBuffer) Write(p []byte) (int, error) {
 
 // sendTo writes the content to w, giving up each piece once it is sent: a
 // client may take minutes to accept them all.
-func (b *responseBuffer) sendTo(w io.Writer) {
-	if dw, ok := w.(*deadlineWriter); ok {
+func (b *responseBuffer) sendTo(w http.ResponseWriter) {
+	if dw := deadlineWriterOf(w); dw != nil {
 		dw.expect(b.size)
 	}
 	for i, c := range b.chunks {

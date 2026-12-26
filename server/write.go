@@ -13,7 +13,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	var env soap.Envelope[xmlda.WriteRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Write", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("Write", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("Write", err))
 		return
 	}
 	req := env.Body.Content
