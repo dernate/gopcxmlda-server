@@ -265,6 +265,48 @@ type Config struct {
 	// caching entirely (a fresh fetch per request, the previous behavior).
 	StatusCacheTTL time.Duration
 
+	// BodyReadTimeout bounds how long the Handler waits for a request's
+	// body, and with it how long a slow or stalled sender can occupy one
+	// of the MaxConcurrentRequests slots. When it elapses the client gets
+	// a 408 and the connection is closed.
+	//
+	// A request passes through up to four phases, each with a bound of
+	// its own, because a slot is held through all of them:
+	//
+	//   - headers: ReadHeaderTimeout (no slot is held yet)
+	//   - body: BodyReadTimeout
+	//   - processing: RequestTimeout and BackendTimeout, or, for a
+	//     SubscriptionPolledRefresh, MaxPolledRefreshWait
+	//   - response: ResponseWriteTimeout
+	//
+	// The body and response deadlines are set by the Handler itself, on
+	// the connection and only for their own phase. They therefore also
+	// work when the Handler is mounted in an application's own
+	// http.Server, and neither shortens a long poll. This one replaces the
+	// server's ReadTimeout once the Handler is running. Both need a
+	// ResponseWriter that http.ResponseController can set deadlines on: a
+	// middleware wrapping it must provide Unwrap, or they have no effect.
+	//
+	// These bounds limit what one request costs, not how many a client may
+	// open: against someone who keeps opening connections, a per-client
+	// limit has to be enforced in front of this server.
+	//
+	// Raise it together with MaxRequestBodyBytes, or for clients on very
+	// slow links. Zero applies the built-in default (10s); a negative
+	// value sets no deadline.
+	BodyReadTimeout time.Duration
+	// ResponseWriteTimeout bounds how long writing one response may take,
+	// counted from its first byte rather than from the start of the
+	// request — which is what lets it apply to a long poll's response
+	// without limiting the poll. A client that does not read its response
+	// is disconnected when it elapses, and its slot is free again. See
+	// BodyReadTimeout for how it relates to the other timeouts.
+	//
+	// Raise it together with MaxResponseBytes, or for clients on very slow
+	// links. Zero applies the built-in default (30s); a negative value
+	// sets no deadline.
+	ResponseWriteTimeout time.Duration
+
 	// ReadHeaderTimeout bounds how long server.NewServer's http.Server
 	// waits to finish reading a request's headers, mitigating a
 	// slow-header ("slowloris") connection. RequestTimeout's
@@ -276,27 +318,22 @@ type Config struct {
 	// timeouts themselves. Zero or negative applies the built-in default
 	// (10s).
 	ReadHeaderTimeout time.Duration
-	// ReadTimeout bounds how long server.NewServer's http.Server waits to
-	// finish reading the full request (headers + body), mitigating a
-	// slow-drip client that trickles bytes just under
-	// MaxRequestBodyBytes to hold a connection (and its handling
-	// goroutine) open indefinitely. If MaxRequestBodyBytes is raised well
-	// above its default for legitimately large requests, raise
-	// ReadTimeout accordingly. Only applies to server.NewServer. Zero or
-	// negative applies the built-in default (30s).
+	// ReadTimeout is the http.Server.ReadTimeout of server.NewServer,
+	// covering a request's headers and body. For the body, the Handler
+	// replaces it with BodyReadTimeout, which is therefore the field to
+	// raise for large or slow requests; this one remains in effect until
+	// the Handler runs. Only applies to server.NewServer. Zero or negative
+	// applies the built-in default (30s).
 	ReadTimeout time.Duration
 	// IdleTimeout bounds how long server.NewServer's http.Server keeps an
 	// idle keep-alive connection open between requests. Only applies to
 	// server.NewServer. Zero or negative applies the built-in default
 	// (120s).
 	//
-	// WriteTimeout is deliberately not configured here: it would bound
-	// the entire response-write window including a long-poll
-	// SubscriptionPolledRefresh's Hold+Wait, which can legitimately run
-	// up to MaxPolledRefreshWait — a fixed WriteTimeout could either cut
-	// those short or, set high enough not to, add no real protection
-	// beyond what RequestTimeout/MaxPolledRefreshWait's context deadlines
-	// already provide for handler execution time.
+	// http.Server.WriteTimeout is deliberately not set: it counts from the
+	// end of the request's headers, so it would include a
+	// SubscriptionPolledRefresh's wait and cut long polls short.
+	// ResponseWriteTimeout covers the writing alone.
 	IdleTimeout time.Duration
 }
 
@@ -377,6 +414,12 @@ func (c Config) WithDefaults() Config {
 		// actually choose turns every poll into a clamp (or, with
 		// StrictHoldTime, a fault).
 		c.MaxPolledRefreshWait = 120 * time.Second
+	}
+	if c.BodyReadTimeout == 0 {
+		c.BodyReadTimeout = 10 * time.Second
+	}
+	if c.ResponseWriteTimeout == 0 {
+		c.ResponseWriteTimeout = 30 * time.Second
 	}
 	if c.ReadHeaderTimeout <= 0 {
 		c.ReadHeaderTimeout = 10 * time.Second

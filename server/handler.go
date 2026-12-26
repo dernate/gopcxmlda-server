@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -417,6 +418,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// clock" (see opContext).
 	rcvTime := h.clk.Now()
 
+	// Every response below goes through the wrapper, faults and plain HTTP
+	// errors included, so that none is written without a deadline. The
+	// original is kept for MaxBytesReader, which has net/http close the
+	// connection after an oversized body only if it recognizes the writer.
+	connWriter := w
+	w = &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout}
+
 	opName := "unknown"
 	// Until the document has been parsed there is nothing to mirror, and
 	// SOAP 1.1 is what OPC XML-DA 1.0 is defined over.
@@ -444,6 +452,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed: OPC XML-DA is POST-only", http.StatusMethodNotAllowed)
 		return
+	}
+
+	// Set before the first response that can be sent without reading the
+	// body: net/http drains what is left of it, and would otherwise wait
+	// for a stalled sender there.
+	conn := http.NewResponseController(connWriter)
+	if h.cfg.BodyReadTimeout > 0 {
+		// The error is http.ErrNotSupported — a middleware without Unwrap,
+		// or a test recorder. Config.BodyReadTimeout documents that.
+		_ = conn.SetReadDeadline(time.Now().Add(h.cfg.BodyReadTimeout))
 	}
 
 	// Admission control before the body is even read: a request this
@@ -478,7 +496,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxRequestBodyBytes)
+	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		h.metrics.IncParseError()
@@ -487,8 +505,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "request body exceeds the configured maximum size", http.StatusRequestEntityTooLarge)
 			return
 		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			w.Header().Set("Connection", "close")
+			http.Error(w, "the request body did not arrive in time", http.StatusRequestTimeout)
+			return
+		}
 		http.Error(w, "unable to read request body", http.StatusBadRequest)
 		return
+	}
+	if h.cfg.BodyReadTimeout > 0 {
+		// The deadline was for the body only. net/http currently clears it
+		// at the end of the body as well; if it ever did not, an expired
+		// one would look like a lost connection and cancel a long poll.
+		_ = conn.SetReadDeadline(time.Time{})
 	}
 
 	// One Document for the whole request: its namespace-prefix table is
@@ -596,6 +625,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeFault(w, version, fault(xmlda.ErrNotSupported, xmlda.StandardErrorText(xmlda.ErrNotSupported)))
 	}
 }
+
+// deadlineWriter puts a write deadline on the connection when the first
+// byte of the response is about to be written — not earlier, because a
+// SubscriptionPolledRefresh may wait for minutes before that.
+//
+// net/http clears the deadline itself once the response is complete, so
+// it does not leak into the next request on the connection.
+type deadlineWriter struct {
+	http.ResponseWriter
+	timeout time.Duration
+	armed   bool
+}
+
+func (w *deadlineWriter) arm() {
+	if w.armed || w.timeout <= 0 {
+		return
+	}
+	w.armed = true
+	// Real time, not Handler.clk: the deadline is the kernel's business.
+	// On the ignored error, see where ServeHTTP sets the read deadline.
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(w.timeout))
+}
+
+func (w *deadlineWriter) WriteHeader(status int) {
+	w.arm()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *deadlineWriter) Write(p []byte) (int, error) {
+	w.arm()
+	return w.ResponseWriter.Write(p)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *deadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // acceptableContentType reports whether ct names a media type this
 // server will read a SOAP envelope out of. Parameters (charset, action)

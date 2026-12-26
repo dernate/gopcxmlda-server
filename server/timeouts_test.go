@@ -1,0 +1,181 @@
+package server
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// These tests use real TCP connections: deadlines exist only there, and a
+// peer that does not read is only noticeable once socket buffers are full.
+
+// serveTCP mounts h in a plain http.Server without any timeout of its
+// own, the way an embedding application might.
+func serveTCP(t *testing.T, h http.Handler) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h} // no timeouts, on purpose
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().String()
+}
+
+func dialTCP(t *testing.T, addr string) *net.TCPConn {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c.(*net.TCPConn)
+}
+
+func sendHTTP(t *testing.T, c net.Conn, body string) {
+	t.Helper()
+	if _, err := fmt.Fprintf(c, "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: text/xml\r\nContent-Length: %d\r\n\r\n%s",
+		len(body), body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, what string, within time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within %v: %s", within, what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestSlowReader_ReleasesItsSlot: a client that sends a request and never
+// reads the answer held its slot for as long as it stayed connected, so
+// MaxConcurrentRequests such clients shut everybody else out for good.
+func TestSlowReader_ReleasesItsSlot(t *testing.T) {
+	const slots = 2
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "Big"}, xmlda.NewString(strings.Repeat("v", 12<<20))) // beyond any socket buffer
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+		Config{MaxConcurrentRequests: slots, ResponseWriteTimeout: 300 * time.Millisecond}, nil)
+	addr := serveTCP(t, h)
+
+	for range slots {
+		c := dialTCP(t, addr)
+		_ = c.SetReadBuffer(4096)
+		sendHTTP(t, c, readRequestBody([]string{"Big"}))
+	}
+	waitFor(t, "both requests hold a slot", 5*time.Second, func() bool { return h.Stats().InFlightRequests == slots })
+	waitFor(t, "the slots of clients that never read are released", 5*time.Second,
+		func() bool { return h.Stats().InFlightRequests == 0 })
+
+	resp, err := postSOAPRealAsync(http.DefaultClient, addr, getStatusRequestBody("c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("another client got status %d, want 200", resp.StatusCode)
+	}
+}
+
+// TestSlowBody_ReleasesItsSlot: the same with a request body that keeps
+// arriving, one byte at a time, without ever completing.
+func TestSlowBody_ReleasesItsSlot(t *testing.T) {
+	h := newTestHandler(t, amplifyingBackend(),
+		Config{MaxConcurrentRequests: 1, BodyReadTimeout: 300 * time.Millisecond}, nil)
+	addr := serveTCP(t, h)
+	c := dialTCP(t, addr)
+	if _, err := io.WriteString(c, "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: text/xml\r\nTransfer-Encoding: chunked\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				if _, err := io.WriteString(c, "1\r\n \r\n"); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	waitFor(t, "the request holds the slot", 5*time.Second, func() bool { return h.Stats().InFlightRequests == 1 })
+	waitFor(t, "the slot is released", 5*time.Second, func() bool { return h.Stats().InFlightRequests == 0 })
+
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("the slow client got no answer: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusRequestTimeout {
+		t.Errorf("status %d, want 408", resp.StatusCode)
+	}
+}
+
+// TestTimeouts_LeaveLongPollAlone: the wait of a SubscriptionPolledRefresh
+// is legitimate and far longer than either deadline. Both the reply to it
+// and the connection afterwards must be intact.
+func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+		Config{BodyReadTimeout: 150 * time.Millisecond, ResponseWriteTimeout: 150 * time.Millisecond}, nil)
+	addr := serveTCP(t, h)
+	c := dialTCP(t, addr)
+	br := bufio.NewReader(c)
+	exchange := func(body string) string {
+		t.Helper()
+		sendHTTP(t, c, body)
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("on the one keep-alive connection: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw := readBody(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d: %s", resp.StatusCode, raw)
+		}
+		return raw
+	}
+
+	handle := decodeResponseFrom[xmlda.SubscribeResponse](t, exchange(subscribeRequestBody("A", "h", true))).ServerSubHandle
+	const wait = 700 * time.Millisecond
+	start := time.Now()
+	hold := start.UTC().Format(time.RFC3339Nano) // a wait needs a HoldTime, here one that is over
+	exchange(polledRefreshRequestBody(handle, hold, int(wait/time.Millisecond), false))
+	if took := time.Since(start); took < wait {
+		t.Errorf("the long poll returned after %v, want the full %v", took, wait)
+	}
+	// Idle for longer than both deadlines, then use the connection again:
+	// neither deadline may outlive the request it was set for.
+	time.Sleep(300 * time.Millisecond)
+	exchange(getStatusRequestBody("c"))
+}
+
+func TestConfig_ConnectionTimeoutDefaults(t *testing.T) {
+	d := Config{}.WithDefaults()
+	if d.BodyReadTimeout != 10*time.Second || d.ResponseWriteTimeout != 30*time.Second {
+		t.Errorf("defaults: BodyReadTimeout=%v ResponseWriteTimeout=%v", d.BodyReadTimeout, d.ResponseWriteTimeout)
+	}
+	n := Config{BodyReadTimeout: -1, ResponseWriteTimeout: -1}.WithDefaults()
+	if n.BodyReadTimeout >= 0 || n.ResponseWriteTimeout >= 0 {
+		t.Error("a negative value must survive WithDefaults as \"no deadline\"")
+	}
+}
