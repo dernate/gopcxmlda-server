@@ -24,13 +24,14 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
 	}
-	// An empty (or absent) ItemList is schema-legal: both the element and
-	// its Items are minOccurs="0", and §3.3.1 only says "It is expected
-	// that there are one or more Items per ItemList". A request that asks
-	// for nothing gets an empty, successful reply rather than a
-	// whole-operation fault — refusing it invents a requirement the
-	// schema does not state, and a client assembling its item list
-	// dynamically hits it for a perfectly ordinary reason.
+	// The schema permits an empty list only for the sake of code
+	// generators: "at least one Item is required in the ReadRequestItemList,
+	// else an E_FAIL will be returned" (§3.3.1, p.47).
+	if len(req.ItemList.Items) == 0 {
+		h.metrics.IncRequestError("Read", "empty_item_list")
+		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		return
+	}
 	if !h.checkItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Read", "limit_exceeded")
 		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Read request"))

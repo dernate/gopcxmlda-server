@@ -199,28 +199,24 @@ func TestHandleWrite_ListLevelItemPath_AppliesToItemWithoutOwnPath(t *testing.T)
 	}
 }
 
-// TestHandleWrite_EmptyItemListIsAnEmptySuccess pins that an empty item
-// list is served, not refused. Both <ItemList> and its <Items> are
-// minOccurs="0" in the schema, and §3.3.1 only goes as far as "It is
-// expected that there are one or more Items per ItemList" — expectation,
-// not requirement. Faulting invented a rule the schema does not state,
-// and a client assembling its list dynamically hits it for an entirely
-// ordinary reason.
-func TestHandleWrite_EmptyItemListIsAnEmptySuccess(t *testing.T) {
+// TestHandleWrite_EmptyItemList_Faults: the schema makes <Items> optional
+// only "to be compatible with code generation tools. However, at least one
+// Item is required in the ItemList, else an E_FAIL will be
+// returned" (§3.4.1, p.51). E_FAIL is in Write's table of faults and not
+// in that of its item results, and there is no item to attach it to.
+func TestHandleWrite_EmptyItemList_Faults(t *testing.T) {
 	be, _, _ := newRWBackend(t)
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `"><ItemList/></Write>` + soapEnvelopeClose
-	resp := postSOAP(t, h, body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("got status %d, want 200", resp.StatusCode)
-	}
-	out := decodeResponseFrom[xmlda.WriteResponse](t, readBody(t, resp))
-	if len(out.RItemList.Items) != 0 {
-		t.Errorf("got %d items for an empty request, want 0", len(out.RItemList.Items))
-	}
-	if len(out.Errors) != 0 {
-		t.Errorf("an empty request produced Errors entries: %+v", out.Errors)
+	for name, list := range map[string]string{"empty": `<ItemList/>`, "absent": ``} {
+		body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" ReturnValuesOnReply="false">` + list + `</Write>` + soapEnvelopeClose
+		resp := postSOAP(t, h, body)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("%s ItemList: got status %d, want 500", name, resp.StatusCode)
+		}
+		if f := decodeFault(t, resp); f == nil || f.Code.Space != xmlda.Namespace || f.Code.Local != "E_FAIL" {
+			t.Errorf("%s ItemList: got %+v, want an E_FAIL fault", name, f)
+		}
 	}
 }
 
