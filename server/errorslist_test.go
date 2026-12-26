@@ -5,6 +5,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -99,6 +100,36 @@ var (
 	errorsPattern   = regexp.MustCompile(`<Errors[^>]* ID="(?:\w+:)?(\w+)"[^>]*><Text>[^<]+</Text>`)
 )
 
+// checkErrorsEntries checks that raw reports exactly the conditions want, and
+// has, if texts is set, one entry in Errors for each of them, or else none.
+// An invalid handle counts as an E_NOSUBSCRIPTION (§3.6.2 p. 65).
+func checkErrorsEntries(t *testing.T, what, raw string, texts bool, want ...string) {
+	t.Helper()
+	reported, explained := map[string]bool{}, map[string]bool{}
+	for _, m := range resultIDPattern.FindAllStringSubmatch(raw, -1) {
+		reported[m[1]] = true
+	}
+	if strings.Contains(raw, "<InvalidServerSubHandles") {
+		reported["E_NOSUBSCRIPTION"] = true
+	}
+	entries := errorsPattern.FindAllStringSubmatch(raw, -1)
+	for _, m := range entries {
+		explained[m[1]] = true
+	}
+	slices.Sort(want)
+	if got := slices.Sorted(maps.Keys(reported)); !slices.Equal(got, want) {
+		t.Errorf("%s: ResultIDs %v, want %v", what, got, want)
+	}
+	if !texts {
+		want = nil
+	}
+	if got := slices.Sorted(maps.Keys(explained)); !slices.Equal(got, want) || len(entries) != len(want) ||
+		strings.Count(raw, "<Errors") != len(want) {
+		t.Errorf("%s with ReturnErrorText=%v: %d Errors for %v, want one each for %v\n%s", what, texts,
+			strings.Count(raw, "<Errors"), got, want, raw)
+	}
+}
+
 // TestEveryResultIDHasItsErrorsEntry pins for all operations with item
 // results that the two halves of an error agree. §2.6 (p.22) has each
 // ResultID point "to one verbose representation of the error" in Errors,
@@ -135,25 +166,7 @@ func TestEveryResultIDHasItsErrorsEntry(t *testing.T) {
 		check := func(op, body string, want ...string) string {
 			t.Helper()
 			raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(body, "LONG", strings.Repeat("x", 51))))
-			reported, explained := map[string]bool{}, map[string]bool{}
-			for _, m := range resultIDPattern.FindAllStringSubmatch(raw, -1) {
-				reported[m[1]] = true
-			}
-			entries := errorsPattern.FindAllStringSubmatch(raw, -1)
-			for _, m := range entries {
-				explained[m[1]] = true
-			}
-			slices.Sort(want)
-			if got := slices.Sorted(maps.Keys(reported)); !slices.Equal(got, want) {
-				t.Errorf("%s: ResultIDs %v, want %v", op, got, want)
-			}
-			if errorText == "false" {
-				want = nil
-			}
-			if got := slices.Sorted(maps.Keys(explained)); !slices.Equal(got, want) || len(entries) != len(want) ||
-				strings.Count(raw, "<Errors") != len(want) {
-				t.Errorf("%s with %s: %d Errors for %v, want one each for %v\n%s", op, attr, strings.Count(raw, "<Errors"), got, want, raw)
-			}
+			checkErrorsEntries(t, op, raw, errorText == "true", want...)
 			return raw
 		}
 
@@ -177,8 +190,8 @@ func TestEveryResultIDHasItsErrorsEntry(t *testing.T) {
 		started.Store(true)
 		clk.Advance(time.Second)
 		check("SubscriptionPolledRefresh", opElement("SubscriptionPolledRefresh", `ReturnAllItems="true"`,
-			options+`<ServerSubHandles>`+handle[1]+`</ServerSubHandles>`),
-			"E_BADTYPE", "E_FAIL", "S_VENDOR")
+			options+`<ServerSubHandles>`+handle[1]+`</ServerSubHandles><ServerSubHandles>gone</ServerSubHandles>`),
+			"E_BADTYPE", "E_FAIL", "E_NOSUBSCRIPTION", "S_VENDOR")
 
 		const all = `ReturnAllProperties="true" ReturnPropertyValues="true" `
 		check("Browse", opElement("Browse", all+attr, ""), "E_UNKNOWNITEMNAME", "E_VENDOR", "S_VENDOR", "E_FAIL")
@@ -186,5 +199,70 @@ func TestEveryResultIDHasItsErrorsEntry(t *testing.T) {
 			append(common, "E_UNKNOWNITEMPATH")...)
 		check("GetProperties by name", opElement("GetProperties", attr, `<ItemIDs ItemName="props"/><PropertyNames>nope</PropertyNames>`),
 			"E_UNKNOWNITEMNAME", "E_VENDOR", "S_VENDOR", "E_INVALIDPID")
+	}
+}
+
+// engineReader makes the subscription engine itself assign result codes.
+type engineReader struct {
+	*testReader
+	read func(ctx context.Context, items int) (extra int, err error)
+}
+
+func (r *engineReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out, _ := r.testReader.Read(ctx, items)
+	if r.read == nil {
+		return out, nil
+	}
+	extra, err := r.read(ctx, len(items))
+	return append(out, make([]backend.Result[backend.ItemSample], extra)...), err
+}
+
+func (*engineReader) ReviseSamplingRates(_ context.Context, reqs []backend.RateRequest) ([]time.Duration, error) {
+	out := make([]time.Duration, len(reqs))
+	for i, r := range reqs {
+		out[i] = 2 * r.RequestedSamplingRate
+	}
+	return out, nil
+}
+
+// TestEngineResultIDsHaveTheirErrorsEntry is TestEveryResultIDHasItsErrorsEntry
+// for the codes that come from the subscription engine: no Reader returned
+// them as an item's result.
+func TestEngineResultIDsHaveTheirErrorsEntry(t *testing.T) {
+	for _, texts := range []bool{true, false} {
+		clk, r, hung := clocktest.New(testEpoch), &engineReader{testReader: newTestReader()}, make(chan struct{})
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{
+			ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxBufferedSamplesPerItem: 1, BackendTimeout: 100 * time.Millisecond,
+		}, clk)
+		t.Cleanup(func() { close(hung) }) // before the Shutdown of newTestHandler
+		ref := backend.ItemRef{ItemName: "A"}
+		r.Set(ref, xmlda.NewInt32(0))
+		options := `<Options ReturnErrorText="` + strconv.FormatBool(texts) + `"/>`
+
+		raw := readBody(t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
+			options+`<ItemList EnableBuffering="true"><Items ItemName="A"/></ItemList>`)))
+		checkErrorsEntries(t, "Subscribe", raw, texts, "S_UNSUPPORTEDRATE")
+		handle := decodeResponseFrom[xmlda.SubscribeResponse](t, raw).ServerSubHandle
+
+		check := func(what string, want ...string) {
+			t.Helper()
+			clk.Advance(2 * time.Second)
+			raw := readBody(t, postSOAP(t, h, opElement("SubscriptionPolledRefresh", "",
+				options+`<ServerSubHandles>`+handle+`</ServerSubHandles><ServerSubHandles>gone</ServerSubHandles>`)))
+			checkErrorsEntries(t, what, raw, texts, append(want, "E_NOSUBSCRIPTION")...)
+		}
+		r.Set(ref, xmlda.NewInt32(1))
+		clk.Advance(2 * time.Second)
+		r.Set(ref, xmlda.NewInt32(2))
+		check("overflow", "S_DATAQUEUEOVERFLOW")
+		check("nothing new")
+		r.read = func(context.Context, int) (int, error) {
+			return 0, &backend.BackendError{Fault: backend.FaultAccessDenied}
+		}
+		check("failed read, mapped", "E_ACCESS_DENIED")
+		r.read = func(context.Context, int) (int, error) { return 1, nil }
+		check("wrong number of results", "E_FAIL")
+		r.read = func(context.Context, int) (int, error) { <-hung; return 0, nil }
+		check("stuck read", "E_TIMEDOUT")
 	}
 }

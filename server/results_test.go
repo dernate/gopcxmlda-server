@@ -11,6 +11,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/subscription"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -387,4 +388,52 @@ type fixedStatus backend.ServerStatus
 
 func (s fixedStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
 	return backend.ServerStatus(s), nil
+}
+
+// TestWrongResultCount_IsReportedAlikeEverywhere: Read, Write and
+// GetProperties are checked in this package, the reads of a subscription in
+// its own. Neither the client nor the operator should have to know that.
+func TestWrongResultCount_IsReportedAlikeEverywhere(t *testing.T) {
+	const val = `<Value xsi:type="xsd:int">1</Value>`
+	line := func(op string) string {
+		return "ERROR backend returned the wrong number of results; failing every item of the call operation " + op +
+			" requested 2 returned 3"
+	}
+	b := miscountingBackend{1}
+	for op, inner := range map[string]string{
+		"Read":          `<ItemList><Items ItemName="A"/><Items ItemName="B"/></ItemList>`,
+		"Write":         `<ItemList><Items ItemName="A">` + val + `</Items><Items ItemName="B">` + val + `</Items></ItemList>`,
+		"GetProperties": `<ItemIDs ItemName="A"/><ItemIDs ItemName="B"/>`,
+		"Subscribe":     `<ItemList><Items ItemName="A"/><Items ItemName="B"/></ItemList>`,
+	} {
+		h, log := newLoggedHandler(t, backend.Backend{Status: newTestStatus(), Reader: b, Writer: b, Properties: b})
+		raw := readBody(t, postSOAP(t, h, opElement(op, "", inner)))
+		if n := strings.Count(raw, `ResultID="opc:E_FAIL"`); n != 2 {
+			t.Errorf("%s: %d items with E_FAIL, want both: %s", op, n, raw)
+		}
+		if lines := errorLines(log); len(lines) != 1 || lines[0] != line(op) {
+			t.Errorf("%s: log %q\nwant %q", op, lines, line(op))
+		}
+	}
+
+	t.Run("poll", func(t *testing.T) {
+		clk, r, log := clocktest.New(testEpoch), &engineReader{testReader: newTestReader()}, &recordingLogger{}
+		r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, clk)
+		h.subs = subscription.NewManager(h.backend, clk, log, nil, subscription.Config{ReapInterval: time.Hour})
+		t.Cleanup(func() { _ = h.subs.Shutdown(context.Background()) })
+		handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "",
+			`<ItemList><Items ItemName="A"/><Items ItemName="A"/></ItemList>`))).ServerSubHandle
+		r.read = func(context.Context, int) (int, error) { return 1, nil }
+		for range 3 { // logged when it begins, not on every poll
+			clk.Advance(2 * time.Second)
+		}
+		raw, _ := refresh(t, h, handle, false)
+		if n := strings.Count(raw, `ResultID="opc:E_FAIL"`); n != 2 {
+			t.Errorf("%d items with E_FAIL, want both: %s", n, raw)
+		}
+		if lines := errorLines(log); len(lines) != 1 || lines[0] != line("SubscriptionPoll") {
+			t.Errorf("log %q\nwant %q", lines, line("SubscriptionPoll"))
+		}
+	})
 }
