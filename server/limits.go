@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -214,7 +213,7 @@ var errResponseTooLarge = errors.New("server: response exceeds Config.MaxRespons
 // limit bytes (<= 0: no limit), which stops the encoder at that point
 // rather than after the whole document has been built.
 type limitedBuffer struct {
-	buf      bytes.Buffer
+	buf      responseBuffer
 	limit    int64
 	exceeded bool
 }

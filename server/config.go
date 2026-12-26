@@ -89,6 +89,39 @@ type Config struct {
 	// deployment legitimately produces. Zero applies the built-in default
 	// (32 MiB); a negative value explicitly requests no limit.
 	MaxResponseBytes int64
+	// MaxBufferedBytes bounds the memory all requests in flight take
+	// together for their bodies and responses. MaxRequestBodyBytes and
+	// MaxResponseBytes bound a single one, and MaxConcurrentRequests times
+	// those is 36 GiB by default.
+	//
+	// Counted are the received body, an estimate of what decoding it takes
+	// (by the number of elements and attributes; up to some thirty times
+	// its size), and the encoded response until the client has accepted it.
+	// It is reserved as it grows, not when a request arrives. A request
+	// that would exceed the budget is answered with an E_OUTOFMEMORY fault,
+	// a warning in the log and the error cause "memory_budget"; the client
+	// can repeat it later. As with MaxResponseBytes, a Write whose response
+	// does not fit HAS been carried out.
+	//
+	// The first 128 KiB of each request are free, so that small ones, such
+	// as GetStatus, a poll, or a Read of a hundred items, are served even
+	// while large ones use up the budget. The bound is therefore this
+	// value plus MaxConcurrentRequests times 128 KiB.
+	//
+	// Not counted is what cannot be seen from here: values the backend
+	// holds or returns, subscriptions (see MaxTotalSubscribedItems and
+	// MaxTotalBufferedSamples), and connection buffers. The garbage
+	// collector also lets the heap grow to about twice what is in use,
+	// unless GOMEMLIMIT is set.
+	//
+	// Zero applies the built-in default: 256 MiB, or, if that is more,
+	// what one request at both of the limits above takes. It is meant for
+	// a machine or container with 1 GiB of memory: 256 MiB plus 128 MiB of
+	// allowances, twice for the garbage collector, leaves a quarter for the
+	// rest. It still has room for seven responses of the maximum size at
+	// once. A negative value explicitly requests no limit. A value too
+	// small for a single request at those limits is refused.
+	MaxBufferedBytes int64
 	// MaxElementDepth bounds how deeply a request document may nest its
 	// elements, checked on the first tokenizer pass — before any protocol
 	// limit, all of which apply only after a full decode.
@@ -110,8 +143,8 @@ type Config struct {
 	// they used to share: a Read passes through in milliseconds, while a
 	// long poll legitimately holds its slot for up to
 	// MaxPolledRefreshWait. Without a separate budget, enough concurrent
-	// long polls answer every other client's Read, Write and GetStatus
-	// with E_BUSY for minutes at a time — and with no authentication in
+	// long polls have every other client's Read, Write and GetStatus
+	// refused for minutes at a time — and with no authentication in
 	// front of the server, "enough" is whatever one client chooses to
 	// open. Zero applies the built-in default (three quarters of the
 	// effective MaxConcurrentRequests, leaving a quarter that short
@@ -132,7 +165,7 @@ type Config struct {
 	// consults ctx holds its handler goroutine — and its
 	// MaxConcurrentRequests slot — for as long as the device stays
 	// unresponsive. Measured: four such calls against a stuck backend and
-	// the fifth request gets E_BUSY, permanently, while the four clients
+	// the fifth request is refused, permanently, while the four clients
 	// never receive an answer at all.
 	//
 	// With this set, the call runs on its own goroutine and the handler
@@ -221,7 +254,7 @@ type Config struct {
 
 	// MaxConcurrentRequests bounds how many requests may be in flight at
 	// once across the whole server; a request arriving when the limit is
-	// reached is rejected with an E_BUSY fault rather than queued.
+	// reached is rejected with an E_OUTOFMEMORY fault rather than queued.
 	//
 	// Every other limit here is per request or per subscription, and none
 	// of them bounds concurrency. A SubscriptionPolledRefresh legitimately
@@ -461,6 +494,10 @@ func (c Config) validate() error {
 	if d.ReadTimeout > 0 && d.ReadHeaderTimeout > d.ReadTimeout {
 		add("Config.ReadHeaderTimeout (%v) is longer than Config.ReadTimeout (%v), which includes it", d.ReadHeaderTimeout, d.ReadTimeout)
 	}
+	if budget, need := d.MaxBufferedBytes, d.largestRequest(); budget > 0 && budget < need {
+		add("Config.MaxBufferedBytes (%d) is less than the %d a single request takes at Config.MaxRequestBodyBytes (%d) and Config.MaxResponseBytes (%d)",
+			budget, need, d.MaxRequestBodyBytes, d.MaxResponseBytes)
+	}
 	return errors.Join(problems...)
 }
 
@@ -511,6 +548,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.MaxResponseBytes == 0 {
 		c.MaxResponseBytes = 32 << 20 // 32 MiB
+	}
+	if c.MaxBufferedBytes == 0 {
+		c.MaxBufferedBytes = max(256<<20, c.largestRequest())
 	}
 	if c.MaxElementDepth == 0 {
 		c.MaxElementDepth = xmlda.DefaultMaxElementDepth
@@ -563,6 +603,14 @@ func (c Config) WithDefaults() Config {
 	// in exactly the places where the numbers matter.
 	c.applySubscriptionDefaults()
 	return c
+}
+
+// largestRequest is how much of MaxBufferedBytes a request takes whose body
+// and response are as large as they may be. The body is taken to be one
+// long value. c must have those two defaults applied.
+func (c Config) largestRequest() int64 {
+	const huge = 1 << 60 // someone's idea of no limit; must not overflow
+	return min(c.MaxRequestBodyBytes, huge)*(1+decodedTextFactor) + min(max(0, c.MaxResponseBytes), huge)
 }
 
 // applySubscriptionDefaults fills in the fields whose real defaults live

@@ -18,7 +18,7 @@ type Stats struct {
 	// ActiveSubscriptions is the number of subscriptions currently held.
 	ActiveSubscriptions int `json:"activeSubscriptions"`
 	// InFlightRequests and MaxConcurrentRequests together say how close
-	// the server is to answering E_BUSY. MaxConcurrentRequests is -1 when
+	// the server is to refusing requests. MaxConcurrentRequests is -1 when
 	// the limit is disabled.
 	InFlightRequests      int `json:"inFlightRequests"`
 	MaxConcurrentRequests int `json:"maxConcurrentRequests"`

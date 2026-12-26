@@ -84,6 +84,9 @@ type Handler struct {
 	// MaxPolledRefreshWait, so without a class of its own it starves
 	// every operation that answers in milliseconds.
 	pollSem chan struct{}
+	// memory is the budget for what requests in flight buffer
+	// (Config.MaxBufferedBytes).
+	memory *memoryBudget
 	// origins refuses cross-site requests and unwanted host names.
 	origins *originPolicy
 }
@@ -425,6 +428,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		reqSem:     reqSem,
 		pollSem:    pollSem,
 		origins:    origins,
+		memory:     &memoryBudget{limit: cfg.MaxBufferedBytes},
 	}
 	h.invalidState.Store("")
 	return h, nil
@@ -483,7 +487,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// original is kept for MaxBytesReader, which has net/http close the
 	// connection after an oversized body only if it recognizes the writer.
 	connWriter := w
-	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate}
+	mem := &requestMemory{budget: h.memory}
+	defer mem.close()
+	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate, mem: mem}
 	w = dw
 
 	opName := "unknown"
@@ -539,15 +545,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Admission control before the body is even read: a request this
 	// server has no capacity for should not first be allowed to allocate
-	// MaxRequestBodyBytes. E_BUSY is the specification's own code for
-	// "already busy with something else"; a queued request would only
-	// convert exhaustion into unbounded latency.
+	// MaxRequestBodyBytes. A queued request would only convert exhaustion
+	// into unbounded latency.
 	release, ok := h.acquireRequestSlot()
 	if !ok {
 		// opName is still "unknown" here by construction: admission
 		// control runs before the body is read, which is the point.
-		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, version, fault(xmlda.ErrBusy, xmlda.StandardErrorText(xmlda.ErrBusy)))
+		h.refuseOverload(w, version, opName, "busy")
 		return
 	}
 	defer release()
@@ -569,7 +573,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
-	body, err := io.ReadAll(r.Body)
+	body, err := readAccounted(r.Body, r.ContentLength, mem)
+	if errors.Is(err, errBudgetExhausted) {
+		h.refuseOverload(w, declaredVersion(r), opName, "memory_budget")
+		return
+	}
 	if err != nil {
 		h.metrics.IncParseError()
 		var maxErr *http.MaxBytesError
@@ -590,6 +598,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// at the end of the body as well; if it ever did not, an expired
 		// one would look like a lost connection and cancel a long poll.
 		_ = conn.SetReadDeadline(time.Time{})
+	}
+
+	// What decoding takes is reserved at once, before it starts. The
+	// request keeps it to the end, as it does what was decoded.
+	if !mem.reserve(decodeCost(body)) {
+		h.refuseOverload(w, declaredVersion(r), opName, "memory_budget")
+		return
 	}
 
 	// One Document for the whole request: its namespace-prefix table is
@@ -652,8 +667,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// only SubscriptionPolledRefresh performs.
 	releaseOp, ok := h.acquireOperationSlot(opName)
 	if !ok {
-		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, version, fault(xmlda.ErrBusy, xmlda.StandardErrorText(xmlda.ErrBusy)))
+		h.refuseOverload(w, version, opName, "busy")
 		return
 	}
 	defer releaseOp()
@@ -749,6 +763,11 @@ type deadlineWriter struct {
 	budget time.Time
 	// err is the first error writing the response, for ServeHTTP to report.
 	err error
+	// expected is how much of what was announced is still to come; the
+	// budget has the time for it already.
+	expected int
+	// mem is the account of the request being answered.
+	mem *requestMemory
 }
 
 // arm sets the deadline for writing the next n bytes.
@@ -788,7 +807,9 @@ func (w *deadlineWriter) Write(p []byte) (int, error) {
 	if w.budget.IsZero() {
 		w.budget = time.Now().Add(w.timeout)
 	}
-	w.budget = w.budget.Add(w.timeFor(len(p)))
+	announced := min(w.expected, len(p))
+	w.expected -= announced
+	w.budget = w.budget.Add(w.timeFor(len(p) - announced))
 	written := 0
 	for {
 		chunk := p[written:min(len(p), written+writeChunk)]
@@ -799,6 +820,19 @@ func (w *deadlineWriter) Write(p []byte) (int, error) {
 			return written, w.note(err)
 		}
 	}
+}
+
+// expect announces a response of n bytes that is written in several pieces,
+// so that a client has the time for all of it from the start.
+func (w *deadlineWriter) expect(n int) {
+	if w.timeout <= 0 {
+		return
+	}
+	if w.budget.IsZero() {
+		w.budget = time.Now().Add(w.timeout)
+	}
+	w.budget = w.budget.Add(w.timeFor(n))
+	w.expected += n
 }
 
 func (w *deadlineWriter) note(err error) error {
@@ -825,6 +859,17 @@ func acceptableContentType(ct string) bool {
 	default:
 		return false
 	}
+}
+
+// declaredVersion is the SOAP version a request says it is in, for one
+// refused before its envelope was seen. SOAP 1.2 has a media type of its
+// own.
+func declaredVersion(r *http.Request) soap.Version {
+	mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), "application/soap+xml") {
+		return soap.Version12
+	}
+	return soap.Version11
 }
 
 // soapVersion reports the SOAP version a decoded request was written in,
@@ -857,9 +902,11 @@ const polledRefreshGrace = 5 * time.Second
 // as encoded to: Encode flushes on its own, but Close is what reports an
 // element left unclosed, and that too must surface as a fault rather
 // than as a truncated body.
-// The buffer is bounded by maxBytes (Config.MaxResponseBytes; <= 0 means
-// no limit). No limit on the request alone can do that job: list-level
-// parameters are repeated per item, and properties multiply with elements.
+//
+// The buffer is bounded by Config.MaxResponseBytes and by what
+// Config.MaxBufferedBytes has left. No limit on the request alone can do
+// that job: list-level parameters are repeated per item, and properties
+// multiply with elements.
 //
 // It reports whether the response actually reached the client. An encode
 // failure is also logged: without that, a whole operation's result
@@ -883,13 +930,24 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 		byPrefix[prefix] = uri
 	}
 	env := soap.Envelope[T]{Version: version, Body: soap.Body[T]{Content: &resp}, ExtraNamespaces: byPrefix}
-	out := &limitedBuffer{limit: h.cfg.MaxResponseBytes}
-	out.buf.WriteString(xml.Header)
+	out := &limitedBuffer{limit: h.cfg.MaxResponseBytes, buf: responseBuffer{mem: memoryOf(w)}}
+	defer out.buf.discard()
+	_, err := io.WriteString(out, xml.Header)
 	enc := xml.NewEncoder(out)
 	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
-	err := enc.Encode(env)
+	if err == nil {
+		err = enc.Encode(env)
+	}
 	if err == nil {
 		err = enc.Close()
+	}
+	if err != nil {
+		// Before the fault is sent, which a slow client can delay.
+		out.buf.discard()
+	}
+	if out.buf.exhausted {
+		h.refuseOverload(w, version, opName, "memory_budget")
+		return false
 	}
 	if out.exceeded {
 		// E_OUTOFMEMORY, the code every other limit of this server uses
@@ -912,7 +970,7 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 	}
 	w.Header().Set("Content-Type", version.ContentType())
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(out.buf.Bytes())
+	out.buf.sendTo(w)
 	return true
 }
 

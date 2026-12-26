@@ -282,11 +282,11 @@ func TestServeHTTP_ServerStateSuspended_AllowsBrowse(t *testing.T) {
 
 // --- in-flight requests are bounded ---
 
-// TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault pins the admission control. Every other limit
+// TestServeHTTP_MaxConcurrentRequests_ExcessIsRefused pins the admission control. Every other limit
 // is per request or per subscription; none bounded concurrency, and a
 // SubscriptionPolledRefresh legitimately holds its handler goroutine, its
 // connection and its response buffer for up to MaxPolledRefreshWait.
-func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
+func TestServeHTTP_MaxConcurrentRequests_ExcessIsRefused(t *testing.T) {
 	st := newTestStatus()
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
@@ -308,10 +308,12 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
 	// The second must be refused rather than queued.
 	resp := doPostSOAP(h, readRequestBody([]string{"A"}))
 	if resp.StatusCode != http.StatusInternalServerError {
-		t.Errorf("got status %d, want 500 with an E_BUSY fault", resp.StatusCode)
+		t.Errorf("got status %d, want 500 with an E_OUTOFMEMORY fault", resp.StatusCode)
 	}
-	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_BUSY" {
-		t.Errorf("got %+v, want E_BUSY", f)
+	// Not E_BUSY, which is about another refresh of the same subscription
+	// and in no other operation's list of faults.
+	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+		t.Errorf("got %+v, want E_OUTOFMEMORY", f)
 	}
 
 	close(release)

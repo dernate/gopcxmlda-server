@@ -27,7 +27,7 @@ func newErr(cfg Config) error {
 func TestConfig_NegativeValues(t *testing.T) {
 	off := map[string]bool{
 		"MaxItemsPerRequest": true, "MaxItemsPerSubscription": true, "MaxConcurrentSubscriptions": true,
-		"MaxIdentifierLength": true, "MaxResponseBytes": true, "MaxElementDepth": true,
+		"MaxIdentifierLength": true, "MaxResponseBytes": true, "MaxBufferedBytes": true, "MaxElementDepth": true,
 		"MaxConcurrentPolledRefresh": true, "BackendTimeout": true, "MaxBrowseElements": true,
 		"MaxTotalSubscribedItems": true, "MaxTotalBufferedSamples": true, "MaxConcurrentRequests": true,
 		"ContinuationPointTTL": true, "StatusCacheTTL": true, "BodyReadTimeout": true, "ResponseWriteTimeout": true,
@@ -84,6 +84,11 @@ func TestConfig_Contradictions(t *testing.T) {
 		"reaped when the ping is due":        {Config{ReapGraceMultiplier: 1}, ""},
 		"grace is no number":                 {Config{ReapGraceMultiplier: math.NaN()}, "ReapGraceMultiplier"},
 		"never reaped":                       {Config{ReapGraceMultiplier: math.Inf(1)}, "ReapGraceMultiplier"},
+		"budget below one large response":    {Config{MaxBufferedBytes: 32 << 20}, "MaxBufferedBytes MaxRequestBodyBytes MaxResponseBytes"},
+		"budget for exactly one request":     {Config{MaxBufferedBytes: 100, MaxRequestBodyBytes: 20, MaxResponseBytes: 40}, ""},
+		"budget one byte too small":          {Config{MaxBufferedBytes: 99, MaxRequestBodyBytes: 20, MaxResponseBytes: 40}, "MaxBufferedBytes"},
+		"limits raised, default budget":      {Config{MaxRequestBodyBytes: 1 << 30, MaxResponseBytes: 1 << 40}, ""},
+		"limits beyond all measure":          {Config{MaxRequestBodyBytes: math.MaxInt64, MaxResponseBytes: math.MaxInt64}, ""},
 		"all problems at once":               {Config{RequestTimeout: -1, IdleTimeout: -1, ReapGraceMultiplier: 0.5}, "RequestTimeout IdleTimeout ReapGraceMultiplier"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -113,7 +118,7 @@ func TestConfig_Contradictions(t *testing.T) {
 // MaxPolledRefreshWait: none of them runs while a poll waits, whatever
 // combination is configured and in both versions of HTTP.
 func TestLongPoll_OutlastsEveryTimeout(t *testing.T) {
-	const short, wait = 300 * time.Millisecond, 1200 * time.Millisecond
+	const short, wait = time.Second, 3 * time.Second
 	cert, pool := testCertificate(t)
 	for name, cfg := range map[string]Config{
 		"all": {ReadHeaderTimeout: short, ReadTimeout: short, IdleTimeout: short, BodyReadTimeout: short,
@@ -122,6 +127,7 @@ func TestLongPoll_OutlastsEveryTimeout(t *testing.T) {
 	} {
 		for _, proto := range []string{"http", "https"} {
 			t.Run(name+"/"+proto, func(t *testing.T) {
+				t.Parallel()
 				r := newTestReader()
 				r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 				srv, err := NewServer("", Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: r}}, cfg)
