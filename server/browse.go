@@ -132,7 +132,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 			be.Properties = make([]xmlda.ItemProperty, len(el.Properties))
 			for j, p := range el.Properties {
 				be.Properties[j] = h.toItemProperty(p, includeValues)
-				codes = append(codes, p.ResultID)
+				codes = append(codes, be.Properties[j].ResultID)
 			}
 		}
 		elements[i] = be
@@ -201,6 +201,14 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 	// blanket E_FAIL fault — discarding every other item's data over one
 	// missing property value.
 	if includeValues && p.Value.IsValid() {
+		// The same treatment an item's value gets; see
+		// Handler.buildItemValue.
+		if err := checkEncodable(p.Value); err != nil {
+			h.log.Error("the backend's value for a property cannot be encoded; reporting E_FAIL for the property",
+				"property", name.String(), "error", err.Error())
+			ip.ResultID = xmlda.ErrFail
+			return ip
+		}
 		v := p.Value
 		ip.Value = &v
 	}

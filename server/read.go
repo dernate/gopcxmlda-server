@@ -132,8 +132,8 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 			}
 		}
 
-		items[i] = buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
-		codes = append(codes, resultID)
+		items[i] = h.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
+		codes = append(codes, items[i].ResultID)
 	}
 
 	resp := xmlda.ReadResponse{

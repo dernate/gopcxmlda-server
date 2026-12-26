@@ -1249,3 +1249,29 @@ func TestFormatScalar_MistypedValueErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestValue_AcceptedMeansEncodable pins that a literal is refused on the
+// way in if it could not be sent back out: what a client writes may be
+// stored and end up in the responses to others.
+func TestValue_AcceptedMeansEncodable(t *testing.T) {
+	for _, body := range []string{
+		`<Value xsi:type="xsd:dateTime">0000-06-01T00:00:00Z</Value>`,
+		`<Value xsi:type="xsd:date">0000-06-01</Value>`,
+		`<Value xsi:type="xsd:QName">opc:no name</Value>`,
+		`<Value xsi:type="opc:OPCQuality" QualityField="bogus"/>`,
+		`<Value xsi:type="opc:ArrayOfAnyType"><anyType xsi:type="xsd:QName">opc:1a</anyType></Value>`,
+	} {
+		doc := `<Wrap xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:opc="` + Namespace + `">` +
+			`<Items>` + body + `</Items><Items><Value xsi:type="xsd:int">1</Value></Items></Wrap>`
+		var got scopedItems
+		if err := Decode([]byte(doc), &got); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if err := got.Items[0].DecodeErr; err == nil || ItemResultIDFor(err) != ErrBadType || got.Items[0].Value != nil {
+			t.Errorf("%s: DecodeErr = %v, want E_BADTYPE", body, err)
+		}
+		if got.Items[1].DecodeErr != nil || got.Items[1].Value == nil {
+			t.Errorf("%s: the item after it was lost: %v", body, got.Items[1].DecodeErr)
+		}
+	}
+}

@@ -23,6 +23,35 @@ func hasUsableValue(c xmlda.ErrorCode) bool {
 	return c.IsZero() || c.IsSuccess()
 }
 
+// checkEncodable is xmlda.Value.CheckEncodable. It is a variable only so
+// that a test can see what happens to a value the check misses.
+var checkEncodable = xmlda.Value.CheckEncodable
+
+// buildItemValue is the function of the same name for an outcome that came
+// from the backend: a value no response can carry becomes the item's own
+// E_FAIL, logged for the operator, instead of failing the encoding of the
+// response with every other item in it.
+//
+// The caller must take the item's result code from the returned ItemValue,
+// not from resultID, when it assembles the response's Errors list.
+func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
+	// A Value that was never constructed is not an error here:
+	// buildItemValue reports such an item without a value.
+	if haveSample && sample.Value.IsValid() {
+		if err := checkEncodable(sample.Value); err != nil {
+			h.log.Error("the backend's value for an item cannot be encoded; reporting E_FAIL for the item",
+				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
+			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrFail
+			reason := "the server's value cannot be represented: " + err.Error()
+			if diagnosticInfo != "" {
+				reason = diagnosticInfo + "; " + reason
+			}
+			diagnosticInfo = reason
+		}
+	}
+	return buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
+}
+
 // buildItemValue constructs the wire ItemValue for one item's outcome,
 // applying the quality-driven Value/Timestamp presence rule
 // (xmlda.ResolveValuePresence) and the RequestOptions gating for

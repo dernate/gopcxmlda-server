@@ -232,7 +232,7 @@ func (e *TypeError) Error() string {
 // own zero, it reports Kind() == KindScalar with an empty Type(), which
 // IsUnknown() does not flag — so a zero Value cannot be detected by
 // inspecting it, only by knowing it was never constructed. Marshaling one
-// fails ("cannot marshal a Value with no declared type") rather than
+// fails, as CheckEncodable reports beforehand, rather than
 // emitting a typeless element; that error is a signal that some code path
 // passed along a Value it never built. Use NewNil to represent an
 // explicit xsi:nil value of a known declared type, which is the correct
@@ -266,11 +266,12 @@ func (v Value) IsNil() bool { return v.isNil }
 func (v Value) IsUnknown() bool { return v.kind == KindUnknown }
 
 // IsValid reports whether v was actually constructed — that is, whether
-// it has a declared type and can therefore be marshaled. It is false for
+// it has a declared type. It is false for
 // exactly one thing: the zero Value, which no constructor and no decode
 // ever produces (see Value's doc comment).
 //
-// Callers accepting a Value across the backend boundary should check this
+// It does not mean that v can be marshaled; CheckEncodable answers that.
+// Callers accepting a Value across the backend boundary should check it
 // before putting one on the wire. A zero Value reaching MarshalXML fails
 // the whole encode, which the server can only report as a
 // whole-operation E_FAIL — turning one backend slip (a Property whose
@@ -579,7 +580,7 @@ func NewDate(t time.Time) Value {
 // given ISO-8601 duration literal (e.g. "P1D").
 //
 // The literal is stored as given; it is validated on the way to the wire
-// (see formatScalar), so a malformed one fails the encode with a clear
+// (see CheckEncodable), so a malformed one fails the encode with a clear
 // error rather than being shipped as an xsd:duration a peer cannot
 // parse. Callers wanting the check up front can use ValidDuration.
 func NewDuration(iso8601 string) Value {
@@ -1548,13 +1549,6 @@ func formatScalar(st ScalarType, val any) (string, error) {
 		if !ok {
 			return bad("string")
 		}
-		// Checked on the way out as well as on the way in: NewDuration
-		// accepts any string (its signature has no error to return), so
-		// this is the only place a caller-constructed duration is
-		// validated before it becomes wire bytes.
-		if !ValidDuration(v) {
-			return "", fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", v)
-		}
 		return v, nil
 	default:
 		return "", fmt.Errorf("xmlda: unsupported scalar type %q", st)
@@ -1665,9 +1659,16 @@ func prefixIn(existing []xml.Attr, space string) string {
 // specification's real-world wire format: scalars as element text, arrays
 // as repeated scalar-typed child elements, and unknown types verbatim.
 func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
-	if v.typeName.IsZero() {
-		return fmt.Errorf("xmlda: cannot marshal a Value with no declared type")
+	if err := v.CheckEncodable(); err != nil {
+		return err
 	}
+	return v.marshalXML(e, start)
+}
+
+// marshalXML is MarshalXML for a Value that passed CheckEncodable. The
+// elements of an ArrayOfAnyType go through it directly, because the check
+// of the array has covered them.
+func (v Value) marshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if v.kind == KindQuality && !v.isNil {
 		// Delegated with start's attributes untouched, because
 		// OPCQuality.MarshalXML writes the xsi:type itself. Adding it
@@ -1756,7 +1757,7 @@ func (v Value) marshalArray(e *xml.Encoder, start xml.StartElement) error {
 	for i := range n {
 		if v.array.elemType == TypeAnyType {
 			elem := v.array.data.([]Value)[i]
-			if err := elem.MarshalXML(e, xml.StartElement{Name: xml.Name{Local: "anyType"}}); err != nil {
+			if err := elem.marshalXML(e, xml.StartElement{Name: xml.Name{Local: "anyType"}}); err != nil {
 				return err
 			}
 			continue
@@ -1862,6 +1863,13 @@ func (v *Value) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 // and anything that failed before that is finished off with d.Skip().
 func (v *Value) unmarshalXML(d *xml.Decoder, start xml.StartElement, depth int) error {
 	consumed, err := v.decodeElement(d, start, depth)
+	if err == nil && depth == 0 {
+		// Whatever is accepted here may be stored and sent to other
+		// clients, so it has to be possible to send it.
+		if err = v.CheckEncodable(); err != nil {
+			*v = Value{}
+		}
+	}
 	if err != nil && !consumed {
 		if skipErr := d.Skip(); skipErr != nil {
 			return errors.Join(err, skipErr)
