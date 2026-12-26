@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -219,7 +220,7 @@ func TestSlowButReadingClient_GetsItsWholeReply(t *testing.T) {
 	for {
 		n, err := io.CopyN(io.Discard, resp.Body, 512<<10)
 		got += n
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
