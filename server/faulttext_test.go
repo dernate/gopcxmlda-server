@@ -8,6 +8,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -322,4 +323,44 @@ type funcProperties func([]backend.PropertyRequest) []backend.Result[[]backend.P
 
 func (f funcProperties) GetProperties(_ context.Context, reqs []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
 	return f(reqs), nil
+}
+
+// TestFaultText_StatesItsLanguage: SOAP 1.2 requires xml:lang on the text of
+// a fault (Part 1, §5.4.2.1). It is that of the text, which is not always
+// that of the reply.
+func TestFaultText_StatesItsLanguage(t *testing.T) {
+	german := func(code xmlda.ErrorCode, locale string) string {
+		if locale == "de-DE" && code == xmlda.ErrFail {
+			return "Fehler"
+		}
+		return ""
+	}
+	st := newTestStatus()
+	st.SetLocales([]string{"en-US", "de-DE"})
+	for name, tc := range map[string]struct {
+		hook               func(xmlda.ErrorCode, string) string
+		op, locale, expect string
+	}{
+		"text of the hook":        {german, "Read", "de", `xml:lang="de-DE">Fehler at least`},
+		"hook has none for it":    {german, "Reed", "de-DE", `xml:lang="en">The requested operation`},
+		"hook has none in French": {german, "Read", "fr-FR", `xml:lang="en">at least`},
+		"no hook":                 {nil, "Read", "de-DE", `xml:lang="en">at least`},
+		"hook in English":         {hookText, "Read", "en-US", `xml:lang="en-US">[en-US] E_FAIL`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()}, Config{ErrorText: tc.hook}, nil)
+			postSOAP(t, h, getStatusRequestBody("c")) // the locales are known from here on
+			body := opElement(tc.op, "", `<Options LocaleID="`+tc.locale+`"/>`)
+			if raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12))); !strings.Contains(raw, tc.expect) {
+				t.Errorf("want %s in %s", tc.expect, raw)
+			}
+		})
+	}
+
+	// Before the first status nobody knows the locales; the hook is asked
+	// with "", and what language it answers in is its own business.
+	h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()}, Config{ErrorText: hookText}, nil)
+	if raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(opElement("Reed", "", ""), soap.NS11, soap.NS12))); !strings.Contains(raw, `xml:lang="en">[] E_NOTSUPPORTED`) {
+		t.Errorf("without locales: %s", raw)
+	}
 }

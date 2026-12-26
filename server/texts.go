@@ -14,12 +14,19 @@ import (
 // supplied one, else the built-in English one. It is never blank, because
 // "for each OPCError there will be a Text element" (§3.1.9, p.37).
 func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
+	text, _ := h.textAndLanguage(code, locale)
+	return text
+}
+
+// textAndLanguage is errorText with the language the text is in: locale if it
+// comes from Config.ErrorText, which was asked for that one, and else "en".
+func (h *Handler) textAndLanguage(code xmlda.ErrorCode, locale string) (text, lang string) {
 	builtIn := builtInText(code)
 	if text := h.hookText(code, locale); text != "" && text != builtIn {
-		return text
+		return text, locale
 	}
 	h.noteUntranslated(locale)
-	return builtIn
+	return builtIn, "en"
 }
 
 // hookText returns what Config.ErrorText answers, and "" if there is none or
@@ -131,11 +138,11 @@ func (w *faultWriter) localize(f *soap.Fault) *soap.Fault {
 	if detail == xmlda.StandardErrorText(code) {
 		detail = ""
 	}
-	switch text := w.h.errorText(code, w.locale()); {
+	switch text, lang := w.h.textAndLanguage(code, w.locale()); {
 	case detail == "":
-		out.Text = text
+		out.Text, out.Lang = text, lang
 	case text != builtInText(code):
-		out.Text = text + " " + detail
+		out.Text, out.Lang = text+" "+detail, lang
 	}
 	return &out
 }
