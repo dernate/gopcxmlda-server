@@ -427,6 +427,75 @@ func TestSuspects_ReturnOfAStuckCallEndsTheWait(t *testing.T) {
 	}
 }
 
+// TestSuspects_BriefHangNextToADeadItem: the healthy items hang once, all
+// together, after an item has been dead for long. Neither that item nor a
+// healthy one that is slow in its own test may keep the others waiting.
+func TestSuspects_BriefHangNextToADeadItem(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour, PollTimeout: time.Second})
+	defer shutdownManager(t, m)
+	for _, stuck := range []int{8, 11, 12, 15} {
+		x := newSearch(t, 100, []int{37})
+		x.s.mgr, x.s.ctx = m, context.Background()
+		x.poll(x.items...)
+		for x.left() > 0 || x.stuck() < stuck {
+			x.step()
+		}
+		dead := x.items[37]
+		// late makes f's read hang, and return after it was given up.
+		late := func(items []*itemState, f func()) {
+			x.dead[items[0]] = true
+			f()
+			delete(x.dead, items[0])
+			x.s.callGate.leave(callKey{}, false, true)
+			x.s.stuckCallReturned(items)
+		}
+		healthy := append(slices.Clone(x.items[:37]), x.items[38:]...)
+		late(healthy, func() { x.poll(healthy...) })
+		slow, _ := x.s.nextTest(x.now)
+		late(slow, func() { x.step() })
+		start, before := x.now, x.stuck()
+		for x.left() > 0 {
+			if items, due := x.s.nextTest(x.now); due.After(x.now) && !slices.Contains(items, slow[0]) {
+				t.Fatalf("%d calls stuck: %d healthy items have to wait for %v", stuck, x.left(), due.Sub(x.now))
+			}
+			x.step()
+		}
+		if x.now.Sub(start) > 10*time.Millisecond || x.stuck() != before || !dead.suspect {
+			t.Errorf("%d calls stuck: clearing the healthy items took %v and %d more calls",
+				stuck, x.now.Sub(start), x.stuck()-before)
+		}
+	}
+}
+
+// TestSuspects_SlowTestDoesNotEndTheSearch: a healthy item that is slow in
+// its test, when calls are getting scarce, makes the others wait only
+// until it returns.
+func TestSuspects_SlowTestDoesNotEndTheSearch(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour, PollTimeout: time.Second})
+	defer shutdownManager(t, m)
+	x := newSearch(t, 100, every(100, 12))
+	x.s.mgr, x.s.ctx = m, context.Background()
+	x.poll(x.items...)
+	for x.stuck() < searchCalls-1 {
+		x.step()
+	}
+	slow, _ := x.s.nextTest(x.now)
+	if x.dead[slow[0]] {
+		t.Fatal("the next item is a dead one; this test needs a healthy one")
+	}
+	x.dead[slow[0]] = true
+	x.step()
+	delete(x.dead, slow[0])
+	if _, due := x.s.nextTest(x.now); !due.After(x.now) {
+		t.Fatal("the search goes on although calls are scarce")
+	}
+	x.s.callGate.leave(callKey{}, true, true)
+	x.s.stuckCallReturned(slow)
+	if items, due := x.s.nextTest(x.now); due.After(x.now) || items[0] == slow[0] {
+		t.Errorf("the next test is due in %v, want another item at once", due.Sub(x.now))
+	}
+}
+
 // TestSpread: every item once, and neighbours apart.
 func TestSpread(t *testing.T) {
 	for _, n := range []int{0, 1, 2, 3, 10, 100, 618, 1000, 1024} {

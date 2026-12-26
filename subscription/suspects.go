@@ -67,7 +67,7 @@ type suspects struct {
 	queue []*itemState
 	// hungInRow counts hung reads since the last one that was answered.
 	hungInRow int
-	// all says that the next test is to be one of all suspects.
+	// all says that the next test is to be one of all suspects at once.
 	all bool
 	// wait is the pause after the latest hung test. searchAt is when items
 	// that have not been tested yet may be, retryAt when dead ones may.
@@ -85,8 +85,18 @@ func (s *subState) nextTest(now time.Time) (items []*itemState, due time.Time) {
 	q := &s.suspects
 	running, _ := s.callGate.counts()
 	repeatPossible := s.callGate.repeatPossible()
-	if q.all && len(q.queue) > 1 && running < searchCalls {
-		return slices.Clone(q.queue), latest(now, q.notBefore)
+	if q.all && running < searchCalls {
+		// Dead items would only make it hang. They have their turn when no
+		// others are left.
+		for _, it := range q.queue {
+			if !it.dead {
+				items = append(items, it)
+			}
+		}
+		if len(items) == 0 {
+			items = slices.Clone(q.queue)
+		}
+		return items, latest(now, q.notBefore)
 	}
 	var next *itemState
 	for _, it := range q.queue {
@@ -203,13 +213,16 @@ func (s *subState) testAnswered(items []*itemState) {
 }
 
 // stuckCallReturned makes the suspects among items due for a test: a read of
-// them that was given up has returned. It says nothing about the others,
-// whose waits must not be cut short by it.
+// them that was given up has returned. It says nothing about other dead
+// items, whose waits must not be cut short by it.
 func (s *subState) stuckCallReturned(items []*itemState) {
 	s.mu.Lock()
 	for _, it := range items {
 		it.returned = it.suspect
 	}
+	// The call it leaves free may be used by an item not tested yet, whose
+	// wait may even be due to this one.
+	s.suspects.searchAt = time.Time{}
 	s.mu.Unlock()
 	s.mgr.schedulePoll(s)
 }
