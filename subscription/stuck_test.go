@@ -474,19 +474,27 @@ func TestCreate_StuckReads(t *testing.T) {
 	m.createGate = newCallGate("Subscribe reads", 32, 16, 0, timeout)
 	r.kill("dead")
 	for i := range 30 {
+		// A healthy call counts until its goroutine is gone, which can be
+		// a moment after Create has returned.
+		eventually(t, 10*time.Second, "the healthy call to leave", func() bool {
+			running, stuck := m.createGate.counts()
+			return running == stuck
+		})
+		m.cfg.BackendTimeout = timeout
 		_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{item("dead", time.Hour)}})
 		if backend.ErrorCodeFor(err) != xmlda.ErrTimedOut {
 			t.Fatalf("Create %d: %v, want an error that maps to E_TIMEDOUT", i, err)
 		}
-		// A healthy call counts until its goroutine is gone, which can be
-		// a moment after Create has returned.
-		if refused := errors.Is(err, errCallRefused); refused && i < 12 || !refused && i >= 16 {
+		if refused := errors.Is(err, errCallRefused); refused != (i >= 16) {
 			t.Fatalf("Create %d: refused = %v (%v)", i, refused, err)
 		}
+		// The healthy call must not hang because the machine is busy: its
+		// repetition would count as one of a stuck call, and be refused.
+		m.cfg.BackendTimeout = 10 * time.Second // nothing else reads it now
 		subscribe(t, m, item(fmt.Sprint("ok", i), time.Hour))
 	}
-	if n := r.stuck.Load(); n > 16 {
-		t.Errorf("%d reads are stuck", n)
+	if n := r.stuck.Load(); n != 16 {
+		t.Errorf("%d reads are stuck, want 16", n)
 	}
 	if n := log.count("refusing backend calls"); n != 1 {
 		t.Errorf("the refusals were logged %d times, want once", n)
