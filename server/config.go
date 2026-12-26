@@ -245,6 +245,32 @@ type Config struct {
 	// recommended policy hook (REQ-SECURITY-002, §2.8).
 	ReadOnly bool
 
+	// AllowedOrigins lists the web origins, as "scheme://host[:port]",
+	// whose pages may use this server from a browser. None are allowed by
+	// default.
+	//
+	// Without this check, any page opened on a machine that can reach the
+	// server could make the browser send it a Write. Requests that say they
+	// come from another origin (by the Sec-Fetch-Site or Origin header, see
+	// http.CrossOriginProtection) are therefore answered with 403 before
+	// they are read. OPC clients send neither header and are not affected.
+	// Nor is a page served under the same host and port as this server,
+	// unless a proxy in front changes the Host header: then its origin has
+	// to be listed here. Pages of a listed origin may also read the replies
+	// (CORS), though without cookies or other browser-held credentials.
+	AllowedOrigins []string
+	// AllowedHosts lists the host names and addresses clients may address
+	// this server by, each as "host", for any port, or "host:port". A
+	// request with another Host header is answered with 403. Empty, the
+	// default, accepts any, because the names a server is reached by are
+	// not known to it and OPC clients often use its IP address.
+	//
+	// Set it where browsers can reach a server that has no authentication:
+	// an attacker can let a name of their own resolve to this server's
+	// address (DNS rebinding), which makes their page one of the same
+	// origin, and AllowedOrigins does not stop it.
+	AllowedHosts []string
+
 	// ErrorText supplies the human-readable text for a result code in the
 	// response's Errors list. It receives the code and the locale the
 	// server resolved for the request (ReplyBase.RevisedLocaleID), and

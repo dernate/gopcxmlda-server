@@ -84,6 +84,8 @@ type Handler struct {
 	// MaxPolledRefreshWait, so without a class of its own it starves
 	// every operation that answers in milliseconds.
 	pollSem chan struct{}
+	// origins refuses cross-site requests and unwanted host names.
+	origins *originPolicy
 }
 
 // normalizeStatus checks a backend-supplied ServerStatus for the
@@ -373,6 +375,10 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		return nil, err
 	}
 	cfg = cfg.WithDefaults()
+	origins, err := newOriginPolicy(cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	clk := deps.Clock
 	if clk == nil {
@@ -415,6 +421,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		cpKey:      cpKey,
 		reqSem:     reqSem,
 		pollSem:    pollSem,
+		origins:    origins,
 	}
 	h.invalidState.Store("")
 	return h, nil
@@ -512,6 +519,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.SetReadDeadline(time.Now().Add(h.cfg.BodyReadTimeout))
 	}
 
+	if !h.admitOrigin(w, r) {
+		return
+	}
+
 	// Transport-level rejections below emit no SOAP envelope at all, so
 	// they use the HTTP status code that actually describes them. Every
 	// response that *does* carry a SOAP Fault goes through writeFault,
@@ -544,9 +555,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// accepted, because rejecting a well-formed request over a header is
 	// the kind of strictness that breaks interoperability for no protocol
 	// benefit. What is refused is a type that positively claims to be
-	// something else: without any check the endpoint accepts a
-	// cross-origin form post, which is a "simple request" the browser
-	// sends without a preflight.
+	// something else. This is not what keeps other web sites out: a page
+	// can send a body without any type. admitOrigin does that.
 	if ct := r.Header.Get("Content-Type"); ct != "" && !acceptableContentType(ct) {
 		h.metrics.IncRequestError(opName, "unsupported_media_type")
 		w.Header().Set("Accept", "text/xml, application/soap+xml")
