@@ -127,7 +127,7 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		newHandler := func(t *testing.T) (*Handler, *countingBackend) {
 			cb := &countingBackend{}
 			return newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: cb, Writer: cb, Properties: cb},
-				Config{MaxIdentifierLength: 64, MaxResponseBytes: -1}, nil), cb
+				Config{MaxIdentifierLength: 64, MaxResponseBytes: -1, MaxBufferedBytes: -1}, nil), cb
 		}
 		checkForwarded := func(t *testing.T, cb *countingBackend) {
 			t.Helper()
@@ -274,7 +274,7 @@ func TestOverlongRequestString_Faults(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			h := newTestHandler(t, amplifyingBackend(), Config{MaxIdentifierLength: limit, MaxResponseBytes: -1}, nil)
+			h := newTestHandler(t, amplifyingBackend(), Config{MaxIdentifierLength: limit, MaxResponseBytes: -1, MaxBufferedBytes: -1}, nil)
 
 			long := strings.Repeat("x", limit+1)
 			f := decodeFault(t, postSOAP(t, h, c.body(long)))

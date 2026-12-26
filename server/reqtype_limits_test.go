@@ -70,7 +70,7 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 			write := func(ns string, limit int) (*http.Response, *countingBackend) {
 				w := &countingBackend{}
 				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: w, Writer: w},
-					Config{MaxIdentifierLength: limit, MaxResponseBytes: -1}, nil)
+					Config{MaxIdentifierLength: limit, MaxResponseBytes: -1, MaxBufferedBytes: -1}, nil)
 				return postSOAP(t, h, opElement("Write",
 					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="`+ns+`"`,
 					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`)), w

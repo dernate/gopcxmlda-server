@@ -48,6 +48,9 @@ func TestConfig_NegativeValues(t *testing.T) {
 		default:
 			continue // switches, hooks and lists
 		}
+		if f.Name == "MaxResponseBytes" {
+			cfg.MaxBufferedBytes = -1 // the one goes only with the other
+		}
 		meansOff, decided := off[f.Name]
 		if !decided {
 			t.Errorf("%s: what does a negative value mean?", f.Name)
@@ -87,6 +90,9 @@ func TestConfig_Contradictions(t *testing.T) {
 		"budget below one large response":    {Config{MaxBufferedBytes: 32 << 20}, "MaxBufferedBytes MaxRequestBodyBytes MaxResponseBytes"},
 		"budget for exactly one request":     {Config{MaxBufferedBytes: 100, MaxRequestBodyBytes: 20, MaxResponseBytes: 40}, ""},
 		"budget one byte too small":          {Config{MaxBufferedBytes: 99, MaxRequestBodyBytes: 20, MaxResponseBytes: 40}, "MaxBufferedBytes"},
+		"responses unlimited, budget not":    {Config{MaxResponseBytes: -1}, "MaxResponseBytes MaxBufferedBytes"},
+		"the same, budget chosen":            {Config{MaxResponseBytes: -1, MaxBufferedBytes: 1 << 40}, "MaxResponseBytes MaxBufferedBytes"},
+		"neither limited":                    {Config{MaxResponseBytes: -1, MaxBufferedBytes: -1}, ""},
 		"limits raised, default budget":      {Config{MaxRequestBodyBytes: 1 << 30, MaxResponseBytes: 1 << 40}, ""},
 		"limits beyond all measure":          {Config{MaxRequestBodyBytes: math.MaxInt64, MaxResponseBytes: math.MaxInt64}, ""},
 		"all problems at once":               {Config{RequestTimeout: -1, IdleTimeout: -1, ReapGraceMultiplier: 0.5}, "RequestTimeout IdleTimeout ReapGraceMultiplier"},

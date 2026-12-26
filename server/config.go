@@ -93,7 +93,9 @@ type Config struct {
 	// carried out, and buffered changes a SubscriptionPolledRefresh
 	// collected are gone; set it well above the largest reply the
 	// deployment legitimately produces. Zero applies the built-in default
-	// (32 MiB); a negative value explicitly requests no limit.
+	// (32 MiB); a negative value explicitly requests no limit, which New
+	// accepts only if MaxBufferedBytes is negative too: every response
+	// counts towards that.
 	MaxResponseBytes int64
 	// MaxBufferedBytes bounds the memory all requests in flight take
 	// together for their bodies and responses. MaxRequestBodyBytes and
@@ -528,7 +530,10 @@ func (c Config) validate() error {
 	if d.ReadTimeout > 0 && d.ReadHeaderTimeout > d.ReadTimeout {
 		add("Config.ReadHeaderTimeout (%v) is longer than Config.ReadTimeout (%v), which includes it", d.ReadHeaderTimeout, d.ReadTimeout)
 	}
-	if budget, need := d.MaxBufferedBytes, d.largestRequest(); budget > 0 && budget < need {
+	if d.MaxResponseBytes < 0 && d.MaxBufferedBytes > 0 {
+		add("Config.MaxResponseBytes is negative, for no limit, but a response cannot be larger than Config.MaxBufferedBytes (%d); "+
+			"set that to a negative value as well, or choose a limit for responses", d.MaxBufferedBytes)
+	} else if budget, need := d.MaxBufferedBytes, d.largestRequest(); budget > 0 && budget < need {
 		add("Config.MaxBufferedBytes (%d) is less than the %d a single request takes at Config.MaxRequestBodyBytes (%d) and Config.MaxResponseBytes (%d)",
 			budget, need, d.MaxRequestBodyBytes, d.MaxResponseBytes)
 	}

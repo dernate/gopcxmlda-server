@@ -121,7 +121,7 @@ func TestVendorValue_NamespacesCountAgainstTheResponseLimit(t *testing.T) {
 				t.Fatal(f)
 			}
 			size := func(maxResponse int64) (int, int) {
-				resp := postSOAP(t, newTestHandler(t, be, Config{MaxResponseBytes: maxResponse}, &steppableClock{now: testEpoch}), read(2))
+				resp := postSOAP(t, newTestHandler(t, be, Config{MaxResponseBytes: maxResponse, MaxBufferedBytes: -1}, &steppableClock{now: testEpoch}), read(2))
 				return resp.StatusCode, len(readBody(t, resp))
 			}
 			_, full := size(-1)
