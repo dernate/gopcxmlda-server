@@ -184,14 +184,12 @@ func (s *subState) foundDead(it *itemState, returned bool, now time.Time) {
 	}
 }
 
-// testAnswered records that a test of items was answered. s.mu must be
-// held.
+// testAnswered records that a test of items was answered. If it was a retry,
+// retryAt has passed, and the next dead item is retried at once. s.mu must
+// be held.
 func (s *subState) testAnswered(items []*itemState) {
 	q := &s.suspects
 	for _, it := range items {
-		if it.dead && !it.returned {
-			q.retryAt = time.Time{} // others may be back as well
-		}
 		it.suspect, it.dead, it.returned = false, false, false
 	}
 	q.queue = slices.DeleteFunc(q.queue, func(it *itemState) bool { return !it.suspect })

@@ -153,6 +153,9 @@ func TestSuspects_HealthyItemsAreCleared(t *testing.T) {
 				} else if x.timeouts() > tc.within {
 					t.Errorf("it took %d timeouts, want at most %d", x.timeouts(), tc.within)
 				}
+				if tc.dead == 0 && x.tests > 2 {
+					t.Errorf("a brief outage took %d tests, want one item and then all others", x.tests)
+				}
 				if left > bound {
 					t.Errorf("%d healthy items are left, want at most %d", left, bound)
 				}
@@ -262,6 +265,71 @@ func TestSuspects_RetriesDuringAnOutage(t *testing.T) {
 	}
 	if len(x.s.suspects.queue) > 0 || !x.now.Equal(due) {
 		t.Errorf("%d suspects are left %v after the first answer", len(x.s.suspects.queue), x.now.Sub(due))
+	}
+}
+
+// TestSuspects_CallsLast: the calls that find out when an outage is over
+// must not be used up right at its beginning, least of all if nothing
+// answers.
+func TestSuspects_CallsLast(t *testing.T) {
+	for _, tc := range []struct{ dead, n, timeouts int }{
+		{1, 1, 100000}, {1, 1000, 30000}, {10, 100, 100}, {50, 1000, 100}, {1000, 1000, 60000},
+	} {
+		x := newSearch(t, tc.n, every(tc.n, tc.dead))
+		x.poll(x.items...)
+		for x.step() {
+		}
+		if x.timeouts() < tc.timeouts {
+			t.Errorf("%d of %d dead: no test is left after %d timeouts, want at least %d", tc.dead, tc.n, x.timeouts(), tc.timeouts)
+		}
+	}
+}
+
+// TestSuspects_DeadItemsTakeTurns: dead items can be on different devices.
+// Each is retried as often as the others, and if one answers, the next is
+// asked at once.
+func TestSuspects_DeadItemsTakeTurns(t *testing.T) {
+	x := newSearch(t, 10, every(10, 3))
+	x.poll(x.items...)
+	for x.left() > 0 {
+		x.step()
+	}
+	turns := map[*itemState]int{}
+	for range 6 {
+		items, _ := x.s.nextTest(x.now)
+		turns[items[0]]++
+		x.step()
+	}
+	for it, n := range turns {
+		if n != 2 {
+			t.Errorf("one of three dead items had %d of 6 turns", n)
+		}
+		delete(x.dead, it)
+	}
+	x.s.suspects.hungInRow = 0 // or all would be read together
+	x.step()
+	back := x.now
+	for len(x.s.suspects.queue) > 0 && x.step() {
+	}
+	if !x.now.Equal(back) {
+		t.Errorf("the others were retried %v after the first had answered", x.now.Sub(back))
+	}
+}
+
+// TestSuspects_NewHangIsLookedIntoAtOnce, however long the wait has become
+// for items that hung before.
+func TestSuspects_NewHangIsLookedIntoAtOnce(t *testing.T) {
+	x := newSearch(t, 100, append(block(50, 50), 60))
+	x.poll(x.items[:50]...)
+	for range 10 {
+		x.step()
+	}
+	if _, due := x.s.nextTest(x.now); due.Sub(x.now) < 100*time.Second {
+		t.Fatalf("the next test is due in %v; this test proves nothing", due.Sub(x.now))
+	}
+	x.poll(x.items[50:]...)
+	if _, due := x.s.nextTest(x.now); due.After(x.now) {
+		t.Errorf("the next test is due in %v, want at once", due.Sub(x.now))
 	}
 }
 
