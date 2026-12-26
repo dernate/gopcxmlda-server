@@ -254,7 +254,14 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			iv.ResultID = ErrorCode{rid}
 		}
 	}
+	// Resolved here, once, because an item may have any number of <Value>
+	// children and of attributes to look for the prefix in.
 	qualifierRaw, hasQualifier := attrValue(start.Attr, xml.Name{Local: "ValueTypeQualifier"})
+	var qualifier QName
+	var qualifierErr error
+	if hasQualifier {
+		qualifier, qualifierErr = resolveQNameIn(d, start.Attr, qualifierRaw)
+	}
 
 	// --- children ---
 	for done := false; !done; {
@@ -278,8 +285,8 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				iv.DiagnosticInfo = &text
 			case "Value":
 				vt := t
-				if hasQualifier {
-					vt.Attr = valueTypeFromQualifier(d, start.Attr, qualifierRaw, vt.Attr)
+				if hasQualifier && qualifierErr == nil {
+					vt.Attr = valueTypeFromQualifier(qualifier, qualifierRaw, vt.Attr)
 				}
 				var v Value
 				if err := v.UnmarshalXML(d, vt); err != nil {
@@ -315,7 +322,11 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	}
 
 	if hasQualifier && iv.Value != nil {
-		if err := applyValueTypeQualifier(iv.Value, qualifierRaw, d, start.Attr); err != nil {
+		err := qualifierErr
+		if err == nil {
+			err = applyValueTypeQualifier(iv.Value, qualifier)
+		}
+		if err != nil {
 			record("ValueTypeQualifier", ErrBadType, err)
 		}
 	}
@@ -348,12 +359,8 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 // It is restricted to qualifiers naming an XSD scalar type this package
 // can decode. A vendor QName, or one naming an array type, stays the
 // decode error it was rather than becoming a silently untyped value.
-func valueTypeFromQualifier(d *xml.Decoder, ivAttrs []xml.Attr, qualifierRaw string, attrs []xml.Attr) []xml.Attr {
+func valueTypeFromQualifier(qn QName, qualifierRaw string, attrs []xml.Attr) []xml.Attr {
 	if _, typed := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "type"}); typed {
-		return attrs
-	}
-	qn, err := resolveQNameIn(d, ivAttrs, qualifierRaw)
-	if err != nil {
 		return attrs
 	}
 	if _, ok := scalarTypesByQName[qn]; !ok {
@@ -366,7 +373,7 @@ func valueTypeFromQualifier(d *xml.Decoder, ivAttrs []xml.Attr, qualifierRaw str
 }
 
 // applyValueTypeQualifier reinterprets v's semantic scalar type per a
-// ValueTypeQualifier attribute value (OQ-12): a dateTime-typed v becomes
+// ValueTypeQualifier attribute, resolved to qn (OQ-12): a dateTime-typed v becomes
 // time or date, and a string-typed v becomes duration, according to the
 // qualifier's local name. Any other qualifier, or a v whose current type
 // doesn't match the expected wire-base type for that qualifier, is left
@@ -382,11 +389,7 @@ func valueTypeFromQualifier(d *xml.Decoder, ivAttrs []xml.Attr, qualifierRaw str
 // so the client could not even tell whether it had. A literal that does
 // not fit the type it is being retyped to is that one item's E_BADTYPE,
 // which is what the caller makes of the error returned here.
-func applyValueTypeQualifier(v *Value, qualifierRaw string, d *xml.Decoder, elemAttrs []xml.Attr) error {
-	qn, err := resolveQNameIn(d, elemAttrs, qualifierRaw)
-	if err != nil {
-		return err
-	}
+func applyValueTypeQualifier(v *Value, qn QName) error {
 	if qn.Space != XSDNamespace {
 		return nil
 	}

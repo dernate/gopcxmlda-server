@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -74,22 +73,34 @@ type prefixScope struct {
 	table *prefixTable
 }
 
-// prefixTable holds every namespace declaration of one document, together
-// with the part of the document it applies to. The key is the prefix, ""
-// for the default namespace; each list is in document order.
+// prefixTable holds what every prefix of one document is bound to, as the
+// places where that changes. The key is the prefix, "" for the default
+// namespace; each list is in document order.
 type prefixTable struct {
-	decls map[string][]prefixDecl
+	bindings map[string][]prefixBinding
 }
 
-// prefixDecl is one namespace declaration. It applies from the end of the
-// start tag that carries it to the end of the matching end tag, given as
-// input offsets of the decoder.
-type prefixDecl struct {
-	uri        string
-	start, end int64
-	// outer is the index of the declaration of the same prefix this one
-	// shadows, -1 if there is none.
-	outer int
+// prefixBinding says what a prefix is bound to from offset on, up to the
+// next entry for it. offset is an input offset of the decoder: the end of a
+// start tag that declares the prefix, or the end of the element's end tag,
+// where the binding around the element applies again.
+type prefixBinding struct {
+	offset int64
+	uri    string
+	bound  bool
+}
+
+// countSteps, if a test has set it, is told how many entries a search over
+// something a client chose the size of has looked at. A request must not be
+// able to make that grow faster than itself, and counting shows it where
+// measuring time would depend on the machine. Every such search in this
+// package reports here; a new one has to as well.
+var countSteps func(n int)
+
+func steps(n int) {
+	if countSteps != nil {
+		countSteps(n)
+	}
 }
 
 // lookup returns the URI prefix is bound to at offset. ok is false if no
@@ -98,19 +109,15 @@ func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) 
 	if prefix == "xml" {
 		return xmlNamespace, true // bound by definition, in every document
 	}
-	decls := t.decls[prefix]
-	// The last declaration that starts at or before offset is the
-	// innermost one, unless its element is closed already. Then only the
-	// declarations around it can still apply: one that is neither around
-	// it nor after it was closed even earlier.
-	i := sort.Search(len(decls), func(i int) bool { return decls[i].start > offset }) - 1
-	for i >= 0 && decls[i].end <= offset {
-		i = decls[i].outer
-	}
+	bindings := t.bindings[prefix]
+	i := sort.Search(len(bindings), func(i int) bool {
+		steps(1)
+		return bindings[i].offset > offset
+	}) - 1
 	if i < 0 {
 		return "", false
 	}
-	return decls[i].uri, true
+	return bindings[i].uri, bindings[i].bound
 }
 
 // decoderScopes associates a *xml.Decoder instance with the prefixScope
@@ -140,10 +147,10 @@ var decoderScopes sync.Map // map[*xml.Decoder]*prefixScope
 // UnmarshalXML can ask its decoder for the offset but not for the elements
 // it is in.
 func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string, error) {
-	table := &prefixTable{decls: map[string][]prefixDecl{}}
-	// innermost is the index of the declaration of a prefix that applies
-	// at the current position; absent if there is none.
-	innermost := map[string]int{}
+	table := &prefixTable{bindings: map[string][]prefixBinding{}}
+	// inScope holds, per prefix, the URIs the open elements bind it to, the
+	// innermost last.
+	inScope := map[string][]string{}
 	d := newDecoder(raw)
 	depth := 0
 	type openElement struct {
@@ -178,15 +185,14 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 			depth--
 			closed := path[len(path)-1]
 			path = path[:len(path)-1]
-			for _, prefix := range slices.Backward(closed.declared) {
-				i := innermost[prefix]
-				decl := &table.decls[prefix][i]
-				decl.end = d.InputOffset()
-				if decl.outer < 0 {
-					delete(innermost, prefix)
-				} else {
-					innermost[prefix] = decl.outer
+			for _, prefix := range closed.declared {
+				outer := inScope[prefix][:len(inScope[prefix])-1]
+				inScope[prefix] = outer
+				b := prefixBinding{offset: d.InputOffset()}
+				if len(outer) > 0 {
+					b.uri, b.bound = outer[len(outer)-1], true
 				}
+				table.bindings[prefix] = append(table.bindings[prefix], b)
 			}
 			continue
 		}
@@ -228,20 +234,18 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 		if maxDepth > 0 && depth > maxDepth {
 			return nil, xml.Name{}, "", fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", maxDepth)
 		}
+		if err := checkUniqueAttrs(se); err != nil {
+			return nil, xml.Name{}, "", err
+		}
 		var declared []string
 		for _, a := range se.Attr {
 			prefix, ok := declaredPrefix(a.Name)
 			if !ok {
 				continue
 			}
-			outer, shadows := innermost[prefix]
-			if !shadows {
-				outer = -1
-			}
-			innermost[prefix] = len(table.decls[prefix])
-			table.decls[prefix] = append(table.decls[prefix], prefixDecl{
-				uri: a.Value, start: d.InputOffset(), end: math.MaxInt64, outer: outer,
-			})
+			inScope[prefix] = append(inScope[prefix], a.Value)
+			table.bindings[prefix] = append(table.bindings[prefix],
+				prefixBinding{offset: d.InputOffset(), uri: a.Value, bound: true})
 			declared = append(declared, prefix)
 		}
 		path = append(path, openElement{local: se.Name.Local, declared: declared})
@@ -250,6 +254,33 @@ func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string,
 		return nil, xml.Name{}, "", errors.New("xmlda: the document has no root element")
 	}
 	return table, op, envNS, nil
+}
+
+// checkUniqueAttrs refuses a start tag that has two attributes of the same
+// name, which encoding/xml lets pass. Such a document is not well-formed
+// (XML 1.0 §3.1), or not namespace-well-formed if the names are equal only
+// once their prefixes are resolved, as they are here (Namespaces in XML 1.0
+// §6.3). It says nothing definite about anything that depends on the
+// attribute, so it is refused as a whole and not item by item.
+func checkUniqueAttrs(se xml.StartElement) error {
+	const few = 16 // up to here comparing each with each is the fastest
+	var seen map[xml.Name]struct{}
+	if len(se.Attr) > few {
+		seen = make(map[xml.Name]struct{}, len(se.Attr))
+	}
+	for i, a := range se.Attr {
+		var dup bool
+		if seen != nil {
+			_, dup = seen[a.Name]
+			seen[a.Name] = struct{}{}
+		} else {
+			dup = slices.ContainsFunc(se.Attr[:i], func(b xml.Attr) bool { return b.Name == a.Name })
+		}
+		if dup {
+			return fmt.Errorf("xmlda: <%s> has two attributes %q", se.Name.Local, a.Name.Local)
+		}
+	}
+	return nil
 }
 
 // encoderScopes associates an *xml.Encoder with the namespace prefixes an
@@ -346,11 +377,13 @@ func declaredPrefix(n xml.Name) (string, bool) {
 // legitimately be bound to the empty URI as an explicit reset — hence the
 // second return value rather than an empty-string sentinel.
 func localPrefixBinding(attrs []xml.Attr, prefix string) (string, bool) {
-	for _, a := range attrs {
+	for i, a := range attrs {
 		if p, ok := declaredPrefix(a.Name); ok && p == prefix {
+			steps(i + 1)
 			return a.Value, true
 		}
 	}
+	steps(len(attrs))
 	return "", false
 }
 
@@ -634,6 +667,7 @@ func isNamespaceDecl(a xml.Attr) bool {
 // hasIdenticalDecl reports whether attrs already binds want's exact
 // prefix to want's exact URI.
 func hasIdenticalDecl(attrs []xml.Attr, want xml.Attr) bool {
+	steps(len(attrs))
 	for _, a := range attrs {
 		if a.Name.Local == want.Name.Local && a.Value == want.Value {
 			return true

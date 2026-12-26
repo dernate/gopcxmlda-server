@@ -15,6 +15,9 @@ import (
 // typed decode reads the first one only, so an empty Envelope followed by
 // something that looks like a request ran a handler without a payload: a
 // nil dereference, logged as a panic and answered as the server's fault.
+//
+// Two attributes of one name are the same kind of error (§3.1), reported
+// the same way: encoding/xml accepts them too.
 func TestServeHTTP_ContentAfterTheEnvelope(t *testing.T) {
 	be, _, reader := newMinimalBackend()
 	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
@@ -30,6 +33,7 @@ func TestServeHTTP_ContentAfterTheEnvelope(t *testing.T) {
 		"junk text":                 valid + `junk`,
 		"text before the envelope":  `junk` + valid,
 		"CDATA after the envelope":  valid + `<![CDATA[x]]>`,
+		"duplicate attribute":       strings.Replace(valid, `ItemName="Item1"`, `ItemName="Item1" ItemName="Item2"`, 1),
 		"no element at all":         `<!-- nothing -->`,
 		"empty body":                ``,
 	} {

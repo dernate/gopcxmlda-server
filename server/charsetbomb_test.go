@@ -5,7 +5,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -50,17 +49,14 @@ func TestServeHTTP_RepeatedEncodingDeclarations_ClientFault(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var resp *http.Response
-			start := time.Now()
 			allocated := allocatedDuring(func() { resp = doPostSOAP(h, body) })
-			elapsed := time.Since(start)
 			if f := decodeFault(t, resp); f == nil || f.Code.Local != "Client" {
 				t.Errorf("got fault %+v, want one with the SOAP Client code", f)
 			}
+			// Allocation stands for time here: what each declaration cost
+			// was a copy of the rest of the document.
 			if limit := uint64(8<<20 + 20*len(body)); allocated > limit {
 				t.Errorf("a %d-byte request allocated %d bytes, want at most %d", len(body), allocated, limit)
-			}
-			if elapsed > 2*time.Second {
-				t.Errorf("a %d-byte request took %v", len(body), elapsed)
 			}
 		})
 	}

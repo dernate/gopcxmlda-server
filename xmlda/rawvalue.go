@@ -107,8 +107,9 @@ func (v *Value) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) 
 
 // checkRawContent verifies that inner, the content of an element that
 // encoding/xml has read, is also well-formed in the points encoding/xml
-// does not check: attributes are unique, every prefix is bound, and no
-// reserved name is redefined.
+// does not check: every prefix is bound, and no reserved name is redefined.
+// That attributes are unique has been checked for the whole document
+// (checkUniqueAttrs).
 //
 // It returns the bindings inner uses but does not declare, as outside
 // reports them for the element around it; nil if there are none.
@@ -155,12 +156,7 @@ func checkRawContent(inner []byte, outside func(prefix string) (string, bool)) (
 		switch t := tok.(type) {
 		case xml.StartElement:
 			var declares []string
-			seen := make(map[xml.Name]struct{}, len(t.Attr))
 			for _, a := range t.Attr {
-				if _, dup := seen[a.Name]; dup {
-					return nil, fmt.Errorf("<%s> has two attributes %q", t.Name.Local, flatName(a.Name).Local)
-				}
-				seen[a.Name] = struct{}{}
 				prefix, ok := declaredPrefix(a.Name)
 				if !ok {
 					continue
@@ -199,9 +195,6 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 	if _, err := check(t.Name); err != nil {
 		return err
 	}
-	// Two attributes written differently are still the same one if their
-	// prefixes mean the same namespace (Namespaces in XML 1.0 §6.3).
-	expanded := make(map[xml.Name]struct{}, len(t.Attr))
 	for _, a := range t.Attr {
 		if _, ok := declaredPrefix(a.Name); ok {
 			continue
@@ -210,12 +203,7 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 		if err != nil {
 			return err
 		}
-		name := xml.Name{Space: uri, Local: a.Name.Local}
-		if _, dup := expanded[name]; dup {
-			return fmt.Errorf("<%s> has two attributes %s", t.Name.Local, QName(name))
-		}
-		expanded[name] = struct{}{}
-		if name.Space == XSINamespace && name.Local == "type" {
+		if uri == XSINamespace && a.Name.Local == "type" {
 			// The one attribute whose VALUE is known to use a prefix. A
 			// binding found here is kept with the value like any other. If
 			// there is none, that is a flaw of the vendor's type and not

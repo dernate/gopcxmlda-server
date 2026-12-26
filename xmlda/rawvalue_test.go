@@ -8,7 +8,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-	"time"
 )
 
 // checkNamespaceWellFormed is the check encoding/xml does not make: names
@@ -170,21 +169,17 @@ func TestRawValue_AcceptedContentIsReemittedWellFormed(t *testing.T) {
 // refused for that one item.
 func TestRawValue_UnrepresentableContentIsBadType(t *testing.T) {
 	for name, tc := range map[string]struct{ attrs, content string }{
-		"duplicate attribute":               {"", `<a k="1" k="2"/>`},
-		"duplicate attribute, two prefixes": {"", `<a xmlns:p="urn:x" xmlns:q="urn:x" p:k="1" q:k="2"/>`},
-		"duplicate, one prefix inherited":   {"", `<a xmlns:p="urn:v" p:k="1" v:k="2"/>`},
-		"duplicate declaration":             {"", `<a xmlns:p="urn:x" xmlns:p="urn:y"/>`},
-		"undeclared element prefix":         {"", `<nope:a/>`},
-		"undeclared attribute prefix":       {"", `<a nope:k="1"/>`},
-		"prefix of a preceding sibling":     {"", `<a xmlns:p="urn:x"/><p:b/>`},
-		"prefix of another item":            {"", `<elsewhere:a/>`},
-		"prefix bound to nothing":           {"", `<a xmlns:p=""/>`},
-		"prefix bound to nothing on Value":  {`xmlns:p=""`, `<p:a/>`},
-		"xml prefix rebound":                {"", `<a xmlns:xml="urn:x"/>`},
-		"prefix for the xml namespace":      {"", `<a xmlns:p="` + xmlNamespace + `"/>`},
-		"element prefix xmlns":              {"", `<xmlns:a/>`},
-		"local name starting with a digit":  {"", `<v:1a/>`},
-		"empty prefix":                      {"", `<:a/>`},
+		"undeclared element prefix":        {"", `<nope:a/>`},
+		"undeclared attribute prefix":      {"", `<a nope:k="1"/>`},
+		"prefix of a preceding sibling":    {"", `<a xmlns:p="urn:x"/><p:b/>`},
+		"prefix of another item":           {"", `<elsewhere:a/>`},
+		"prefix bound to nothing":          {"", `<a xmlns:p=""/>`},
+		"prefix bound to nothing on Value": {`xmlns:p=""`, `<p:a/>`},
+		"xml prefix rebound":               {"", `<a xmlns:xml="urn:x"/>`},
+		"prefix for the xml namespace":     {"", `<a xmlns:p="` + xmlNamespace + `"/>`},
+		"element prefix xmlns":             {"", `<xmlns:a/>`},
+		"local name starting with a digit": {"", `<v:1a/>`},
+		"empty prefix":                     {"", `<:a/>`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			it := decodeVendorItem(t, vendorItem(tc.attrs, tc.content))
@@ -202,39 +197,6 @@ func TestRawValue_UnrepresentableContentIsBadType(t *testing.T) {
 			t.Fatalf("DecodeErr = %v, want E_BADTYPE", it.DecodeErr)
 		}
 	})
-}
-
-// TestRawValue_ManyPrefixesStayLinear guards against looking each prefix
-// up in the list of declarations: 40 000 of them, 1.3 MB of request, took
-// about 5 s of CPU to decode and as much to send back.
-func TestRawValue_ManyPrefixesStayLinear(t *testing.T) {
-	measure := func(n int) time.Duration {
-		var attrs, content strings.Builder
-		for i := range n {
-			fmt.Fprintf(&attrs, `xmlns:p%d="u" `, i)
-			fmt.Fprintf(&content, `<p%d:a/>`, i)
-		}
-		doc := vendorItem(attrs.String(), content.String())
-		best := time.Duration(1<<63 - 1)
-		for range 3 {
-			start := time.Now()
-			it := decodeVendorItem(t, doc)
-			if it.DecodeErr != nil {
-				t.Fatalf("refused: %v", it.DecodeErr)
-			}
-			encodeInResponse(t, *it.Value)
-			best = min(best, time.Since(start))
-		}
-		return best
-	}
-	// Compared with itself, not with the clock, so that a slow machine or
-	// the race detector does not matter: eight times the input takes about
-	// 8 times as long if the work is linear and 64 times if it is not.
-	small, large := measure(5_000), measure(40_000)
-	if large > 24*small {
-		t.Errorf("40 000 prefixes took %v, 5 000 took %v: %.0f times as long for 8 times the input",
-			large, small, float64(large)/float64(small))
-	}
 }
 
 // FuzzRawValue checks the promise of rawvalue.go on arbitrary content: it

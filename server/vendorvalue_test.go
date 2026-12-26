@@ -18,7 +18,7 @@ func TestVendorValue_CannotBreakOtherClientsResponses(t *testing.T) {
 	be, _, reader := newRWBackend(t)
 	healthy := backend.ItemRef{ItemName: "healthy"}
 	reader.Set(healthy, xmlda.NewInt32(7))
-	for _, name := range []string{"lang", "prefixes", "duplicate", "unbound"} {
+	for _, name := range []string{"lang", "prefixes", "unbound"} {
 		reader.Set(backend.ItemRef{ItemName: name}, xmlda.NewString("initial"))
 	}
 	h := newTestHandler(t, be, Config{}, clock.Real{})
@@ -30,7 +30,6 @@ func TestVendorValue_CannotBreakOtherClientsResponses(t *testing.T) {
 		`" xmlns:v="urn:v" xmlns:opc="urn:not-opc" ReturnValuesOnReply="true"><ItemList>` +
 		item("lang", `<a xml:lang="de"/>`) +
 		item("prefixes", `<v:a/><opc:b/>`) +
-		item("duplicate", `<a k="1" k="2"/>`) +
 		item("unbound", `<nope:a/>`) +
 		`</ItemList></Write>` + soapEnvelopeClose
 
@@ -38,7 +37,7 @@ func TestVendorValue_CannotBreakOtherClientsResponses(t *testing.T) {
 	assertUniqueAttrs(t, []byte(raw))
 	written := decodeResponseFrom[xmlda.WriteResponse](t, raw)
 	for name, want := range map[string]xmlda.ErrorCode{
-		"lang": {}, "prefixes": {}, "duplicate": xmlda.ErrBadType, "unbound": xmlda.ErrBadType,
+		"lang": {}, "prefixes": {}, "unbound": xmlda.ErrBadType,
 	} {
 		if got := itemByHandle(t, written.RItemList.Items, name).ResultID; got != want {
 			t.Errorf("writing %q: ResultID %v, want %v", name, got, want)
