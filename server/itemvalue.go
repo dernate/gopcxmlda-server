@@ -62,6 +62,13 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 			diagnosticInfo = reason
 		}
 	}
+	if haveSample && sample.Value.IsValid() && !sample.Value.IsNil() && !valueIsSent(sample) {
+		h.droppedValueWarnOnce.Do(func() {
+			h.log.Warn("an item has a value, but a bad quality with which no value is sent; if it is the last known one, "+
+				"its quality has to be badLastKnownValue (see backend.ItemSample; reported once)",
+				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "quality", string(sample.Quality.QualityField()))
+		})
+	}
 	if opts.ReturnDiagnosticInfoOrDefault() {
 		h.logAlteredText("DiagnosticInfo", diagnosticInfo)
 	}

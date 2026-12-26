@@ -170,3 +170,30 @@ func TestBadQuality_UnsentValueHasNoSay(t *testing.T) {
 		}
 	}
 }
+
+// TestBadQuality_DroppedValueIsLogged: a backend that supplies a last value
+// with the wrong quality has to be able to find out why no client gets it.
+func TestBadQuality_DroppedValueIsLogged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sample backend.ItemSample
+		want   int
+	}{
+		"dropped":        {backend.ItemSample{Value: xmlda.NewString("secret"), Quality: xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)}, 1},
+		"no value":       {backend.ItemSample{Value: xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "int"}), Quality: xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)}, 0},
+		"last known one": {backend.ItemSample{Value: xmlda.NewInt32(1), Quality: xmlda.NewQuality(xmlda.QualityBadLastKnownValue, xmlda.LimitNone, 0), Timestamp: testEpoch}, 0},
+	} {
+		be, _, _ := newMinimalBackend()
+		be.Reader = sampleReader{tc.sample}
+		log := &recordingLogger{}
+		h := newTestHandler(t, be, Config{}, clock.Real{})
+		h.log = log
+		readAndSubscribe(t, h)
+		logged := strings.Join(log.Lines(), "\n")
+		if got := strings.Count(logged, "badLastKnownValue"); got != tc.want {
+			t.Errorf("%s: %d log entries, want %d per handler:\n%s", name, got, tc.want, logged)
+		}
+		if tc.want > 0 && (!strings.HasPrefix(logged, "WARN") || !strings.Contains(logged, "x") || strings.Contains(logged, "secret")) {
+			t.Errorf("%s: want a warning with the item and without the value:\n%s", name, logged)
+		}
+	}
+}

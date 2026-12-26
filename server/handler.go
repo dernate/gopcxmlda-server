@@ -62,6 +62,9 @@ type Handler struct {
 	// timestampWarnOnce does the same for items without a timestamp: a
 	// backend that sets none does so for each item, on every request.
 	timestampWarnOnce sync.Once
+	// droppedValueWarnOnce does the same for values that are not sent
+	// because of their quality.
+	droppedValueWarnOnce sync.Once
 	// created stands in for a StartTime the backend does not report.
 	created time.Time
 	// invalidState holds the undefined ServerState the backend last
