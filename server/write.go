@@ -108,7 +108,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	} else {
 		// An item with no <Value> element (it.Value == nil, REQ-WRITE-003
 		// requires one) can never be sent to the backend — it is excluded
-		// from writeItems and resolved to E_BADTYPE directly, rather than
+		// from writeItems and gets its result here, rather than
 		// dereferencing a nil pointer. origIdx maps each writeItems slot
 		// back to its position in req.ItemList.Items/results.
 		writeItems := make([]backend.WriteRequestItem, 0, len(req.ItemList.Items))
@@ -126,8 +126,18 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 				}
 				continue
 			}
+			// backend.WriteRequestItem always has a value, so writing the
+			// quality or the timestamp alone is a combination this server
+			// does not support: E_NOTSUPPORTED (§3.4.1, p.52). An item with
+			// nothing at all to write is malformed. A Value that is
+			// xsi:nil is supplied, and goes to the backend like any other;
+			// E_BADTYPE is its answer if the item cannot be null.
 			if it.Value == nil {
-				results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrBadType}
+				results[i].ResultID = xmlda.ErrBadType
+				if it.Quality != nil || it.Timestamp != nil {
+					results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrNotSupported,
+						DiagnosticInfo: "nothing was written: writing a quality or a timestamp without a value is not supported"}
+				}
 				continue
 			}
 			wi := backend.WriteRequestItem{Ref: refs[i], Value: *it.Value, Timestamp: it.Timestamp}

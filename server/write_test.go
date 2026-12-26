@@ -342,3 +342,55 @@ func TestHandleWrite_SuccessfulAckStatesNoQuality(t *testing.T) {
 		}
 	})
 }
+
+// TestHandleWrite_WhatAnItemSupplies: "If a client attempts to write any
+// value, quality, timestamp combination and the server does not support the
+// requested combination (which could be a single quantity such as just
+// timestamp), then the server will not perform any write and will return
+// the E_NOTSUPPORTED error code" (§3.4.1, p.52). An item with none of the
+// three breaks "One or more Value are always supplied" and stays
+// E_BADTYPE. A nil value is a value ("typically 0 or a Null string"):
+// whether the item can take it is the backend's to say.
+func TestHandleWrite_WhatAnItemSupplies(t *testing.T) {
+	const quality, timestamp = `<Quality QualityField="bad"/>`, `Timestamp="2024-05-01T12:00:00Z"`
+	for name, tc := range map[string]struct {
+		attr, content string
+		want          xmlda.ErrorCode
+		nilType       string // of the value that reaches the backend, "" if none does
+	}{
+		"quality only":          {"", quality, xmlda.ErrNotSupported, ""},
+		"timestamp only":        {timestamp, "", xmlda.ErrNotSupported, ""},
+		"quality and timestamp": {timestamp, quality, xmlda.ErrNotSupported, ""},
+		"nothing":               {"", "", xmlda.ErrBadType, ""},
+		"nil":                   {"", `<Value xsi:nil="true"/>`, xmlda.ErrorCode{}, "anyType"},
+		"nil of a type":         {"", `<Value xsi:type="xsd:string" xsi:nil="true"/>`, xmlda.ErrorCode{}, "string"},
+		"nil with bad quality":  {timestamp, `<Value xsi:type="xsd:string" xsi:nil="true"/>` + quality, xmlda.ErrorCode{}, "string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var written []backend.WriteRequestItem
+			be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+				Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+					written = append(written, items...)
+					return make(writeResults, len(items)), nil
+				})}
+			h := newTestHandler(t, be, Config{}, nil)
+			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false", "",
+				writeItem("ok", intValue)+`<Items ItemName="A" ClientItemHandle="A" `+tc.attr+`>`+tc.content+`</Items>`))).RItemList.Items
+			if id := itemByHandle(t, got, "A").ResultID; id != tc.want {
+				t.Errorf("ResultID %v, want %v", id, tc.want)
+			}
+			if id := itemByHandle(t, got, "ok").ResultID; !id.IsZero() {
+				t.Errorf("the other item got %v", id)
+			}
+			if tc.nilType == "" {
+				if len(written) != 1 {
+					t.Errorf("%d items reached the backend, want the other one only", len(written))
+				}
+				return
+			}
+			if len(written) != 2 || !written[1].Value.IsNil() || written[1].Value.TypeName().Local != tc.nilType {
+				t.Errorf("the backend got %+v, want a nil %s", written, tc.nilType)
+			}
+		})
+	}
+}
