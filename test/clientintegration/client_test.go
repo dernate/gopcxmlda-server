@@ -597,3 +597,45 @@ func TestIntegration_RealClientStillWorksEndToEnd(t *testing.T) {
 		t.Fatalf("SubscriptionCancel: %v", err)
 	}
 }
+
+// writeOnlyBackend answers every read with E_WRITEONLY.
+type writeOnlyBackend struct{ *memorybackend.Backend }
+
+func (writeOnlyBackend) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out := make([]backend.Result[backend.ItemSample], len(items))
+	for i := range out {
+		out[i].ResultID = xmlda.ErrWriteOnly
+	}
+	return out, nil
+}
+
+// TestRealClient_WriteOnlyItem: the empty Value of a write-only item,
+// <Value xsi:nil="true"/>, has no xsi:type for a client to go by. It must
+// not cost it the ResultID.
+func TestRealClient_WriteOnlyItem(t *testing.T) {
+	be := memorybackend.New()
+	t.Cleanup(be.Close)
+	h, err := server.New(server.Deps{Backend: backend.Backend{Status: be, Reader: writeOnlyBackend{be}, Writer: be}}, server.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &gopcxmlda.Server{Url: u, LocaleID: "en-US", Timeout: 10 * time.Second}
+
+	var request string
+	var handles []string
+	got, err := client.Read(context.Background(), []gopcxmlda.TItem{{ItemName: "Demo/Temperature"}}, &request, &handles, "", clientOptions())
+	// The client returns the response along with an error for the code.
+	if err != nil && !strings.Contains(err.Error(), "E_WRITEONLY") {
+		t.Fatalf("Read: %v", err)
+	}
+	items := got.Response.ItemList.Items
+	if len(items) != 1 || !strings.HasSuffix(items[0].Error, "E_WRITEONLY") || items[0].Value.Value != nil {
+		t.Errorf("got %+v, want E_WRITEONLY and no value", items)
+	}
+}

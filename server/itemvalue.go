@@ -52,6 +52,9 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 	return buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
 }
 
+// nilValue is <Value xsi:nil="true"/>, an absent value of no stated type.
+var nilValue = xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})
+
 // buildItemValue constructs the wire ItemValue for one item's outcome,
 // applying the quality-driven Value/Timestamp presence rule
 // (xmlda.ResolveValuePresence) and the RequestOptions gating for
@@ -97,6 +100,19 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 		// <Items ResultID="E_UNKNOWNITEMNAME"><Quality QualityField="bad"/></Items>.
 		bad := xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)
 		iv.Quality = &bad
+		if resultID == xmlda.ErrWriteOnly {
+			// "If an item is write-only the server will return E_WRITEONLY
+			// ... The response will provide an empty value element and its
+			// type will be xsi:nil" (§3.3.2, p.49; the same for Write,
+			// p.52). A backend that declares the item's type in a nil
+			// Value has it passed on; a value it has no business
+			// returning is not.
+			v := nilValue
+			if declared := sample.Value; declared.IsValid() && declared.IsNil() && checkEncodable(declared) == nil {
+				v = declared
+			}
+			iv.Value = &v
+		}
 		return iv
 	}
 	q := sample.Quality

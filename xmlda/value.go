@@ -409,6 +409,9 @@ func NewNil(typeName QName) Value {
 // declaring it should report, shared by NewNil and the xsi:nil decode
 // branch in unmarshalXML.
 func decodeNilKind(typeName QName) (Kind, ScalarType) {
+	if typeName == (QName{XSDNamespace, "anyType"}) {
+		return KindUnknown, TypeAnyType // as for a nil without a type
+	}
 	if et, ok := arrayElemTypesByQName[typeName]; ok {
 		return KindArray, et
 	}
@@ -1830,8 +1833,17 @@ func (v Value) marshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if v.kind == KindUnknown && !v.isNil {
 		return v.marshalUnknown(e, start)
 	}
+	// A nil xsd:anyType is written without the type, which says nothing:
+	// <Value xsi:nil="true"/>, the form it is also read from.
 	base := append([]xml.Attr{}, start.Attr...)
-	start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
+	if v.isNil && v.typeName == (QName{XSDNamespace, "anyType"}) {
+		if _, inherited := ancestorPrefix(e, XSINamespace); !inherited {
+			base = mergeAttrs(base, xml.Attr{Name: xml.Name{Local: "xmlns:xsi"}, Value: XSINamespace})
+		}
+		start.Attr = base
+	} else {
+		start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
+	}
 	if v.isNil {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xsi:nil"}, Value: "true"})
 		if err := e.EncodeToken(start); err != nil {

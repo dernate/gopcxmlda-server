@@ -13,8 +13,9 @@ import (
 type writtenValue struct {
 	sample backend.ItemSample
 	have   bool
-	// code qualifies the value; the result of the write comes first. It is
-	// a success code.
+	// code qualifies the value. It is a success code, which the result of
+	// the write takes precedence over, or E_WRITEONLY, which replaces that
+	// result.
 	code xmlda.ErrorCode
 	// problem says why there is no value although there should be one.
 	problem string
@@ -33,7 +34,10 @@ type writtenValue struct {
 // the Write fails."
 //
 // Nothing that goes wrong here changes the result of a write. The items are
-// written by now, and a client told otherwise would write them again.
+// written by now, and a client told otherwise would write them again. The
+// E_WRITEONLY of a write-only item is not such a case: it means that the
+// value "may not be read from or returned as part of a write response"
+// (§3.1.9, p.38), and p.52 requires it.
 func (h *Handler) valuesAfterWrite(ctx context.Context, refs []backend.ItemRef, written []xmlda.ItemValue, results []backend.Result[backend.WriteOutcome]) []writtenValue {
 	values := make([]writtenValue, len(results))
 	var reqs []backend.ReadRequestItem
@@ -80,6 +84,11 @@ func (h *Handler) readBack(ctx context.Context, reqs []backend.ReadRequestItem) 
 	for i, res := range checkedResults(h, "Write", results, len(reqs)) {
 		if hasUsableValue(res.ResultID) {
 			values[i] = writtenValue{sample: res.Value, have: true, code: res.ResultID}
+			continue
+		}
+		if res.ResultID == xmlda.ErrWriteOnly {
+			values[i] = writtenValue{sample: res.Value, code: res.ResultID,
+				problem: joinDiagnostics("the item was written, but is write-only", res.DiagnosticInfo)}
 			continue
 		}
 		if failed++; failed == 1 {

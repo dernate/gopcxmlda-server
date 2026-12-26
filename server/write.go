@@ -206,11 +206,21 @@ func (r writeReply) response() xmlda.WriteResponse {
 		if resultID.IsZero() && res.Value.Clamped {
 			resultID = xmlda.SuccessClamp
 		}
-		if resultID.IsZero() {
+		diagnostic := joinDiagnostics(res.DiagnosticInfo, v.problem)
+		if v.code == xmlda.ErrWriteOnly && !resultID.IsZero() {
+			// An item has one ResultID, and this one is prescribed.
+			diagnostic = joinDiagnostics("the write itself resulted in "+resultID.Local, diagnostic)
+		}
+		if resultID.IsZero() || v.code == xmlda.ErrWriteOnly {
 			resultID = v.code
 		}
 		iv := buildItemValue(r.refs[i], r.req.ItemList.Items[i].ClientItemHandle, v.sample, v.have, resultID,
-			joinDiagnostics(res.DiagnosticInfo, v.problem), r.req.Options)
+			diagnostic, r.req.Options)
+		if r.values == nil {
+			// "The Value element is only present if ReturnValuesOnReply
+			// was True" (§3.4.2, p.54), not even a nil one.
+			iv.Value = nil
+		}
 		if r.values == nil && !resultID.IsError() {
 			// A Write the client did not ask values back from carries no
 			// value, so it has no quality to state either. The explicit

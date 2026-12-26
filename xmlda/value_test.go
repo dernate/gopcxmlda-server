@@ -1356,3 +1356,37 @@ func TestStringArray_NullElements(t *testing.T) {
 		t.Error("NullableStrings of an ArrayOfInt succeeded")
 	}
 }
+
+// TestValue_NilWithoutType: <Value xsi:nil="true"/>, what the
+// specification calls a value whose "type will be xsi:nil" (§3.3.2, p.49),
+// is written in the form it is read from. A nil of a real type keeps it.
+func TestValue_NilWithoutType(t *testing.T) {
+	type doc struct {
+		Value Value
+	}
+	for name, tc := range map[string]struct {
+		v    Value
+		want string
+	}{
+		"no type": {NewNil(QName{XSDNamespace, "anyType"}), `<Value xsi:nil="true"></Value>`},
+		"int":     {NewNil(QName{XSDNamespace, "int"}), `<Value xmlns:xsd="` + XSDNamespace + `" xsi:type="xsd:int" xsi:nil="true"></Value>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const xsi = ` xmlns:xsi="` + XSINamespace + `"`
+			raw, err := xml.Marshal(doc{tc.v})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Replace(string(raw), xsi, "", 1); got != `<doc>`+tc.want+`</doc>` {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+			var back doc
+			if err := Decode([]byte(strings.Replace(strings.Replace(string(raw), xsi, "", 1), `<doc>`, `<doc`+xsi+`>`, 1)), &back); err != nil || !back.Value.Equal(tc.v) {
+				t.Errorf("read back as %+v (%v), want the same", back.Value, err)
+			}
+			if !strings.Contains(string(raw), xsi) {
+				t.Errorf("xsi is not declared: %s", raw)
+			}
+		})
+	}
+}

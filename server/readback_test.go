@@ -304,3 +304,80 @@ func TestHandleWrite_ResponseTooLarge(t *testing.T) {
 		}
 	})
 }
+
+// TestWriteOnlyItem_HasANilValue: for an item that is write-only "the
+// server will return E_WRITEONLY in the response for this item. The
+// response will provide an empty value element and its type will be
+// xsi:nil" — in the same words for Read (§3.3.2, p.49) and Write (§3.4.1,
+// p.52). For the Write that is not a failure: E_WRITEONLY says that the
+// value "may not be ... returned as part of a write response" (p.38).
+func TestWriteOnlyItem_HasANilValue(t *testing.T) {
+	written := 0
+	typed := xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"})
+	be := backend.Backend{Status: newTestStatus(),
+		Reader: funcReader(func(_ context.Context, items []backend.ReadRequestItem) (readResults, error) {
+			out := make(readResults, len(items))
+			for i, it := range items {
+				out[i].ResultID = xmlda.ErrWriteOnly
+				if it.Ref.ItemName == "typed" {
+					out[i].Value.Value = typed
+				}
+				if it.Ref.ItemName == "value" { // must not get out
+					out[i].Value = goodSample(xmlda.NewInt32(5))
+				}
+			}
+			return out, nil
+		}),
+		Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+			written += len(items)
+			out := make(writeResults, len(items))
+			for i, it := range items {
+				out[i].Value.Clamped = it.Ref.ItemName == "typed"
+			}
+			return out, nil
+		})}
+	h := newTestHandler(t, be, Config{}, nil)
+	items := func(content string) string {
+		return writeItem("plain", content) + writeItem("typed", content) + writeItem("value", content)
+	}
+	check := func(op, raw string, got []xmlda.ItemValue, errs xmlda.Errors) {
+		t.Helper()
+		for _, iv := range got {
+			if iv.ResultID != xmlda.ErrWriteOnly || iv.Value == nil || !iv.Value.IsNil() || iv.Quality == nil || !iv.Quality.IsBad() {
+				t.Errorf("%s: %s is %+v, want E_WRITEONLY, a nil Value and bad quality", op, iv.ClientItemHandle, iv)
+			}
+		}
+		if n := strings.Count(raw, `<Value xsi:nil="true"></Value>`); n != 2 {
+			t.Errorf("%s: %d empty values of type xsi:nil, want 2:\n%s", op, n, raw)
+		}
+		if !strings.Contains(raw, `<Value xsi:type="xsd:double" xsi:nil="true"></Value>`) {
+			t.Errorf("%s: the type the backend declared is gone:\n%s", op, raw)
+		}
+		if len(errs) != 1 || errs[0].ID != xmlda.ErrWriteOnly {
+			t.Errorf("%s: Errors %+v, want E_WRITEONLY", op, errs)
+		}
+	}
+	raw := readBody(t, postSOAP(t, h, opElement("Read", "", `<ItemList>`+items("")+`</ItemList>`)))
+	read := decodeResponseFrom[xmlda.ReadResponse](t, raw)
+	check("Read", raw, read.RItemList.Items, read.Errors)
+
+	raw = readBody(t, postSOAP(t, h, writeBody("true", diagOptions, items(intValue))))
+	write := decodeResponseFrom[xmlda.WriteResponse](t, raw)
+	check("Write", raw, write.RItemList.Items, write.Errors)
+	if written != 3 {
+		t.Errorf("%d items written, want 3", written)
+	}
+	// The code of the write has no place left but this one.
+	for handle, want := range map[string]string{"plain": "was written", "typed": "S_CLAMP"} {
+		if d := deref(itemByHandle(t, write.RItemList.Items, handle).DiagnosticInfo); !strings.Contains(d, want) {
+			t.Errorf("Write: DiagnosticInfo of %s is %q, want it to say %q", handle, d, want)
+		}
+	}
+
+	// "The Value element is only present if ReturnValuesOnReply was True."
+	be.Writer = outcomeWriter{backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrWriteOnly}}
+	raw = readBody(t, postSOAP(t, newTestHandler(t, be, Config{}, nil), writeBody("false", "", items(intValue))))
+	if strings.Contains(raw, "<Value") {
+		t.Errorf("a Value that was not asked for: %s", raw)
+	}
+}
