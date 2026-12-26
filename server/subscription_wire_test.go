@@ -295,6 +295,45 @@ func TestHandleSubscribe_ImpossibleReqTypeRejectsTheItem(t *testing.T) {
 	}
 }
 
+// TestHandleSubscribe_UntypedNilDoesNotDecideReqType: an item that has no
+// value yet, and whose data type is not known either, cannot be told to be
+// inconvertible. It is subscribed, and the ReqType is judged by the values
+// that come.
+func TestHandleSubscribe_UntypedNilDoesNotDecideReqType(t *testing.T) {
+	fake := clocktest.New(testEpoch)
+	r := newTestReader()
+	ref := backend.ItemRef{ItemName: "Item1"}
+	r.Set(ref, xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"}))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, fake)
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Subscribe xmlns="`+xmlda.Namespace+
+		`" xmlns:xsd="`+xmlda.XSDNamespace+`" ReturnValuesOnReply="true"><ItemList>`+
+		`<Items ItemName="Item1" ClientItemHandle="c" ReqType="xsd:int" RequestedSamplingRate="1000"/></ItemList></Subscribe>`+soapEnvelopeClose))
+	if sub.ServerSubHandle == "" || len(sub.RItemList.Items) != 1 || !sub.RItemList.Items[0].ItemValue.ResultID.IsZero() {
+		t.Fatalf("got %+v, want the item subscribed without an error", sub)
+	}
+
+	for _, step := range []struct {
+		value xmlda.Value
+		want  xmlda.ErrorCode
+	}{
+		{xmlda.NewString("text"), xmlda.ErrBadType},
+		{xmlda.NewInt16(5), xmlda.ErrorCode{}},
+	} {
+		r.Set(ref, step.value)
+		fake.Advance(time.Second)
+		_, got := refresh(t, h, sub.ServerSubHandle, false)
+		if len(got.RItemList) != 1 || len(got.RItemList[0].Items) != 1 {
+			t.Fatalf("value %v: got %+v, want one entry", step.value, got.RItemList)
+		}
+		iv := got.RItemList[0].Items[0]
+		if iv.ResultID != step.want || (iv.Value == nil) != step.want.IsError() {
+			t.Errorf("value %v: got %+v, want result %v", step.value, iv, step.want)
+		} else if iv.Value != nil && iv.Value.Type() != xmlda.TypeInt {
+			t.Errorf("value %v was delivered as %v, want the requested int", step.value, iv.Value.Type())
+		}
+	}
+}
+
 // TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry pins §3.6.2 (p. 65):
 // "OPCError elements are only present if Item Elements contain result codes
 // or if 1 or more ServerSubHandles were invalid."

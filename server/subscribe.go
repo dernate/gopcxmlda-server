@@ -40,8 +40,12 @@ func msInt32(d time.Duration) int32 {
 // subscribed, reports the condition for that value, and delivers the next
 // one that fits.
 func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
-	if !v.IsValid() {
-		return true // the backend declared no data type to judge by
+	if !v.IsValid() || v.IsNil() && v.TypeName().Local == "anyType" {
+		// The backend declared no data type to judge by. §3.5.2 (p. 60) has
+		// an item rejected for "error conditions" that were detected; not
+		// knowing the type is none. applyReqType judges each value as it
+		// comes.
+		return true
 	}
 	if _, ok := coerceToReqType(v, reqType); ok {
 		return true
