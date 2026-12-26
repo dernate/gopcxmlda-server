@@ -7,10 +7,11 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// coerceToReqType attempts to convert v to the scalar type named by
-// reqType (Read's optional per-item ReqType, REQ-TYPE-006). A nil reqType,
-// or one naming "anyType" (or the zero QName), means no coercion is
-// requested — v's own canonical type is returned unchanged.
+// coerceToReqType attempts to convert v to the type named by reqType
+// (Read's and Subscribe's optional ReqType, REQ-TYPE-006). A nil reqType,
+// the zero QName (a blank attribute), or one naming "anyType" means no
+// coercion is requested — v is returned unchanged, as it is if reqType
+// names the type v already has.
 //
 // This implements numeric-to-numeric coercion with explicit range
 // checking; any other conversion (including anything involving array or
@@ -19,6 +20,11 @@ import (
 // false return to E_BADTYPE (REQ-WRITE-004/REQ-READ per §3.1.3).
 func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if reqType == nil || reqType.IsZero() || reqType.Local == "anyType" {
+		return v, true
+	}
+	// The type the value already has needs no conversion, whichever type
+	// that is: an array, a quality and a vendor's own type included.
+	if *reqType == v.TypeName() {
 		return v, true
 	}
 	// ReqType is an xsd:QName, so its namespace is part of its identity.
@@ -34,9 +40,6 @@ func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	target := xmlda.ScalarType(reqType.Local)
 	if v.Kind() != xmlda.KindScalar {
 		return xmlda.Value{}, false
-	}
-	if target == v.Type() {
-		return v, true
 	}
 	// Integer-to-integer coercions go through exact integer arithmetic,
 	// never float64: float64 only represents integers exactly up to 2^53,
