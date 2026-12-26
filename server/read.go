@@ -36,6 +36,17 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Read request"))
 		return
 	}
+	if h.rejectOverlongOptions(w, doc, "Read", req.Options,
+		clientString{field: "ItemPath", value: deref(req.Params.ItemPath)},
+		clientString{field: "ItemPath", value: deref(req.ItemList.Params.ItemPath)}) {
+		return
+	}
+	for i := range req.ItemList.Items {
+		it := &req.ItemList.Items[i]
+		if it.DecodeErr == nil {
+			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle)
+		}
+	}
 
 	// An item whose own attributes could not be interpreted is never sent
 	// to the backend: it resolves to a per-item ResultID directly
@@ -141,5 +152,5 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
 }

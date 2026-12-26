@@ -18,6 +18,12 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 	}
 	req := env.Body.Content
 
+	if h.rejectOverlong(w, doc, "GetStatus",
+		clientString{field: "ClientRequestHandle", value: req.ClientRequestHandle},
+		clientString{field: "LocaleID", value: req.LocaleID}) {
+		return
+	}
+
 	// ServeHTTP fetched the status with locale "" — it had to, since the
 	// request body (and with it the client's LocaleID) was not yet decoded
 	// at that point. StatusInfo and VendorInfo are specified as
@@ -69,5 +75,5 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 			SupportedInterfaceVersions: []string{xmlda.InterfaceVersion10},
 		},
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
 }

@@ -32,6 +32,39 @@ type Config struct {
 	// MaxRequestBodyBytes bounds the size of an incoming HTTP request
 	// body, enforced via http.MaxBytesReader before any XML parsing.
 	MaxRequestBodyBytes int64
+	// MaxIdentifierLength bounds, in bytes, each string a client sends
+	// that the server stores, passes to the backend as an identifier, or
+	// repeats in its reply: ItemPath, ItemName, ClientItemHandle,
+	// ClientRequestHandle, LocaleID and property names (local name and
+	// namespace each).
+	//
+	// MaxRequestBodyBytes does not cover this. An ItemPath given once on
+	// <ItemList> is inherited by every item and, with ReturnItemPath, sent
+	// back once per item, so a 121 KB Read produced a 500 MB response; and
+	// a subscription keeps each item's strings for as long as it lives.
+	//
+	// An over-long string belonging to one item fails that item
+	// (E_INVALIDITEMNAME, E_INVALIDITEMPATH, or E_OUTOFMEMORY for its
+	// ClientItemHandle); one belonging to the whole request fails the
+	// request. A ServerSubHandle needs no limit: one this server did not
+	// issue is an invalid handle whatever its length. Zero applies the
+	// built-in default (1024); a negative value explicitly requests no
+	// limit.
+	MaxIdentifierLength int
+	// MaxResponseBytes bounds the size of an encoded response, enforced
+	// while it is being encoded into memory: a reply that would exceed it
+	// is abandoned at that point, logged, and answered with an
+	// E_OUTOFMEMORY fault.
+	//
+	// It is the backstop for everything the other limits do not describe,
+	// above all what the backend contributes — large arrays, long
+	// diagnostic texts, many properties on many elements. It applies after
+	// the operation has run, so a Write answered this way HAS been
+	// carried out, and buffered changes a SubscriptionPolledRefresh
+	// collected are gone; set it well above the largest reply the
+	// deployment legitimately produces. Zero applies the built-in default
+	// (32 MiB); a negative value explicitly requests no limit.
+	MaxResponseBytes int64
 	// MaxElementDepth bounds how deeply a request document may nest its
 	// elements, checked on the first tokenizer pass — before any protocol
 	// limit, all of which apply only after a full decode.
@@ -311,6 +344,12 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.MaxRequestBodyBytes <= 0 {
 		c.MaxRequestBodyBytes = 4 << 20 // 4 MiB
+	}
+	if c.MaxIdentifierLength == 0 {
+		c.MaxIdentifierLength = 1024
+	}
+	if c.MaxResponseBytes == 0 {
+		c.MaxResponseBytes = 32 << 20 // 32 MiB
 	}
 	if c.MaxElementDepth == 0 {
 		c.MaxElementDepth = xmlda.DefaultMaxElementDepth

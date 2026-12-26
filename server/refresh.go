@@ -26,6 +26,9 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
 	}
+	if h.rejectOverlongOptions(w, doc, "SubscriptionPolledRefresh", req.Options) {
+		return
+	}
 	holdTime, code, bad := h.resolveHoldTime(req.HoldTime, now)
 	if bad {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "invalid_hold_time")
@@ -116,7 +119,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		RItemList:               rItemLists,
 		Errors:                  buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
 }
 
 // resolveHoldTime validates a requested HoldTime and returns the hold

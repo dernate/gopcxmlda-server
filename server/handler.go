@@ -618,6 +618,10 @@ const polledRefreshGrace = 5 * time.Second
 // as encoded to: Encode flushes on its own, but Close is what reports an
 // element left unclosed, and that too must surface as a fault rather
 // than as a truncated body.
+// The buffer is bounded by maxBytes (Config.MaxResponseBytes; <= 0 means
+// no limit). No limit on the request alone can do that job: list-level
+// parameters are repeated per item, and properties multiply with elements.
+//
 // It reports whether the response actually reached the client. An encode
 // failure is also logged: without that, a whole operation's result
 // collapses into an opaque E_FAIL with nothing anywhere naming the
@@ -627,7 +631,7 @@ const polledRefreshGrace = 5 * time.Second
 // state before writing (handleSubscribe, which by then holds a live
 // subscription the client is about to be told about) roll that state back
 // instead of leaving it stranded.
-func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, version soap.Version, resp T) bool {
+func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, maxBytes int64, version soap.Version, resp T) bool {
 	// The three namespaces every response element references are declared
 	// once, on the Envelope, and the payload is told so. Each element
 	// declaring its own is correct XML and is what keeps a standalone
@@ -640,13 +644,24 @@ func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, version s
 		byPrefix[prefix] = uri
 	}
 	env := soap.Envelope[T]{Version: version, Body: soap.Body[T]{Content: &resp}, ExtraNamespaces: byPrefix}
-	var buf bytes.Buffer
-	buf.WriteString(xml.Header)
-	enc := xml.NewEncoder(&buf)
+	out := &limitedBuffer{limit: maxBytes}
+	out.buf.WriteString(xml.Header)
+	enc := xml.NewEncoder(out)
 	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
 	err := enc.Encode(env)
 	if err == nil {
 		err = enc.Close()
+	}
+	if out.exceeded {
+		// E_OUTOFMEMORY, the code every other limit of this server uses
+		// and one that is in the "Faults" table of every operation: the
+		// request was understood, the server declines the resources its
+		// reply would take (§2.6: an operation that fails entirely is
+		// answered with a fault and no other results).
+		log.Error("the response exceeds Config.MaxResponseBytes; replying with a fault instead",
+			"responseType", fmt.Sprintf("%T", resp), "limit", maxBytes)
+		writeFault(w, version, limitExceededFault("the response would exceed the size this server is configured to send"))
+		return false
 	}
 	if err != nil {
 		log.Error("encoding the response failed; replying with a fault instead",
@@ -656,7 +671,7 @@ func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, version s
 	}
 	w.Header().Set("Content-Type", version.ContentType())
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(out.buf.Bytes())
 	return true
 }
 
@@ -676,6 +691,11 @@ func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, version s
 // does it: WriteHeader cannot be taken back, so an encode failure partway
 // through must not reach the client as a truncated fault body.
 func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
+	if f != nil && len(f.Text) > maxFaultTextLen {
+		short := *f
+		short.Text = truncateText(f.Text, maxFaultTextLen)
+		f = &short
+	}
 	env := soap.Envelope[struct{}]{Version: version, Body: soap.Body[struct{}]{Fault: f}}
 	var buf bytes.Buffer
 	buf.WriteString(xml.Header)

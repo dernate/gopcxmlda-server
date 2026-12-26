@@ -35,6 +35,16 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Write request"))
 		return
 	}
+	if h.rejectOverlongOptions(w, doc, "Write", req.Options,
+		clientString{field: "ItemPath", value: deref(req.ItemList.Params.ItemPath)}) {
+		return
+	}
+	for i := range req.ItemList.Items {
+		it := &req.ItemList.Items[i]
+		if it.DecodeErr == nil {
+			it.DecodeErr = h.itemIdentifierError(it.ItemName, it.ItemPath, it.ClientItemHandle)
+		}
+	}
 
 	now := h.clk.Now()
 	readOnly := h.cfg.ReadOnly || h.backend.Writer == nil
@@ -194,5 +204,5 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
 }

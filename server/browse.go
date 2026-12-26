@@ -48,6 +48,15 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		writeFault(w, soapVersion(doc), limitExceededFault("too many property names in one Browse request"))
 		return
 	}
+	// Unlike Read, Write and Subscribe, Browse addresses one item with the
+	// whole request, and §3.8.2 lists the two item codes among its faults.
+	if h.rejectOverlong(w, doc, "Browse", append(propertyNameStrings(req.PropertyNames),
+		clientString{field: "ItemName", value: req.ItemName, code: xmlda.ErrInvalidItemName},
+		clientString{field: "ItemPath", value: deref(req.ItemPath), code: xmlda.ErrInvalidItemPath},
+		clientString{field: "ClientRequestHandle", value: req.ClientRequestHandle},
+		clientString{field: "LocaleID", value: req.LocaleID})...) {
+		return
+	}
 
 	ref := backend.ItemRef{ItemName: req.ItemName}
 	if req.ItemPath != nil {
@@ -156,7 +165,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		Elements:          elements,
 		Errors:            buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(w, h.log, h.cfg.MaxResponseBytes, soapVersion(doc), resp)
 }
 
 // toItemProperty converts a backend.Property to the wire xmlda.ItemProperty
