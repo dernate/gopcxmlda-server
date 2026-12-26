@@ -226,3 +226,71 @@ func TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality(t *testing.T) {
 		}
 	}
 }
+
+// TestHandleSubscribe_ImpossibleReqTypeRejectsTheItem pins §3.5.2 (p. 60):
+// E_BADTYPE is one of Subscribe's item codes, "error conditions … are
+// detected by the server, then Item Elements will be returned", and "if all
+// items are rejected … no subscription will be created and an empty string
+// will be returned as ServerSubHandle". The check used to happen after the
+// subscription had been created, and not at all without ReturnValuesOnReply.
+func TestHandleSubscribe_ImpossibleReqTypeRejectsTheItem(t *testing.T) {
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "Str"}, xmlda.NewString("text"))
+	r.Set(backend.ItemRef{ItemName: "Int"}, xmlda.NewInt32(70000))
+	r.Set(backend.ItemRef{ItemName: "NoValueYet"}, xmlda.NewNil(xmlda.NewInt32(0).TypeName()))
+
+	item := func(name, reqType string) string {
+		return `<Items ItemName="` + name + `" ClientItemHandle="` + name + `" ReqType="` + reqType + `"/>`
+	}
+	for _, tc := range []struct {
+		name  string
+		items string
+		// rejected and subscribed are ClientItemHandles.
+		rejected, subscribed []string
+	}{
+		{"wrong kind of type", item("Str", "xsd:int"), []string{"Str"}, nil},
+		{"unknown type", item("Int", "xsd:nosuch"), []string{"Int"}, nil},
+		{"unknown type, no value yet", item("NoValueYet", "xsd:nosuch"), []string{"NoValueYet"}, nil},
+		{"one of two", item("Str", "xsd:int") + item("Int", "xsd:double"), []string{"Str"}, []string{"Int"}},
+		{"possible, no value yet", item("NoValueYet", "xsd:double"), nil, []string{"NoValueYet"}},
+		// 70000 does not fit a short, but the item's next value may.
+		{"present value out of range", item("Int", "xsd:short"), nil, []string{"Int"}},
+	} {
+		for _, returnValues := range []string{"true", "false"} {
+			t.Run(tc.name+"/ReturnValuesOnReply="+returnValues, func(t *testing.T) {
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, nil)
+				raw := readBody(t, postSOAP(t, h, soapEnvelopeOpen+`<Subscribe xmlns="`+xmlda.Namespace+
+					`" xmlns:xsd="`+xmlda.XSDNamespace+`" ReturnValuesOnReply="`+returnValues+`"><ItemList>`+
+					tc.items+`</ItemList></Subscribe>`+soapEnvelopeClose))
+				got := decodeResponseFrom[xmlda.SubscribeResponse](t, raw)
+
+				reported := map[string]xmlda.ErrorCode{}
+				for _, it := range got.RItemList.Items {
+					reported[it.ItemValue.ClientItemHandle] = it.ItemValue.ResultID
+				}
+				for _, handle := range tc.rejected {
+					if reported[handle] != xmlda.ErrBadType {
+						t.Errorf("%s is not reported with E_BADTYPE: %s", handle, raw)
+					}
+				}
+				if len(tc.subscribed) == 0 {
+					if got.ServerSubHandle != "" || h.subs.Count() != 0 {
+						t.Errorf("handle %q and %d subscriptions although every item was rejected", got.ServerSubHandle, h.subs.Count())
+					}
+					return
+				}
+				if got.ServerSubHandle == "" {
+					t.Fatalf("no subscription for the valid item: %s", raw)
+				}
+				_, ref := refresh(t, h, got.ServerSubHandle, true)
+				var inSub []string
+				for _, iv := range ref.RItemList[0].Items {
+					inSub = append(inSub, iv.ClientItemHandle)
+				}
+				if !reflect.DeepEqual(inSub, tc.subscribed) {
+					t.Errorf("subscribed items are %v, want %v", inSub, tc.subscribed)
+				}
+			})
+		}
+	}
+}

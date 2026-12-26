@@ -53,6 +53,12 @@ type CreateRequest struct {
 	// SubscriptionPingRate is milliseconds-equivalent as a Duration; 0
 	// means "use the server's own default" (REQ-SUBSCRIPTION-015).
 	SubscriptionPingRate time.Duration
+	// CheckItem, if set, is asked about every item the backend could read,
+	// with its index in Items and its initial sample, before anything is
+	// subscribed. A critical E_ code rejects the item just as if the
+	// backend had returned it. The server layer uses it to turn down a
+	// ReqType the item can never be converted to.
+	CheckItem func(i int, sample backend.ItemSample) xmlda.ErrorCode
 }
 
 // CreateItemResult is one item's outcome from Create.
@@ -142,6 +148,11 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		// the backend had explicitly said were usable.
 		usable := res.ResultID.IsZero() || res.ResultID.IsSuccess()
 		resultID := res.ResultID
+		if usable && req.CheckItem != nil {
+			if code := req.CheckItem(i, res.Value); code.IsError() {
+				usable, resultID = false, code
+			}
+		}
 		if usable && resultID.IsZero() && rate != requestedRates[i] {
 			// §3.5.2's own signal for "you asked for a rate I cannot do;
 			// here is the one you get". A success code, so the item stays

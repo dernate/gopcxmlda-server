@@ -48,6 +48,27 @@ func subscriptionBackendCaller(m telemetry.Metrics, clk clock.Clock, timeout tim
 	}
 }
 
+// convertible reports whether values of v's data type can be converted to
+// reqType at all. A present value that merely does not fit the requested
+// type's range does not make them inconvertible: the item stays
+// subscribed, reports the condition for that value, and delivers the next
+// one that fits.
+func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
+	if !v.IsValid() {
+		return true // the backend declared no data type to judge by
+	}
+	if _, ok := coerceToReqType(v, reqType); ok {
+		return true
+	}
+	if t := v.Type(); v.Kind() != xmlda.KindScalar ||
+		!isIntegerScalarType(t) && t != xmlda.TypeFloat && t != xmlda.TypeDouble && t != xmlda.TypeDecimal {
+		return false
+	}
+	// Zero is in the range of every numeric type.
+	_, ok := coerceToReqType(xmlda.NewInt32(0), reqType)
+	return ok
+}
+
 func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
 	var env soap.Envelope[xmlda.SubscribeRequest]
 	if err := doc.Decode(&env); err != nil {
@@ -159,6 +180,12 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			Items:                items,
 			ReturnValuesOnReply:  req.ReturnValuesOnReply,
 			SubscriptionPingRate: msToDuration(req.SubscriptionPingRate),
+			CheckItem: func(i int, sample backend.ItemSample) xmlda.ErrorCode {
+				if !convertible(sample.Value, items[i].ReqType) {
+					return xmlda.ErrBadType
+				}
+				return xmlda.ErrorCode{}
+			},
 		})
 		if err != nil {
 			if errors.Is(err, subscription.ErrTooManySubscriptions) || errors.Is(err, subscription.ErrTooManyItems) {
