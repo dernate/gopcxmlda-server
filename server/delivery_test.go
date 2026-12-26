@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -115,6 +117,110 @@ func TestPolledRefresh_FreeOnceTheReplyIsComplete(t *testing.T) {
 		if polled != 1 {
 			t.Errorf("%s: the reply was complete %d times, want once", name, polled)
 		}
+	}
+}
+
+// TestDelivery_ClientThatCloses uses real connections, whose client closes
+// its side in one way or another while the server builds the reply. net/http
+// cancels the request's context in all three cases. In the first, though,
+// the client is still there and reads. It is entitled to its reply, and must
+// not find that it was given a handle that
+// does not work, or get the same changes with every poll.
+func TestDelivery_ClientThatCloses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		close func(c *net.TCPConn) error
+		reads bool
+	}{
+		"half": {func(c *net.TCPConn) error { return c.CloseWrite() }, true},
+		"full": {func(c *net.TCPConn) error { return c.Close() }, false},
+		"reset": {func(c *net.TCPConn) error {
+			_ = c.SetLinger(0)
+			return c.Close()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake, r := clocktest.New(testEpoch), newTestReader()
+			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("-"))
+			log, metrics := &recordingLogger{}, newCauseMetrics()
+			building, gone := make(chan struct{}), make(chan struct{})
+			block := false
+			h, err := New(Deps{Clock: fake, Logger: log, Metrics: metrics, Backend: backend.Backend{Status: newTestStatus(), Reader: r}},
+				Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, ErrorText: func(c xmlda.ErrorCode, _ string) string {
+					if block {
+						building <- struct{}{}
+						<-gone
+					}
+					return c.Local
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+			ended := make(chan struct{}, 1)
+			var requestCtx context.Context
+			addr := serveTCP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requestCtx = r.Context()
+				h.ServeHTTP(w, r)
+				ended <- struct{}{}
+			}))
+			// exchange returns the reply, or "" if the client did not read.
+			exchange := func(body string) string {
+				block = true
+				c := dialTCP(t, addr)
+				sendHTTP(t, c, body)
+				<-building
+				if err := tc.close(c); err != nil {
+					t.Fatal(err)
+				}
+				<-requestCtx.Done()
+				gone <- struct{}{}
+				raw := ""
+				if tc.reads {
+					resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw = readBody(t, resp)
+				}
+				<-ended
+				block = false
+				return raw
+			}
+
+			raw := exchange(opElement("Subscribe", `ReturnValuesOnReply="true"`,
+				`<ItemList EnableBuffering="true"><Items ItemName="A"/><Items ItemName="unknown"/></ItemList>`))
+			if !tc.reads {
+				if n := h.subs.Count(); n != 0 {
+					t.Errorf("%d subscriptions exist that no client knows of", n)
+				}
+				checkUndeliveredReport(t, log, metrics, "subscribe_not_delivered", "INFO a new subscription was cancelled")
+				raw = readBody(t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+					`<ItemList EnableBuffering="true"><Items ItemName="A"/></ItemList>`)))
+			}
+			handle := decodeResponseFrom[xmlda.SubscribeResponse](t, raw).ServerSubHandle
+			if got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle))); len(got.InvalidServerSubHandles) != 0 {
+				t.Fatalf("the client was given a handle that does not work: %+v", got)
+			}
+
+			metrics.subs, log.lines = nil, nil
+			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"))
+			fake.Advance(time.Second)
+			raw = exchange(refreshBody("false", handle, "gone"))
+			next := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle))))
+			if tc.reads {
+				if s := texts(t, decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)); s != "a" || next != "" {
+					t.Errorf("the client got %q and then %q, want the change once", s, next)
+				}
+				if got := metrics.subscriptionErrors(); len(got) != 0 {
+					t.Errorf("delivered replies were counted as %v", got)
+				}
+				return
+			}
+			if next != "a" {
+				t.Errorf("the next refresh returned %q, want the change that was not delivered", next)
+			}
+			checkUndeliveredReport(t, log, metrics, "refresh_not_delivered", "INFO a refresh was not delivered")
+		})
 	}
 }
 

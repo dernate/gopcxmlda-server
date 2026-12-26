@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 type lossyWriter struct {
 	*httptest.ResponseRecorder
 	writeErr, flushErr error
+	flushes            int // that succeed in spite of flushErr
 	onWrite            func()
 }
 
@@ -32,18 +34,25 @@ func (w *lossyWriter) Write(p []byte) (int, error) {
 	return w.ResponseRecorder.Write(p)
 }
 
-func (w *lossyWriter) FlushError() error { return w.flushErr }
+func (w *lossyWriter) FlushError() error {
+	if w.flushes > 0 {
+		w.flushes--
+		return nil
+	}
+	return w.flushErr
+}
 
-// losses are the ways a reply can get lost. arm is called with the function
-// that cancels the request's context, which is what net/http does when the
-// client closes the connection, and returns what ErrorText then does.
+// losses are the ways a reply can get lost. errorText is called while the
+// reply is built, with the function that cancels the request's context, which
+// is what net/http does when the client closes the connection. The system of
+// that client then answers the first data with a reset.
 var losses = map[string]struct {
 	w         lossyWriter
 	errorText func(cancel func())
 }{
 	"while writing":             {w: lossyWriter{writeErr: errors.New("connection reset")}},
 	"while flushing":            {w: lossyWriter{flushErr: errors.New("connection reset")}},
-	"client gone before":        {errorText: func(cancel func()) { cancel() }},
+	"client gone before":        {w: lossyWriter{flushes: 1, flushErr: errors.New("connection reset")}, errorText: func(cancel func()) { cancel() }},
 	"panic building the answer": {errorText: func(func()) { panic("ErrorText") }},
 }
 
@@ -76,16 +85,43 @@ func TestSubscribe_UndeliveredReplyLeavesNoSubscription(t *testing.T) {
 	body := opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/><Items ItemName="unknown"/></ItemList>`)
 	for loss := range losses {
 		t.Run(loss, func(t *testing.T) {
-			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, nil)
+			log, metrics := &recordingLogger{}, newCauseMetrics()
+			h, err := New(Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: r}, Logger: log, Metrics: metrics}, Config{ReapInterval: time.Hour})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 			postLossy(h, body, loss, nil)
 			if n := h.subs.Count(); n != 0 {
 				t.Errorf("%d subscriptions exist that no client knows of", n)
 			}
+			checkUndeliveredReport(t, log, metrics, "subscribe_not_delivered", "INFO a new subscription was cancelled")
 		})
 	}
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, nil)
 	if got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, body)); got.ServerSubHandle == "" || h.subs.Count() != 1 {
 		t.Errorf("a delivered reply: handle %q, %d subscriptions", got.ServerSubHandle, h.subs.Count())
+	}
+}
+
+// checkUndeliveredReport checks that a lost reply was counted under cause and
+// logged once, without giving away the handle.
+func checkUndeliveredReport(t *testing.T, log *recordingLogger, metrics *causeMetrics, cause, message string) {
+	t.Helper()
+	if got := metrics.subscriptionErrors(); len(got) != 1 || got[0] != cause {
+		t.Errorf("subscription errors %v, want one %s", got, cause)
+	}
+	n := 0
+	for _, line := range log.Lines() {
+		if strings.HasPrefix(line, message) {
+			n++
+		}
+		if regexp.MustCompile("[0-9a-f]{32}").MatchString(line) {
+			t.Errorf("a whole handle in the log: %s", line)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d lines %q in %q, want one", n, message, log.Lines())
 	}
 }
 

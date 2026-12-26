@@ -960,7 +960,7 @@ func setBodyHeader(w http.ResponseWriter, version soap.Version, n int) {
 // sends the rest, which the caller must do only when its own work is
 // over: from then on, the client may use what it has got.
 //
-// HTTP has no acknowledgement, so a
+// Only a failed write counts as an error. HTTP has no acknowledgement, so a
 // connection that breaks after the kernel has accepted the data goes
 // unnoticed. Without the flush, net/http would send a small reply only after
 // the handler has returned, when nobody looks at the error any more.
@@ -980,13 +980,23 @@ func sendAllButLast(ctx context.Context, w http.ResponseWriter, version soap.Ver
 	sent := len(b) - 2
 	err = write(b[:sent])
 	if err == nil && errors.Is(ctx.Err(), context.Canceled) {
-		err = ctx.Err() // the client has closed the connection
+		// The client has closed its side of the connection. It may still
+		// be reading: that is no error (the request was complete, and
+		// a reply is due). If it is not, its system answers the first data with
+		// a reset, and writes fail from then on.
+		time.Sleep(resetWait)
+		err = write(b[sent : sent+1])
+		sent++
 	}
 	if err != nil {
 		return func() {}, err
 	}
 	return func() { _, _ = w.Write(b[sent:]) }, nil
 }
+
+// resetWait is how long sendAllButLast waits for the reset from a client
+// that may be gone: more than the round trip on most networks.
+const resetWait = 250 * time.Millisecond
 
 // writeFault encodes f as a SOAP Fault response body.
 //

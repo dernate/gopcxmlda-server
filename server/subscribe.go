@@ -217,8 +217,10 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// per attempt.
 	undelivered := errReplyPanicked
 	defer func() {
-		if undelivered != nil {
-			h.subs.Cancel(res.Handle)
+		if undelivered != nil && h.subs.Cancel(res.Handle) {
+			h.metrics.IncSubscriptionError("subscribe_not_delivered")
+			h.log.Info("a new subscription was cancelled because the client did not get its handle",
+				"handle", res.Handle.Short(), "error", undelivered.Error())
 		}
 	}()
 

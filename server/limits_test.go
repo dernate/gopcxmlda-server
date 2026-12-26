@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -495,6 +496,7 @@ type causeMetrics struct {
 	mu       sync.Mutex
 	causes   []string
 	requests []string // operations counted as requests
+	subs     []string // causes of subscription errors
 }
 
 func newCauseMetrics() *causeMetrics { return &causeMetrics{Metrics: telemetry.NoopMetrics()} }
@@ -509,6 +511,18 @@ func (m *causeMetrics) IncRequestError(operation, cause string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.causes = append(m.causes, operation+":"+cause)
+}
+
+func (m *causeMetrics) IncSubscriptionError(cause string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.subs = append(m.subs, cause)
+}
+
+func (m *causeMetrics) subscriptionErrors() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.subs)
 }
 
 func (m *causeMetrics) count(cause string) int {
