@@ -161,7 +161,9 @@ type RawValue struct {
 	TypeName QName
 	// Namespaces are the prefix -> URI bindings the captured content
 	// references but does not itself declare, collected from the document
-	// it was decoded out of.
+	// it was decoded out of. The prefix "" is there if the content has a
+	// name without a prefix that depends on the default namespace around
+	// it, and maps to "" if there was none.
 	//
 	// Without them the round trip is not one: ,innerxml captures the
 	// bytes and nothing else, so a <v:inner> whose xmlns:v was declared on

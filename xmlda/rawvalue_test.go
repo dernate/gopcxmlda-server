@@ -110,6 +110,64 @@ func encodeInResponse(t *testing.T, v Value) string {
 		`" xmlns:xsi="` + XSINamespace + `">` + buf.String() + `</R>`
 }
 
+// contentNames lists the names, namespaces resolved, of the elements and
+// attributes inside the <Value> in doc. ok is false unless there is exactly
+// one.
+func contentNames(t *testing.T, doc string) (names []string, ok bool) {
+	t.Helper()
+	d := xml.NewDecoder(strings.NewReader(doc))
+	depth, values := 0, 0 // depth below the Value, itself included
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return names, values == 1
+		}
+		if err != nil {
+			t.Fatalf("reading %s: %v", doc, err)
+		}
+		switch tok := tok.(type) {
+		case xml.StartElement:
+			if depth > 0 {
+				names = append(names, "<"+QName(tok.Name).String())
+				for _, a := range tok.Attr {
+					if a.Name.Space != "xmlns" && a.Name.Local != "xmlns" {
+						names = append(names, QName(a.Name).String()+"="+a.Value)
+					}
+				}
+			}
+			if tok.Name.Local == "Value" {
+				values++
+			}
+			if depth > 0 || tok.Name.Local == "Value" {
+				depth++
+			}
+		case xml.EndElement:
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+}
+
+// assertSameContent fails unless the content of the <Value> in out has the
+// same names, and the element itself is where the schema has it.
+func assertSameContent(t *testing.T, in, out string) {
+	t.Helper()
+	want, ok := contentNames(t, in)
+	if !ok {
+		return // a fuzzed document with more than one
+	}
+	if got, _ := contentNames(t, out); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("the content became\n%q, want\n%q:\n%s", got, want, out)
+	}
+	var back struct {
+		Value *struct{} `xml:"http://opcfoundation.org/webservices/XMLDA/1.0/ Value"`
+	}
+	if err := xml.Unmarshal([]byte(out), &back); err != nil || back.Value == nil {
+		t.Fatalf("<Value> left the OPC XML-DA namespace (%v):\n%s", err, out)
+	}
+}
+
 // TestRawValue_AcceptedContentIsReemittedWellFormed pins that a vendor
 // value this package accepts is well-formed, with respect to namespaces
 // too, when it is sent back — and still says the same. One client's value
@@ -117,16 +175,23 @@ func encodeInResponse(t *testing.T, v Value) string {
 // whole document unreadable, healthy items included.
 func TestRawValue_AcceptedContentIsReemittedWellFormed(t *testing.T) {
 	for name, tc := range map[string]struct{ attrs, content, want string }{
-		"xml:lang":                     {"", `<a xml:lang="de"/>`, `<a xml:lang="de"></a>`},
-		"two prefixes for one URI":     {"", `<a xmlns:p="urn:x" xmlns:q="urn:x" p:k="1" q:l="2"/>`, `p:k="1" q:l="2"`},
-		"prefix from the Value":        {`xmlns:p="urn:p"`, `<p:a p:k="1"/>`, `<p:a p:k="1"></p:a>`},
-		"prefix from an ancestor":      {"", `<v:a/>`, `<v:a></v:a>`},
-		"prefix rebound in content":    {"", `<v:a/><b xmlns:v="urn:w"><v:a/></b><v:a/>`, `<v:a></v:a><b xmlns:v="urn:w"><v:a></v:a></b><v:a></v:a>`},
-		"type prefix taken by content": {`xmlns:ext="urn:other"`, `<ext:a/>`, `<ext:a></ext:a>`},
-		"xsi rebound by content":       {`xmlns:s="` + XSINamespace + `" xmlns:xsi="urn:other" s:type="v:T"`, `<xsi:a/>`, `<xsi:a></xsi:a>`},
-		"xsi:type in content":          {`xmlns:s="` + XSDNamespace + `"`, `<a xsi:type="s:int">1</a>`, `<a xsi:type="s:int">1</a>`},
-		"default namespace":            {"", `<a xmlns="urn:x"><b xmlns=""/></a>`, `<a xmlns="urn:x"><b xmlns=""></b></a>`},
-		"text and escapes":             {"", `1 &lt; 2 <![CDATA[<&>]]>`, `1 &lt; 2 &lt;&amp;&gt;`},
+		"xml:lang":                         {"", `<a xml:lang="de"/>`, `<a xml:lang="de"></a>`},
+		"two prefixes for one URI":         {"", `<a xmlns:p="urn:x" xmlns:q="urn:x" p:k="1" q:l="2"/>`, `p:k="1" q:l="2"`},
+		"prefix from the Value":            {`xmlns:p="urn:p"`, `<p:a p:k="1"/>`, `<p:a p:k="1"></p:a>`},
+		"prefix from an ancestor":          {"", `<v:a/>`, `<v:a></v:a>`},
+		"prefix rebound in content":        {"", `<v:a/><b xmlns:v="urn:w"><v:a/></b><v:a/>`, `<v:a></v:a><b xmlns:v="urn:w"><v:a></v:a></b><v:a></v:a>`},
+		"type prefix taken by content":     {`xmlns:ext="urn:other"`, `<ext:a/>`, `<ext:a></ext:a>`},
+		"xsi rebound by content":           {`xmlns:s="` + XSINamespace + `" xmlns:xsi="urn:other" s:type="v:T"`, `<xsi:a/>`, `<xsi:a></xsi:a>`},
+		"xsi:type in content":              {`xmlns:s="` + XSDNamespace + `"`, `<a xsi:type="s:int">1</a>`, `<a xsi:type="s:int">1</a>`},
+		"default namespace":                {"", `<a xmlns="urn:x"><b xmlns=""/></a>`, `<a xmlns="urn:x"><b xmlns=""></b></a>`},
+		"default namespace of the Value":   {`xmlns="urn:d"`, `<a k="1"><b/></a>`, `<a k="1"><b></b></a>`},
+		"default and prefix for one URI":   {`xmlns="urn:d" xmlns:d="urn:d"`, `<a d:k="1"/><d:b/>`, `<a d:k="1"></a><d:b></d:b>`},
+		"default changed in the content":   {`xmlns="urn:d"`, `<a/><b xmlns="urn:e"><c xmlns=""/><d/></b><e/>`, `<e></e>`},
+		"no default namespace":             {"", `<a/>`, `<a></a>`},
+		"default is the protocol's":        {`xmlns="` + Namespace + `"`, `<a/>`, `<Value xmlns:ext="urn:v" xsi:type="ext:T"><a></a></Value>`},
+		"default namespace, opc rebound":   {`xmlns="urn:d" xmlns:opc="urn:o"`, `<a/><opc:a/>`, `<a></a><opc:a></opc:a>`},
+		"default used by a type name only": {`xmlns="urn:d"`, `<v:a xsi:type="T"/>`, `xmlns="urn:d"`},
+		"text and escapes":                 {"", `1 &lt; 2 <![CDATA[<&>]]>`, `1 &lt; 2 &lt;&amp;&gt;`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			doc := vendorItem(tc.attrs, tc.content)
@@ -141,6 +206,7 @@ func TestRawValue_AcceptedContentIsReemittedWellFormed(t *testing.T) {
 			if err := checkNamespaceWellFormed([]byte(out)); err != nil {
 				t.Errorf("%v:\n%s", err, out)
 			}
+			assertSameContent(t, doc, out)
 			if !strings.Contains(out, tc.want) {
 				t.Errorf("content changed: want %s in\n%s", tc.want, out)
 			}
@@ -204,10 +270,12 @@ func TestRawValue_UnrepresentableContentIsBadType(t *testing.T) {
 func FuzzRawValue(f *testing.F) {
 	f.Add(`xmlns:p="urn:p"`, `<p:a xml:lang="de" k="1"/>text`)
 	f.Add(`xmlns:ext="urn:x"`, `<a xmlns:p="urn:x" p:k="1" ext:l="2"><!-- c --><?pi x?></a>`)
+	f.Add(`xmlns="urn:d"`, `<a/><b xmlns="urn:e" d="1"/>`)
 	f.Add(``, `<a xmlns="urn:x" xsi:type="v:T"><b xmlns=""/></a>`)
 	f.Fuzz(func(t *testing.T, attrs, content string) {
+		doc := vendorItem(attrs, content)
 		var got scopedItems
-		if Decode([]byte(vendorItem(attrs, content)), &got) != nil {
+		if Decode([]byte(doc), &got) != nil {
 			return
 		}
 		for _, it := range got.Items {
@@ -218,6 +286,7 @@ func FuzzRawValue(f *testing.F) {
 			if err := checkNamespaceWellFormed([]byte(out)); err != nil {
 				t.Fatalf("%v:\n%s", err, out)
 			}
+			assertSameContent(t, doc, out)
 			var back struct {
 				Value Value `xml:"Value"`
 			}

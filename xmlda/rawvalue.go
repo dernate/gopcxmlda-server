@@ -131,7 +131,7 @@ func checkRawContent(inner []byte, outside func(prefix string) (string, bool)) (
 			return uri, nil
 		}
 		uri, ok := outside(prefix)
-		if !ok {
+		if !ok && prefix != "" { // no default namespace is one of ""
 			return "", fmt.Errorf("unbound prefix %q", prefix)
 		}
 		if err := checkDeclaration(prefix, uri); err != nil {
@@ -187,9 +187,6 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 		if !isNCName(n.Local) {
 			return "", fmt.Errorf("%q is not a qualified name", flatName(n).Local)
 		}
-		if n.Space == "" {
-			return "", nil
-		}
 		return resolve(n.Space)
 	}
 	if _, err := check(t.Name); err != nil {
@@ -198,6 +195,9 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 	for _, a := range t.Attr {
 		if _, ok := declaredPrefix(a.Name); ok {
 			continue
+		}
+		if a.Name.Space == "" && isNCName(a.Name.Local) {
+			continue // the default namespace is not for attributes
 		}
 		uri, err := check(a.Name)
 		if err != nil {
@@ -208,9 +208,11 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 			// binding found here is kept with the value like any other. If
 			// there is none, that is a flaw of the vendor's type and not
 			// of the document, so it is no reason to refuse the value.
-			if prefix, _, ok := strings.Cut(strings.TrimSpace(a.Value), ":"); ok {
-				_, _ = resolve(prefix)
+			prefix, _, ok := strings.Cut(strings.TrimSpace(a.Value), ":")
+			if !ok {
+				prefix = ""
 			}
+			_, _ = resolve(prefix)
 		}
 	}
 	return nil
@@ -263,7 +265,21 @@ func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
 		typeName = prefixFor(v.typeName.Space, prefixForNamespace(v.typeName.Space)) + ":" + typeName
 	}
 	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: xsi + ":type"}, Value: typeName})
+	if uri, relied := v.raw.Namespaces[""]; relied {
+		if opc, ok := ancestorPrefix(e, Namespace); !ok || uri != Namespace {
+			// In a response the default namespace is the protocol's, so the
+			// content's has to be declared. That applies to this element's
+			// own name too, which therefore needs a prefix there.
+			if ok && !strings.Contains(start.Name.Local, ":") {
+				start.Name.Local = prefixFor(Namespace, opc) + ":" + start.Name.Local
+			}
+			start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: uri})
+		}
+	}
 	for _, prefix := range slices.Sorted(maps.Keys(v.raw.Namespaces)) {
+		if prefix == "" {
+			continue
+		}
 		if _, declared := used[prefix]; !declared {
 			start.Attr = append(start.Attr,
 				xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: v.raw.Namespaces[prefix]})
