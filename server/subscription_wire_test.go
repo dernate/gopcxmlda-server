@@ -414,3 +414,44 @@ func TestHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
 		}
 	}
 }
+
+// qualifiedReader reports every sample with a success code of its own.
+type qualifiedReader struct{ *testReader }
+
+func (r qualifiedReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out, err := r.testReader.Read(ctx, items)
+	for i := range out {
+		out[i].ResultID, out[i].DiagnosticInfo = vendorSuccess, "simulated"
+	}
+	return out, err
+}
+
+// TestSubscribe_InitialConditionIsKept: a success code of the read that a
+// Subscribe makes describes the item's present value (§2.6 p. 21), so a
+// ReturnAllItems refresh that reports this value has to report the code
+// too. It was forgotten, and the next poll then took the same code for a
+// change that nobody had made.
+func TestSubscribe_InitialConditionIsKept(t *testing.T) {
+	fake, r := clocktest.New(testEpoch), qualifiedReader{newTestReader()}
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, fake)
+	const options = `<Options ReturnDiagnosticInfo="true"/>`
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+		options+`<ItemList><Items ItemName="A"/></ItemList>`)))
+	poll := func(all string) *xmlda.SubscriptionPolledRefreshResponse {
+		return decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, opElement("SubscriptionPolledRefresh",
+			`ReturnAllItems="`+all+`"`, options+`<ServerSubHandles>`+sub.ServerSubHandle+`</ServerSubHandles>`)))
+	}
+
+	inReply := sub.RItemList.Items[0].ItemValue
+	inRefresh := poll("true").RItemList[0].Items[0]
+	for what, iv := range map[string]xmlda.ItemValue{"Subscribe": inReply, "refresh": inRefresh} {
+		if iv.ResultID != vendorSuccess || iv.DiagnosticInfo == nil || *iv.DiagnosticInfo != "simulated" || iv.Value == nil {
+			t.Errorf("%s reports %+v, want the value with S_VENDOR and its diagnostic text", what, iv)
+		}
+	}
+	fake.Advance(time.Second)
+	if got := poll("false"); len(got.RItemList) != 0 {
+		t.Errorf("an unchanged item is reported as changed: %+v", got.RItemList)
+	}
+}

@@ -185,6 +185,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				last:                  res.Value,
 				cached:                res.Value,
 				readFloor:             res.Value.Timestamp,
+				// The backend's code, not resultID: S_UNSUPPORTEDRATE
+				// answers the Subscribe and says nothing about the value.
+				lastResultID:       res.ResultID,
+				lastDiagnosticInfo: res.DiagnosticInfo,
 			})
 			if req.ReturnValuesOnReply {
 				itemResult.Sample = res.Value
