@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -109,6 +110,91 @@ func TestReqType_ItemsOwnType(t *testing.T) {
 			if got.resultID != xmlda.ErrBadType {
 				t.Errorf("%s with ReqType=%q on a %s: ResultID %v, want E_BADTYPE", op, wrong, reqType, got.resultID)
 			}
+		}
+	}
+}
+
+// TestReqType_OutOfRange pins the difference between the two codes §3.3.2
+// p. 50 lists for a Read: E_RANGE if the types convert but this value does
+// not fit ("The value was out of range", §3.1.9 p. 38), E_BADTYPE if the
+// types do not convert at all.
+func TestReqType_OutOfRange(t *testing.T) {
+	for _, tc := range []struct {
+		value   xmlda.Value
+		reqType string
+		want    xmlda.ErrorCode
+	}{
+		{xmlda.NewInt32(300), "xsd:byte", xmlda.ErrRange},
+		{xmlda.NewInt32(-1), "xsd:unsignedInt", xmlda.ErrRange},
+		{xmlda.NewFloat64(1e300), "xsd:float", xmlda.ErrRange},
+		{xmlda.NewFloat64(math.NaN()), "xsd:int", xmlda.ErrRange},
+		{xmlda.NewDecimalValue("9223372036854775808"), "xsd:long", xmlda.ErrRange},
+		{xmlda.NewInt32(1), "xsd:string", xmlda.ErrBadType},
+		{xmlda.NewString("300"), "xsd:byte", xmlda.ErrBadType},
+		{xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{300})), "xsd:byte", xmlda.ErrBadType},
+	} {
+		be, _, reader := newMinimalBackend()
+		reader.Set(backend.ItemRef{ItemName: "x"}, tc.value)
+		h := newTestHandler(t, be, Config{}, clock.Real{})
+		for op, got := range requestWithReqType(t, h, "", `ReqType="`+tc.reqType+`"`) {
+			if got.resultID != tc.want || !got.typeName.IsZero() {
+				t.Errorf("%s of a %s as %s: ResultID %v, value of type %v; want %v and no value",
+					op, tc.value.TypeName(), tc.reqType, got.resultID, got.typeName, tc.want)
+			}
+		}
+	}
+}
+
+// TestWrite_LiteralOutOfRange is the same distinction for a Write, whose
+// codes are listed on p. 55.
+func TestWrite_LiteralOutOfRange(t *testing.T) {
+	be, _, reader := newRWBackend(t)
+	reader.Set(backend.ItemRef{ItemName: "x"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, be, Config{}, clock.Real{})
+	for _, tc := range []struct {
+		xsiType, literal string
+		want             xmlda.ErrorCode
+	}{
+		{"byte", "300", xmlda.ErrRange},
+		{"unsignedLong", "18446744073709551616", xmlda.ErrRange},
+		{"byte", "three", xmlda.ErrBadType},
+		{"unsignedInt", "-1", xmlda.ErrRange},
+		{"unsignedInt", "-x", xmlda.ErrBadType},
+	} {
+		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("x", tc.xsiType, tc.literal, false)))
+		if id := got.RItemList.Items[0].ResultID; id != tc.want {
+			t.Errorf("writing %q as %s: ResultID %v, want %v", tc.literal, tc.xsiType, id, tc.want)
+		}
+	}
+}
+
+// TestReqType_DecimalToIntegerIsExact pins that a decimal beyond 2^53 does
+// not take the way through float64, which cannot represent it.
+func TestReqType_DecimalToIntegerIsExact(t *testing.T) {
+	for _, tc := range []struct {
+		decimal, target string
+		want            xmlda.Value
+	}{
+		{"9007199254740993", "long", xmlda.NewInt64(9007199254740993)},
+		{"-9007199254740993.75", "long", xmlda.NewInt64(-9007199254740993)},
+		{"+9223372036854775807", "long", xmlda.NewInt64(math.MaxInt64)},
+		{"-9223372036854775808", "long", xmlda.NewInt64(math.MinInt64)},
+		{"18446744073709551615.", "unsignedLong", xmlda.NewUint64(math.MaxUint64)},
+		{"0009007199254740993", "unsignedLong", xmlda.NewUint64(9007199254740993)},
+		{"2.7", "int", xmlda.NewInt32(2)},
+		{".5", "byte", xmlda.NewInt8(0)},
+	} {
+		got, ok := coerceToReqType(xmlda.NewDecimalValue(xmlda.Decimal(tc.decimal)), reqTypeOf(tc.target))
+		if !ok || !got.Equal(tc.want) {
+			t.Errorf("%s as %s: got %+v, %v; want %+v", tc.decimal, tc.target, got, ok, tc.want)
+		}
+	}
+	for _, tc := range [][2]string{
+		{"9223372036854775808", "long"}, {"-9223372036854775809", "long"}, {"18446744073709551616", "unsignedLong"},
+		{"9007199254740993", "int"}, {"-9007199254740993", "unsignedLong"},
+	} {
+		if got, ok := coerceToReqType(xmlda.NewDecimalValue(xmlda.Decimal(tc[0])), reqTypeOf(tc[1])); ok {
+			t.Errorf("%s as %s: got %+v, want a failure", tc[0], tc[1], got)
 		}
 	}
 }

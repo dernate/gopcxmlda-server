@@ -125,7 +125,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		if haveSample && merged[i].ReqType != nil && sample.Value.IsValid() && !sample.Value.IsNil() {
 			coerced, ok := coerceToReqType(sample.Value, merged[i].ReqType)
 			if !ok {
-				resultID = xmlda.ErrBadType
+				resultID = coercionError(sample.Value, *merged[i].ReqType)
 				haveSample = false
 			} else {
 				sample.Value = coerced

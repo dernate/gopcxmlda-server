@@ -2,6 +2,8 @@ package server
 
 import (
 	"math"
+	"strconv"
+	"strings"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -16,8 +18,8 @@ import (
 // This implements numeric-to-numeric coercion with explicit range
 // checking; any other conversion (including anything involving array or
 // unknown-type values, or a non-numeric source/target) is not supported
-// and fails rather than silently truncating or guessing — callers map a
-// false return to E_BADTYPE (REQ-WRITE-004/REQ-READ per §3.1.3).
+// and fails rather than silently truncating or guessing. Callers map a
+// false return to the code coercionError gives.
 func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if reqType == nil || reqType.IsZero() || reqType.Local == "anyType" {
 		return v, true
@@ -56,7 +58,45 @@ func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if !ok {
 		return xmlda.Value{}, false
 	}
+	// A decimal has no such inherent imprecision, so one beyond 2^53 is
+	// converted from its digits. Up to there float64 holds the integer
+	// part exactly.
+	if v.Type() == xmlda.TypeDecimal && isIntegerScalarType(target) && math.Abs(f) >= 1<<53 {
+		return decimalToInteger(v, target)
+	}
 	return numericToScalar(f, target)
+}
+
+// coercionError returns the result code for an item whose value v
+// coerceToReqType could not convert to reqType. Between numeric types the
+// only reason is that this value does not fit, which is E_RANGE ("The
+// value was out of range", §3.1.9 p.38); otherwise the types do not
+// convert at all, which is E_BADTYPE. §3.3.2 p.50 lists both for a Read.
+func coercionError(v xmlda.Value, reqType xmlda.QName) xmlda.ErrorCode {
+	target := xmlda.ScalarType(reqType.Local)
+	if _, numeric := v.NumericAsFloat64(); numeric && reqType.Space == xmlda.XSDNamespace &&
+		(isIntegerScalarType(target) || target == xmlda.TypeFloat || target == xmlda.TypeDouble) {
+		return xmlda.ErrRange
+	}
+	return xmlda.ErrBadType
+}
+
+// decimalToInteger converts the integer part of a decimal to target
+// without a float64 in between. The fraction is dropped, as it is in every
+// other conversion to an integer type here.
+func decimalToInteger(v xmlda.Value, target xmlda.ScalarType) (xmlda.Value, bool) {
+	d, err := v.Decimal()
+	if err != nil {
+		return xmlda.Value{}, false
+	}
+	digits, _, _ := strings.Cut(strings.TrimPrefix(d.String(), "+"), ".")
+	if i, err := strconv.ParseInt(digits, 10, 64); err == nil {
+		return int64ToScalar(i, target)
+	}
+	if u, err := strconv.ParseUint(digits, 10, 64); err == nil {
+		return uint64ToScalar(u, target)
+	}
+	return xmlda.Value{}, false
 }
 
 func isIntegerScalarType(t xmlda.ScalarType) bool {
@@ -320,8 +360,8 @@ func numericToScalar(f float64, target xmlda.ScalarType) (xmlda.Value, bool) {
 // SubscriptionPolledRefresh entry pass through this one function, so a
 // subscription cannot report one type at creation and another later.
 //
-// A value that cannot be converted becomes E_BADTYPE with no value, the
-// same outcome Read produces (REQ-TYPE-006).
+// A value that cannot be converted becomes E_BADTYPE or E_RANGE with no
+// value, the same outcome Read produces (REQ-TYPE-006).
 func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, reqType *xmlda.QName) (backend.ItemSample, bool, xmlda.ErrorCode) {
 	if !haveSample || reqType == nil {
 		return sample, haveSample, resultID
@@ -337,7 +377,7 @@ func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.Err
 	}
 	coerced, ok := coerceToReqType(sample.Value, reqType)
 	if !ok {
-		return backend.ItemSample{}, false, xmlda.ErrBadType
+		return backend.ItemSample{}, false, coercionError(sample.Value, *reqType)
 	}
 	sample.Value = coerced
 	return sample, true, resultID

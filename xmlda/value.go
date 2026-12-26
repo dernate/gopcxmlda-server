@@ -1386,6 +1386,20 @@ func parseBytesLiteral(s string) ([]byte, error) {
 	return b, nil
 }
 
+// parseUnsigned is strconv.ParseUint for decimal literals, except that a
+// negative number is out of range and not a syntax error: it is an integer
+// like any other, only not one the type can hold. -0 is 0.
+func parseUnsigned(s string, bitSize int) (uint64, error) {
+	if strings.HasPrefix(s, "-") {
+		i, err := strconv.ParseInt(s, 10, 64)
+		if err == nil && i != 0 {
+			err = strconv.ErrRange
+		}
+		return 0, err
+	}
+	return strconv.ParseUint(s, 10, bitSize)
+}
+
 // parseScalar parses text as an xsd literal of the given ScalarType. It
 // does not handle TypeQName, which needs decoder-scoped prefix
 // resolution and is handled directly in decodeScalar.
@@ -1438,25 +1452,25 @@ func parseScalar(st ScalarType, text string) (any, error) {
 		}
 		return int8(i), nil
 	case TypeUnsignedLong:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 64)
+		u, err := parseUnsigned(strings.TrimSpace(text), 64)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", text, err)
 		}
 		return u, nil
 	case TypeUnsignedInt:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 32)
+		u, err := parseUnsigned(strings.TrimSpace(text), 32)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", text, err)
 		}
 		return uint32(u), nil
 	case TypeUnsignedShort:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 16)
+		u, err := parseUnsigned(strings.TrimSpace(text), 16)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", text, err)
 		}
 		return uint16(u), nil
 	case TypeUnsignedByte:
-		u, err := strconv.ParseUint(strings.TrimSpace(text), 10, 8)
+		u, err := parseUnsigned(strings.TrimSpace(text), 8)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", text, err)
 		}

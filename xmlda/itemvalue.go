@@ -2,8 +2,10 @@ package xmlda
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -284,8 +286,16 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					// E_BADTYPE: a <Value> whose content does not match
 					// its declared xsi:type, or that declares none at
 					// all, is exactly the specification's bad-type
-					// condition for that one item.
-					record("Value", ErrBadType, err)
+					// condition for that one item. A number too large
+					// or too small for its declared type is of the
+					// right kind, and E_RANGE says so: "The value was
+					// out of range" (§3.1.9 p.38, listed for Write on
+					// p.55).
+					code := ErrBadType
+					if errors.Is(err, strconv.ErrRange) {
+						code = ErrRange
+					}
+					record("Value", code, err)
 					continue
 				}
 				iv.Value = &v
