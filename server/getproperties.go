@@ -133,6 +133,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		// dropped the request-level value, so a client that set the path
 		// once for the whole request got its items back unqualified and
 		// could not match them against what it asked for.
+		h.logAlteredCode("item ResultID", id.ItemName, res.ResultID)
 		list := xmlda.PropertyReplyList{ItemName: id.ItemName, ResultID: res.ResultID}
 		if id.ItemPath != nil || req.ItemPath != nil {
 			path := refs[i].ItemPath

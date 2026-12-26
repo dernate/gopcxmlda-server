@@ -113,6 +113,12 @@ type Handler struct {
 // missing ProductVersion or list of locales is reported but not replaced,
 // as only the application knows them; the schema allows both to be absent.
 func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus {
+	h.logAlteredText("ProductVersion", "", st.ProductVersion)
+	h.logAlteredText("StatusInfo", "", st.StatusInfo)
+	h.logAlteredText("VendorInfo", "", st.VendorInfo)
+	for _, id := range st.SupportedLocaleIDs {
+		h.logAlteredText("SupportedLocaleIDs", "", id) // RevisedLocaleID is one of them
+	}
 	if problems := validateServerStatus(st); len(problems) > 0 {
 		h.statusWarnOnce.Do(func() {
 			h.log.Error("backend GetStatus returned an incomplete ServerStatus; "+
@@ -181,7 +187,11 @@ func validateServerStatus(st backend.ServerStatus) []string {
 // the application supplied none.
 func (h *Handler) requiresFault(op string, state xmlda.ServerState) (bool, xmlda.ErrorCode) {
 	if h.cfg.RequiresFault != nil {
-		return h.cfg.RequiresFault(op, state)
+		refuse, code := h.cfg.RequiresFault(op, state)
+		if refuse {
+			h.logAlteredCode("fault code", op, code)
+		}
+		return refuse, code
 	}
 	return xmlda.RequiresFault(op, state)
 }
@@ -368,7 +378,9 @@ func (h *Handler) checkSOAPAction(r *http.Request, op xmlda.Operation) {
 // gets any text at all).
 func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
 	if h.cfg.ErrorText != nil {
-		return h.cfg.ErrorText(code, locale)
+		text := h.cfg.ErrorText(code, locale)
+		h.logAlteredText("error text", code.Local, text)
+		return text
 	}
 	return xmlda.StandardErrorText(code)
 }

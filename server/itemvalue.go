@@ -71,6 +71,7 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 	if opts.ReturnDiagnosticInfoOrDefault() {
 		h.logAlteredText("DiagnosticInfo", ref.ItemName, diagnosticInfo)
 	}
+	h.logAlteredCode("item ResultID", ref.ItemName, resultID)
 	iv := buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
 	if iv.Value != nil && iv.Timestamp == nil && opts.ReturnItemTimeOrDefault() {
 		h.timestampWarnOnce.Do(func() {

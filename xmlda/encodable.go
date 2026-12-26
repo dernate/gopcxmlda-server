@@ -26,7 +26,7 @@ func (v Value) CheckEncodable() error {
 	if !v.IsValid() {
 		return errors.New("xmlda: the value was never constructed and has no type")
 	}
-	if !isNCName(v.typeName.Local) || v.typeName.Space == xmlnsNamespace {
+	if !isNCName(v.typeName.Local) || v.typeName.Space == xmlnsNamespace || !ValidText(v.typeName.Space) {
 		return fmt.Errorf("xmlda: %s is not a possible name of a type", v.typeName)
 	}
 	if v.isNil {

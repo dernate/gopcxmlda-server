@@ -36,6 +36,13 @@ func (h *Handler) logAlteredText(field, subject, text string) {
 		"field", field, "of", quotedName(subject), "bytes", len(text), "textsSinceLastEntry", since)
 }
 
+// logAlteredCode is logAlteredText for a result code, which is a qualified
+// name.
+func (h *Handler) logAlteredCode(field, subject string, code xmlda.ErrorCode) {
+	h.logAlteredText(field, subject, code.Local)
+	h.logAlteredText(field, subject, code.Space)
+}
+
 // quotedName returns a name for the log, without what a log cannot show.
 func quotedName(name string) string {
 	const limit = 200
