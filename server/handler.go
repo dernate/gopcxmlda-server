@@ -473,7 +473,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One Document for the whole request: its namespace-prefix table is
 	// built once here and reused by the typed decode in each handler,
 	// instead of being rebuilt from scratch per decode.
-	doc, err := xmlda.NewDocumentLimited(body, h.cfg.MaxElementDepth)
+	doc, err := xmlda.NewDocumentWithLimits(body, xmlda.DocumentLimits{
+		MaxElementDepth: h.cfg.MaxElementDepth,
+		MaxSize:         h.cfg.MaxRequestBodyBytes,
+	})
 	if err != nil {
 		// Bucket 1: not well-formed XML/SOAP at all.
 		h.metrics.IncParseError()

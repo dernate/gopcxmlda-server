@@ -2,20 +2,121 @@ package xmlda
 
 import (
 	"bytes"
+	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
 
-// newCharsetReader is the xml.Decoder.CharsetReader every decoder in this
-// package installs.
+// utf8BOM is the UTF-8 encoding of the byte-order mark. XML 1.0 §4.3.3
+// allows it in front of a document, as an encoding signature that is part
+// of neither the markup nor the character data.
+var utf8BOM = []byte("\xEF\xBB\xBF")
+
+// normalizeDocument returns the document in raw as UTF-8 without
+// byte-order mark and without XML declaration. It is the only place in
+// this package that interprets a declared encoding, and it does so at most
+// once per document.
 //
-// Without one, encoding/xml refuses any document whose declaration names
-// an encoding other than UTF-8 — including UTF-16, which XML 1.0 §4.3.3
-// obliges every processor to accept, and ISO-8859-1, which legacy
+// Leaving that to encoding/xml's CharsetReader hook is not safe. The
+// decoder calls the hook for EVERY <?xml … encoding="…"?> it meets,
+// wherever it stands, and hands it the rest of the document each time. An
+// ISO-8859-1 pass turns every non-ASCII byte into two, so k declarations
+// turned one byte into 2^k: a request of 2 KB exhausted the memory of the
+// process, which no recover can catch.
+//
+// With the declaration consumed here, every one the decoder still meets is
+// one the XML grammar does not allow (XML 1.0 §2.8: a declaration can only
+// be the very first thing in a document), and the decoders reject it — see
+// newDecoder and buildPrefixTable.
+//
+// maxSize bounds the size of the result, which can be up to twice that of
+// raw; zero or less disables the check.
+func normalizeDocument(raw []byte, maxSize int64) ([]byte, error) {
+	// The byte-order mark, or the bytes themselves, already settle the
+	// encoding in these two cases. The label is then redundant — and in a
+	// UTF-16 document it could not even be read before transcoding.
+	knownEncoding := false
+	switch {
+	case looksLikeUTF16(raw):
+		raw, knownEncoding = decodeUTF16(raw, guessUTF16Endianness(raw)), true
+	case bytes.HasPrefix(raw, utf8BOM):
+		raw, knownEncoding = raw[len(utf8BOM):], true
+	}
+	length, label, err := readXMLDeclaration(raw)
+	if err != nil {
+		return nil, err
+	}
+	raw = raw[length:]
+	if label != "" && !knownEncoding {
+		if strings.HasPrefix(normalizeCharsetLabel(label), "utf16") {
+			return nil, fmt.Errorf("xmlda: the document declares encoding %q but is not encoded in it", label)
+		}
+		r, err := newCharsetReader(label, bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		if raw, err = io.ReadAll(r); err != nil {
+			return nil, err
+		}
+	}
+	if maxSize > 0 && int64(len(raw)) > maxSize {
+		return nil, fmt.Errorf("xmlda: the document has %d bytes once decoded to UTF-8, more than the maximum of %d",
+			len(raw), maxSize)
+	}
+	return raw, nil
+}
+
+// readXMLDeclaration reports the length of the XML declaration raw begins
+// with, zero if there is none, and the encoding it names, "" if it names
+// none or UTF-8.
+//
+// The declaration alone is given to encoding/xml, so that what counts as
+// one, and the check of its version, stay exactly the decoder's own.
+func readXMLDeclaration(raw []byte) (length int, label string, err error) {
+	if !bytes.HasPrefix(raw, []byte("<?xml")) {
+		return 0, "", nil
+	}
+	end := bytes.Index(raw, []byte("?>"))
+	if end < 0 {
+		return 0, "", nil // the decoder reports the unterminated instruction
+	}
+	length = end + len("?>")
+	d := xml.NewDecoder(bytes.NewReader(raw[:length]))
+	d.CharsetReader = func(l string, _ io.Reader) (io.Reader, error) {
+		label = l
+		return strings.NewReader(""), nil
+	}
+	tok, err := d.RawToken()
+	if err != nil {
+		return 0, "", fmt.Errorf("xmlda: reading the XML declaration: %w", err)
+	}
+	if pi, ok := tok.(xml.ProcInst); !ok || pi.Target != "xml" {
+		return 0, "", nil // e.g. <?xml-stylesheet …?>
+	}
+	return length, label, nil
+}
+
+// errMisplacedDeclaration reports an XML declaration anywhere but at the
+// start of the document, which XML 1.0 §2.8 does not allow. See
+// normalizeDocument for why it must never be honored.
+var errMisplacedDeclaration = errors.New("xmlda: XML declaration not at the start of the document")
+
+// refuseCharset is the xml.Decoder.CharsetReader of every decoder in this
+// package. normalizeDocument has consumed the only legal declaration
+// before a decoder sees the document.
+func refuseCharset(string, io.Reader) (io.Reader, error) {
+	return nil, errMisplacedDeclaration
+}
+
+// newCharsetReader returns a reader that yields input, encoded in the
+// encoding label names, as UTF-8. Its only caller is normalizeDocument.
+//
+// Without it, encoding/xml refuses any document whose declaration names
+// an encoding other than UTF-8 — including ISO-8859-1, which legacy
 // industrial clients (and anything speaking Windows code pages) still
 // emit for item names carrying umlauts. The refusal surfaced as a
 // transport-level fault quoting a Go-internal message, which is neither
@@ -53,29 +154,15 @@ func newCharsetReader(label string, input io.Reader) (io.Reader, error) {
 	}
 }
 
-// transcodeToUTF8 converts raw to UTF-8 if it is UTF-16, and otherwise
-// returns it untouched.
-//
-// This has to happen BEFORE the bytes reach encoding/xml, not through its
-// CharsetReader hook: the decoder discovers the encoding by reading the
-// XML declaration out of the stream itself, and in a UTF-16 document that
-// declaration is UTF-16 too — so the tokenizer fails on a NUL byte long
-// before it has a label to hand to CharsetReader. XML 1.0 §4.3.3
-// anticipates exactly this, which is why it requires UTF-16 documents to
-// be recognizable from their byte-order mark.
-//
-// The declaration is rewritten to say UTF-8 afterwards, so the
-// CharsetReader is not then asked to decode the same bytes a second time.
-func transcodeToUTF8(raw []byte) []byte {
-	if !looksLikeUTF16(raw) {
-		return raw
-	}
-	return rewriteEncodingDeclaration(decodeUTF16(raw, guessUTF16Endianness(raw)))
-}
-
 // looksLikeUTF16 reports whether raw carries a UTF-16 byte-order mark, or
 // — for the BOM-less form — begins with the NUL byte that an ASCII '<'
 // takes in either UTF-16 order.
+//
+// It has to be asked before the bytes reach encoding/xml: the decoder
+// reads the encoding out of the XML declaration, and in a UTF-16 document
+// that declaration is UTF-16 too. XML 1.0 §4.3.3 anticipates this, which
+// is why it requires UTF-16 documents to be recognizable from their
+// byte-order mark.
 func looksLikeUTF16(raw []byte) bool {
 	if len(raw) < 4 {
 		return false
@@ -92,19 +179,6 @@ func looksLikeUTF16(raw []byte) bool {
 	}
 	return false
 }
-
-// rewriteEncodingDeclaration replaces the encoding pseudo-attribute of a
-// leading XML declaration with UTF-8, which is what the bytes now are.
-func rewriteEncodingDeclaration(raw []byte) []byte {
-	end := bytes.Index(raw, []byte("?>"))
-	if !bytes.HasPrefix(raw, []byte("<?xml")) || end < 0 {
-		return raw
-	}
-	decl := encodingAttr.ReplaceAll(raw[:end], []byte(`encoding="UTF-8"`))
-	return append(decl, raw[end:]...)
-}
-
-var encodingAttr = regexp.MustCompile(`encoding\s*=\s*("[^"]*"|'[^']*')`)
 
 // normalizeCharsetLabel folds an encoding label to a comparable form:
 // lowercase, with separators removed, so "ISO-8859-1", "iso_8859_1" and

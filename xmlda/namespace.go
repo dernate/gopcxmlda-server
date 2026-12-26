@@ -121,6 +121,12 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 		if err != nil {
 			return nil, xml.Name{}, "", fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
 		}
+		if pi, ok := tok.(xml.ProcInst); ok && strings.EqualFold(pi.Target, "xml") {
+			// normalizeDocument has removed the one that is allowed. This
+			// covers the declarations that name no encoding, or UTF-8;
+			// refuseCharset covers the others.
+			return nil, xml.Name{}, "", errMisplacedDeclaration
+		}
 		if _, ok := tok.(xml.EndElement); ok {
 			depth--
 			if len(path) > 0 {
@@ -348,6 +354,8 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 // token-level scan. Going through a Document turns four whole-document
 // parses per request into two.
 type Document struct {
+	// raw is the document as normalizeDocument returned it, not as it was
+	// received: UTF-8, without XML declaration.
 	raw   []byte
 	table map[string]string
 	// operation is the resolved name of the SOAP Body's first child,
@@ -384,7 +392,28 @@ const DefaultMaxElementDepth = 64
 // NewDocumentLimited is NewDocument with an explicit nesting ceiling.
 // A maxDepth of zero or less disables the check.
 func NewDocumentLimited(raw []byte, maxDepth int) (*Document, error) {
-	table, op, envNS, err := buildPrefixTable(raw, maxDepth)
+	return NewDocumentWithLimits(raw, DocumentLimits{MaxElementDepth: maxDepth})
+}
+
+// DocumentLimits are the resource limits NewDocumentWithLimits enforces. A
+// field of zero or less disables that limit.
+type DocumentLimits struct {
+	// MaxElementDepth is the element-nesting ceiling; see
+	// DefaultMaxElementDepth.
+	MaxElementDepth int
+	// MaxSize bounds the document's size in bytes after it was decoded to
+	// UTF-8. That can be more than was received: a character that takes
+	// one byte in ISO-8859-1 takes two in UTF-8.
+	MaxSize int64
+}
+
+// NewDocumentWithLimits is NewDocument with explicit resource limits.
+func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error) {
+	raw, err := normalizeDocument(raw, limits.MaxSize)
+	if err != nil {
+		return nil, err
+	}
+	table, op, envNS, err := buildPrefixTable(raw, limits.MaxElementDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -413,12 +442,11 @@ func Decode(raw []byte, v any) error {
 	return doc.Decode(v)
 }
 
-// newDecoder returns the decoder every entry point in this package uses:
-// one that can read the encodings a real peer sends, not only UTF-8 (see
-// newCharsetReader).
+// newDecoder returns the decoder every entry point in this package uses.
+// raw must have gone through normalizeDocument.
 func newDecoder(raw []byte) *xml.Decoder {
-	d := xml.NewDecoder(bytes.NewReader(transcodeToUTF8(raw)))
-	d.CharsetReader = newCharsetReader
+	d := xml.NewDecoder(bytes.NewReader(raw))
+	d.CharsetReader = refuseCharset
 	return d
 }
 
