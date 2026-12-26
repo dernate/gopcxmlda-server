@@ -242,6 +242,19 @@ jobs:
           # cache.
           cache: false
 
+      # -diff changes nothing: it prints what tidy would change and fails
+      # if that is anything.
+      - name: Check that go.mod and go.sum are tidy (root module)
+        run: go mod tidy -diff
+
+      - name: Check that go.mod and go.sum are tidy (test/clientintegration)
+        working-directory: test/clientintegration
+        run: go mod tidy -diff
+
+      - name: Check that go.mod and go.sum are tidy (test/dockerintegration)
+        working-directory: test/dockerintegration
+        run: go mod tidy -diff
+
       - name: Lint (root module)
         uses: golangci/golangci-lint-action@v9
         with:
