@@ -897,6 +897,8 @@ func (a Array) Len() int {
 		return len(d)
 	case []string:
 		return len(d)
+	case []*string:
+		return len(d)
 	case []time.Time:
 		return len(d)
 	case []Value:
@@ -971,6 +973,39 @@ func NewBoolArray(v []bool) Array {
 // NewStringArray returns an ArrayOfString value.
 func NewStringArray(v []string) Array {
 	return Array{elemType: TypeString, typeName: QName{Namespace, "ArrayOfString"}, data: append([]string(nil), v...)}
+}
+
+// NewNullableStringArray is NewStringArray for an array in which strings
+// may be missing, which is not the same as being empty. A nil pointer
+// stands for a missing one and is written with xsi:nil. Of the arrays of
+// simple types only this one can have such elements (Appendix B p. 88).
+func NewNullableStringArray(v []*string) Array {
+	return Array{elemType: TypeString, typeName: QName{Namespace, "ArrayOfString"}, data: stringArrayData(v)}
+}
+
+// stringArrayData returns the storage for the strings in v: []string if
+// none is missing, so that there is one representation for each array, and
+// a []*string of its own otherwise.
+func stringArrayData(v []*string) any {
+	if !slices.Contains(v, nil) {
+		out := make([]string, len(v))
+		for i, s := range v {
+			out[i] = *s
+		}
+		return out
+	}
+	return cloneStrings(v)
+}
+
+func cloneStrings(v []*string) []*string {
+	out := make([]*string, len(v))
+	for i, s := range v {
+		if s != nil {
+			c := *s
+			out[i] = &c
+		}
+	}
+	return out
 }
 
 // NewDateTimeArray returns an ArrayOfDateTime value.
@@ -1087,12 +1122,40 @@ func (a Array) Bools() ([]bool, error) {
 }
 
 // Strings returns the array's elements as []string, or a *TypeError if
-// the array's element type is not string.
+// the array's element type is not string. A missing string is "" in it; see
+// NullableStrings.
 func (a Array) Strings() ([]string, error) {
 	if err := a.checkElem("Strings", TypeString); err != nil {
 		return nil, err
 	}
-	return slices.Clone(a.data.([]string)), nil
+	nullable, ok := a.data.([]*string)
+	if !ok {
+		return slices.Clone(a.data.([]string)), nil
+	}
+	out := make([]string, len(nullable))
+	for i, s := range nullable {
+		if s != nil {
+			out[i] = *s
+		}
+	}
+	return out, nil
+}
+
+// NullableStrings is Strings with a nil pointer for each missing string,
+// the counterpart of NewNullableStringArray.
+func (a Array) NullableStrings() ([]*string, error) {
+	if err := a.checkElem("NullableStrings", TypeString); err != nil {
+		return nil, err
+	}
+	if nullable, ok := a.data.([]*string); ok {
+		return cloneStrings(nullable), nil
+	}
+	plain := slices.Clone(a.data.([]string))
+	out := make([]*string, len(plain))
+	for i := range plain {
+		out[i] = &plain[i]
+	}
+	return out, nil
 }
 
 // DateTimes returns the array's elements as []time.Time, or a *TypeError
@@ -1194,6 +1257,11 @@ func elementAt(a Array, i int) (any, error) {
 		return d[i], nil
 	case []string:
 		return d[i], nil
+	case []*string:
+		if d[i] == nil {
+			return nil, nil // the only element that can be missing
+		}
+		return *d[i], nil
 	case []time.Time:
 		return d[i], nil
 	default:
@@ -1849,11 +1917,18 @@ func (v Value) marshalArray(e *xml.Encoder, start xml.StartElement) error {
 		if err != nil {
 			return err
 		}
-		text, err := formatScalar(v.array.elemType, val)
-		if err != nil {
+		childStart := xml.StartElement{Name: xml.Name{Local: elemLocal}}
+		var text string
+		if val == nil {
+			// marshalXML has declared the prefix if no ancestor did.
+			xsi, ok := ancestorPrefix(e, XSINamespace)
+			if !ok {
+				xsi = "xsi"
+			}
+			childStart.Attr = []xml.Attr{{Name: xml.Name{Local: xsi + ":nil"}, Value: "true"}}
+		} else if text, err = formatScalar(v.array.elemType, val); err != nil {
 			return err
 		}
-		childStart := xml.StartElement{Name: xml.Name{Local: elemLocal}}
 		if err := e.EncodeToken(childStart); err != nil {
 			return err
 		}
@@ -1961,6 +2036,14 @@ func (v *Value) unmarshalXML(d *xml.Decoder, start xml.StartElement, depth int) 
 	return err
 }
 
+// isNilled reports whether an element with these attributes has
+// xsi:nil="true".
+func isNilled(attrs []xml.Attr) bool {
+	v, _ := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "nil"})
+	v = strings.TrimSpace(v)
+	return strings.EqualFold(v, "true") || v == "1"
+}
+
 // decodeElement decodes start into v, reporting whether start's element
 // was fully consumed from d (which, on the error paths, is what tells
 // unmarshalXML whether it still has to skip the remainder).
@@ -1968,10 +2051,7 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 	if depth > maxAnyTypeArrayDepth {
 		return false, fmt.Errorf("xmlda: ArrayOfAnyType nesting exceeds the maximum depth of %d", maxAnyTypeArrayDepth)
 	}
-	isNil := false
-	if nilAttr, ok := attrValue(start.Attr, xml.Name{Space: XSINamespace, Local: "nil"}); ok {
-		isNil = strings.EqualFold(strings.TrimSpace(nilAttr), "true") || strings.TrimSpace(nilAttr) == "1"
-	}
+	isNil := isNilled(start.Attr)
 
 	rawType, ok := attrValue(start.Attr, xml.Name{Space: XSINamespace, Local: "type"})
 	if !ok {
@@ -2163,9 +2243,11 @@ func (v *Value) decodeArray(d *xml.Decoder, elemType ScalarType, tn QName, depth
 			return r.(bool), nil
 		})
 	case TypeString:
-		data, err = decodeScalarArray(d, tn, wantLocal, func(s string) (string, error) {
-			return s, nil
+		var nullable []*string
+		nullable, err = decodeScalarArray(d, tn, wantLocal, func(s string) (*string, error) {
+			return &s, nil
 		})
+		data = stringArrayData(nullable)
 	case TypeDateTime:
 		data, err = decodeScalarArray(d, tn, wantLocal, func(s string) (time.Time, error) {
 			r, e := parseScalar(TypeDateTime, s)
@@ -2185,7 +2267,8 @@ func (v *Value) decodeArray(d *xml.Decoder, elemType ScalarType, tn QName, depth
 }
 
 // decodeScalarArray reads repeated <wantLocal>text</wantLocal> child
-// elements until the array's end element, parsing each via parse.
+// elements until the array's end element, parsing each via parse. A string
+// with xsi:nil becomes T's zero value.
 func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse func(string) (T, error)) ([]T, error) {
 	var out []T
 	for {
@@ -2212,6 +2295,14 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 						skipErr)
 				}
 				return nil, fmt.Errorf("array %s: unexpected child element %q, want %q", tn, t.Name.Local, wantLocal)
+			}
+			if wantLocal == string(TypeString) && isNilled(t.Attr) {
+				if err := d.Skip(); err != nil {
+					return nil, err
+				}
+				var null T
+				out = append(out, null)
+				continue
 			}
 			var holder struct {
 				Text string `xml:",chardata"`

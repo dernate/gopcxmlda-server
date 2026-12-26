@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1273,5 +1274,85 @@ func TestValue_AcceptedMeansEncodable(t *testing.T) {
 		if got.Items[1].DecodeErr != nil || got.Items[1].Value == nil {
 			t.Errorf("%s: the item after it was lost: %v", body, got.Items[1].DecodeErr)
 		}
+	}
+}
+
+// TestStringArray_NullElements pins that a missing string in an
+// ArrayOfString stays one. The schema declares the elements nillable
+// (Appendix B p. 88), and a string that is not there is not an empty one.
+func TestStringArray_NullElements(t *testing.T) {
+	a, empty := "a", ""
+	doc := `<Wrap xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:opc="` + Namespace + `">` +
+		`<Items><Value xsi:type="opc:ArrayOfString"><string>a</string><string xsi:nil="true"/><string/>` +
+		`<string xsi:nil="1"></string><string xsi:nil="false">a</string></Value></Items>` +
+		`<Items><Value xsi:type="opc:ArrayOfInt"><int xsi:nil="true"/></Value></Items></Wrap>`
+	var got scopedItems
+	if err := Decode([]byte(doc), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Items[0].Value == nil {
+		t.Fatalf("the array was refused: %v", got.Items[0].DecodeErr)
+	}
+	if got.Items[1].Value != nil || ItemResultIDFor(got.Items[1].DecodeErr) != ErrBadType {
+		t.Errorf("a null in an ArrayOfInt, which the schema does not allow, gave %v", got.Items[1].DecodeErr)
+	}
+	want := NewArrayValue(NewNullableStringArray([]*string{&a, nil, &empty, nil, &a}))
+	check := func(name string, v Value) {
+		t.Helper()
+		if !v.Equal(want) {
+			t.Errorf("%s: got %+v, want %+v", name, v, want)
+		}
+		arr, err := v.Array()
+		if err != nil {
+			t.Fatal(err)
+		}
+		nullable, err := arr.NullableStrings()
+		if err != nil || len(nullable) != 5 || nullable[1] != nil || nullable[2] == nil || nullable[3] != nil || *nullable[4] != "a" {
+			t.Errorf("%s: NullableStrings = %v, %v", name, nullable, err)
+		}
+		if plain, err := arr.Strings(); err != nil || !slices.Equal(plain, []string{"a", "", "", "", "a"}) {
+			t.Errorf("%s: Strings = %q, %v", name, plain, err)
+		}
+		if arr.Len() != 5 || arr.ElemType() != TypeString {
+			t.Errorf("%s: %d elements of type %s", name, arr.Len(), arr.ElemType())
+		}
+	}
+	check("decoded", *got.Items[0].Value)
+
+	inResponse := encodeInResponse(t, *got.Items[0].Value)
+	if !strings.Contains(inResponse, `<string xsi:nil="true"></string><string></string>`) {
+		t.Errorf("the null is not written as one:\n%s", inResponse)
+	}
+	standalone, err := xmlMarshalNamed(t, "Value", want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"in a response": inResponse, "standalone": "<W>" + string(standalone) + "</W>"} {
+		if err := checkNamespaceWellFormed([]byte(out)); err != nil {
+			t.Errorf("%s: %v:\n%s", name, err, out)
+		}
+		var back struct {
+			Value Value `xml:"Value"`
+		}
+		if err := Decode([]byte(out), &back); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		check(name, back.Value)
+	}
+
+	// Without a null both constructors make the same array.
+	plain := NewArrayValue(NewStringArray([]string{"a", ""}))
+	if !plain.Equal(NewArrayValue(NewNullableStringArray([]*string{&a, &empty}))) {
+		t.Error("an array without nulls differs by constructor")
+	}
+	if plain.Equal(NewArrayValue(NewNullableStringArray([]*string{&a, nil}))) {
+		t.Error("a null equals an empty string")
+	}
+	arr, _ := plain.Array()
+	if s, err := arr.NullableStrings(); err != nil || len(s) != 2 || s[1] == nil {
+		t.Errorf("NullableStrings without nulls = %v, %v", s, err)
+	}
+	if _, err := NewInt32Array(nil).NullableStrings(); err == nil {
+		t.Error("NullableStrings of an ArrayOfInt succeeded")
 	}
 }
