@@ -202,6 +202,16 @@ func TestCodeWithoutNamespace_IsLoggedOnce(t *testing.T) {
 		t.Errorf("%d log lines, want 3: %q", len(lines), lines)
 	}
 
+	// The item of a GetProperties has a code as well.
+	log.lines = nil
+	h.backend.Properties = funcProperties(func([]backend.PropertyRequest) []backend.Result[[]backend.Property] {
+		return []backend.Result[[]backend.Property]{{ResultID: odd("E_ITEM")}}
+	})
+	postSOAP(t, h, getPropertiesRequestBody("A"))
+	if lines := log.Lines(); len(lines) != 1 || !strings.HasSuffix(lines[0], "code E_ITEM") {
+		t.Errorf("logged %q, want E_ITEM once", lines)
+	}
+
 	// However many a backend makes up, neither the log nor the memory of
 	// what was logged grows with them.
 	log.lines = nil

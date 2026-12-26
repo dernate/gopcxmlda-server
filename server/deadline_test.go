@@ -447,3 +447,23 @@ func TestRequestDeadline_PassedAtReceipt(t *testing.T) {
 		})
 	}
 }
+
+// TestWithRequestDeadline_EarlierDeadlineWins: a backend that plans by
+// ctx.Deadline must see "the lesser of the RequestDeadline and the system
+// based timeout" (§3.1.6, pp. 34-35).
+func TestWithRequestDeadline_EarlierDeadlineWins(t *testing.T) {
+	h := newTestHandler(t, amplifyingBackend(), Config{}, clocktest.New(time.Now()))
+	sooner, later := time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
+	for name, tc := range map[string]struct{ server, client time.Time }{
+		"server's": {sooner, later},
+		"client's": {later, sooner},
+	} {
+		parent, cancel := context.WithDeadline(context.Background(), tc.server)
+		ctx, stop := h.withRequestDeadline(parent, xmlda.RequestOptions{RequestDeadline: &tc.client})
+		if got, ok := ctx.Deadline(); !ok || !got.Equal(sooner) {
+			t.Errorf("%s: Deadline %v, %v; want %v", name, got, ok, sooner)
+		}
+		stop()
+		cancel()
+	}
+}

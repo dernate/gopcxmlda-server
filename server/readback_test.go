@@ -475,3 +475,72 @@ func TestHandleWrite_SizeLimitIsSettledBeforeWriting(t *testing.T) {
 		})
 	}
 }
+
+// TestHandleWrite_ReadBackIsReportedAsRead: what qualifies the value is
+// reported with it, unless the write has something to say itself; and a
+// value that is null has the type it has, there being nothing to convert.
+func TestHandleWrite_ReadBackIsReportedAsRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		clamped bool
+		want    xmlda.ErrorCode
+	}{"written": {false, vendorSuccess}, "clamped": {true, xmlda.SuccessClamp}} {
+		t.Run(name, func(t *testing.T) {
+			null := xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"})
+			be := backend.Backend{Status: newTestStatus(), Writer: outcomeWriter{backend.Result[backend.WriteOutcome]{Value: backend.WriteOutcome{Clamped: tc.clamped}}},
+				Reader: funcReader(func(context.Context, []backend.ReadRequestItem) (readResults, error) {
+					return readResults{{ResultID: vendorSuccess, Value: goodSample(xmlda.NewInt32(3))}, {Value: goodSample(null)}}, nil
+				})}
+			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil),
+				writeBody("true", "", writeItem("A", intValue)+writeItem("null", intValue)))).RItemList.Items
+			if iv := itemByHandle(t, got, "A"); iv.ResultID != tc.want || iv.Value == nil || !iv.Value.Equal(xmlda.NewInt32(3)) {
+				t.Errorf("got %+v, want %v with the value", iv, tc.want)
+			}
+			if iv := itemByHandle(t, got, "null"); iv.Value == nil || !iv.Value.IsNil() || iv.Value.TypeName() != null.TypeName() {
+				t.Errorf("got %+v, want the null of the item's own type", iv.Value)
+			}
+		})
+	}
+}
+
+// TestWriteOnlyItem_UnencodableType: a type no response can name must not
+// cost the items next to it.
+func TestWriteOnlyItem_UnencodableType(t *testing.T) {
+	be := backend.Backend{Status: newTestStatus(), Reader: funcReader(func(context.Context, []backend.ReadRequestItem) (readResults, error) {
+		return readResults{{Value: goodSample(xmlda.NewInt32(1))},
+			{ResultID: xmlda.ErrWriteOnly, Value: backend.ItemSample{Value: xmlda.NewNil(xmlda.QName{Space: "urn:x", Local: "a b<"})}}}, nil
+	})}
+	raw := readBody(t, postSOAP(t, newTestHandler(t, be, Config{}, nil), readRequestBody([]string{"fine", "write-only"})))
+	got := decodeResponseFrom[xmlda.ReadResponse](t, raw).RItemList.Items
+	if len(got) != 2 || got[0].Value == nil || got[1].ResultID != xmlda.ErrWriteOnly || strings.Contains(raw, "a b") {
+		t.Errorf("got %s, want the value, and E_WRITEONLY without the type", raw)
+	}
+}
+
+// TestHandleWrite_NothingFits: the last resort still tells that the items
+// were written. The check before writing excludes it, so the limit changes
+// here while they are.
+func TestHandleWrite_NothingFits(t *testing.T) {
+	be, _, _ := newRWBackend(t)
+	h := newTestHandler(t, be, Config{}, nil)
+	h.backend.Writer = funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+		h.cfg.MaxResponseBytes = 100
+		return make(writeResults, len(items)), nil
+	})
+	f := decodeFault(t, postSOAP(t, h, writeBody("false", "", writeItem("A", intValue))))
+	if f == nil || f.Code.Local != "E_FAIL" || !strings.Contains(f.Text, "the write was carried out") || !strings.Contains(f.Text, "read the items") {
+		t.Errorf("got %+v, want E_FAIL saying that the write was carried out", f)
+	}
+}
+
+// TestHandleWrite_LongTextsAreDropped: the texts of Errors have no bound
+// either. The code each of them is for is on the item.
+func TestHandleWrite_LongTextsAreDropped(t *testing.T) {
+	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: outcomeWriter{backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrRange}}}
+	h := newTestHandler(t, be, Config{MaxResponseBytes: 10_000,
+		ErrorText: func(xmlda.ErrorCode, string) string { return strings.Repeat("t", 20_000) }}, nil)
+	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false", "", writeItem("A", intValue))))
+	iv := got.RItemList.Items[0]
+	if iv.ResultID != xmlda.ErrRange || iv.Quality == nil || !iv.Quality.IsBad() || len(got.Errors) != 0 {
+		t.Errorf("got %+v, Errors %d; want E_RANGE with bad quality, and no Errors", iv, len(got.Errors))
+	}
+}
