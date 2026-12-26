@@ -9,10 +9,8 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
-	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/subscription"
-	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -34,18 +32,6 @@ func msInt32(d time.Duration) int32 {
 		return 0
 	}
 	return int32(ms)
-}
-
-// subscriptionBackendCaller puts the backend calls the subscription engine
-// makes — a Subscribe's own and every poll — under the same bound and the
-// same latency metric as the ones a request handler makes itself.
-func subscriptionBackendCaller(m telemetry.Metrics, clk clock.Clock, timeout time.Duration) func(context.Context, string, func() error) error {
-	return func(ctx context.Context, operation string, call func() error) error {
-		_, err := observeBackend(ctx, m, clk, operation, timeout, func() (struct{}, error) {
-			return struct{}{}, call()
-		})
-		return err
-	}
 }
 
 // convertible reports whether values of v's data type can be converted to

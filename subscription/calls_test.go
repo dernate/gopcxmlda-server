@@ -12,69 +12,6 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// TestCallGate_ProbesWithGrowingIntervals pins the two properties the gate
-// exists for: abandoned calls do not pile up without limit, and it never
-// closes for good.
-func TestCallGate_ProbesWithGrowingIntervals(t *testing.T) {
-	g := &callGate{limit: 2, base: time.Second}
-	now := testEpoch
-	for range 3 { // concurrent calls admitted below the limit, all abandoned
-		if probe, err := g.admit(now); err != nil || probe {
-			t.Fatalf("below the limit: probe=%v err=%v", probe, err)
-		}
-	}
-	for range 3 {
-		g.abandoned(now, false)
-	}
-
-	for _, wait := range []time.Duration{1, 2, 4, 8, 16, 32, 32} {
-		wait *= time.Second
-		if _, err := g.admit(now.Add(wait - 1)); !errors.Is(err, errCallRefused) || errors.Is(err, errGateContended) {
-			t.Fatalf("admitted a call %v after the last abandoned one, want a wait of %v (err %v)", wait-1, wait, err)
-		}
-		now = now.Add(wait)
-		probe, err := g.admit(now)
-		if err != nil || !probe {
-			t.Fatalf("after %v: probe=%v err=%v, want a probe", wait, probe, err)
-		}
-		if _, err := g.admit(now); !errors.Is(err, errGateContended) {
-			t.Fatalf("a second call was admitted next to the probe (err %v)", err)
-		}
-		g.abandoned(now, probe)
-	}
-
-	// A probe that succeeds re-opens the gate for the next one at once,
-	// although the stuck calls are still there.
-	now = now.Add(32 * time.Second)
-	for range 3 {
-		probe, err := g.admit(now)
-		if err != nil {
-			t.Fatalf("after a successful probe: %v", err)
-		}
-		g.returned(probe)
-	}
-
-	// And stuck calls that return restore normal admission.
-	for range 10 {
-		g.released()
-	}
-	if probe, err := g.admit(now); err != nil || probe || g.stuck != 0 {
-		t.Errorf("after all calls returned: probe=%v err=%v stuck=%d", probe, err, g.stuck)
-	}
-}
-
-// goCall is a Config.CallBackend that stops waiting when ctx is done.
-func goCall(ctx context.Context, _ string, call func() error) error {
-	done := make(chan error, 1)
-	go func() { done <- call() }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // TestShutdown_WaitsForAbandonedCall: giving up on a call must not hide it
 // from Wait, which promises that every background goroutine has exited.
 func TestShutdown_WaitsForAbandonedCall(t *testing.T) {
@@ -82,7 +19,7 @@ func TestShutdown_WaitsForAbandonedCall(t *testing.T) {
 	ref := backend.ItemRef{ItemName: "Item1"}
 	r.Set(ref, xmlda.NewInt32(1))
 	m := NewManager(backend.Backend{Reader: r}, nil, nil, nil, Config{
-		ReapInterval: time.Hour, CallBackend: goCall, BackendTimeout: 20 * time.Millisecond,
+		ReapInterval: time.Hour, BackendTimeout: 20 * time.Millisecond,
 	})
 	handle := createOneItem(t, m, ref, time.Millisecond, false)
 	<-r.started
@@ -217,28 +154,18 @@ func TestPoll_PanickingReadIsReported(t *testing.T) {
 	}
 }
 
-// TestPendingCall_GivenUpBeforeItStarted covers the order a loaded machine
-// can produce: the caller stops waiting before the call's goroutine has run
-// at all. The backend must then not be entered, and the WaitGroup slot be
-// returned exactly once.
-func TestPendingCall_GivenUpBeforeItStarted(t *testing.T) {
-	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
-	gate := &callGate{limit: 1, base: time.Second}
-	late := make(chan func() error, 1)
-	m.cfg.CallBackend = func(_ context.Context, _ string, call func() error) error {
-		late <- call
-		return context.DeadlineExceeded
-	}
-	entered := false
-	_, err := callBackend(context.Background(), m, opPoll, func() (int, error) { entered = true; return 1, nil }, gate)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want the caller's deadline", err)
-	}
-	if err := (<-late)(); err == nil || entered {
-		t.Errorf("the backend was entered (%v) for a call nobody waits for", entered)
-	}
-	if gate.stuck != 0 {
-		t.Errorf("a call that never started counts as stuck")
-	}
-	shutdownManager(t, m) // panics or hangs if the slot is not balanced
+// TestCreate_PanicReachesTheCaller: Subscribe's reads run on a goroutine of
+// their own, where an unrecovered panic would end the process. It belongs
+// to the request that caused it, with the stack it happened on.
+func TestCreate_PanicReachesTheCaller(t *testing.T) {
+	m := newTestManager(&panicOnPollReader{fakeReader: newFakeReader(), panics: true}, clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	defer func() {
+		got, _ := recover().(string) // which any logger can print
+		if !strings.Contains(got, "poll panic") || !strings.Contains(got, "panicOnPollReader") {
+			t.Errorf("recovered %q, want the panic's value and stack", got)
+		}
+	}()
+	_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{}}})
+	t.Errorf("Create returned (%v)", err)
 }

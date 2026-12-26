@@ -109,9 +109,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	for i, it := range req.Items {
 		readItems[i] = backend.ReadRequestItem{Ref: it.Ref}
 	}
-	results, err := callBackend(ctx, m, opSubscribe, func() ([]backend.Result[backend.ItemSample], error) {
-		return m.backend.Reader.Read(ctx, readItems)
-	}, m.createGate)
+	results, err := createCall(ctx, m, newCallKey("Read", req.Items), m.createGate,
+		func(ctx context.Context) ([]backend.Result[backend.ItemSample], error) {
+			return m.backend.Reader.Read(ctx, readItems)
+		})
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -223,7 +224,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		pingRate:            pingRate,
 		lastPolledAt:        m.clock.Now(),
 		changedCh:           make(chan struct{}),
-		readGate:            &callGate{limit: 1, base: m.cfg.callTimeout()},
+		callGate:            newCallGate("one subscription's polls", maxCallsPerSubscription, maxCallsPerSubscription*3/4, 0, 0),
 	}
 
 	// The shutdown check and the limit re-check must both happen in the
@@ -264,7 +265,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	m.mu.Unlock()
 	m.metrics.SetActiveSubscriptions(m.count())
 
-	m.startRefreshing(ctx, s)
+	m.startRefreshing(ctx, s, newCallKey("WatchItems", req.Items))
 
 	out.Handle = s.handle
 	return out, nil
@@ -304,9 +305,10 @@ func (m *Manager) reviseSamplingRates(ctx context.Context, reqItems []CreateItem
 	for i, it := range reqItems {
 		rateReqs[i] = backend.RateRequest{Ref: it.Ref, RequestedSamplingRate: requested[i]}
 	}
-	rates, err := callBackend(ctx, m, opSubscribe, func() ([]time.Duration, error) {
-		return reviser.ReviseSamplingRates(ctx, rateReqs)
-	}, m.createGate)
+	rates, err := createCall(ctx, m, newCallKey("ReviseSamplingRates", reqItems), m.optionalGate,
+		func(ctx context.Context) ([]time.Duration, error) {
+			return reviser.ReviseSamplingRates(ctx, rateReqs)
+		})
 	if err != nil {
 		m.log.Warn("subscription: ReviseSamplingRates failed, honoring the requested rates",
 			"error", err.Error())

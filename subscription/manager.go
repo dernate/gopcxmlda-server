@@ -33,8 +33,14 @@ type Config struct {
 	// MaxConcurrentPolls bounds how many poll-mode backend calls may run
 	// at once, regardless of how many subscriptions are due to poll at
 	// the same instant.
-	// A call that was abandoned because it did not return in time no longer
-	// counts; those are limited separately (callGate).
+	//
+	// A call that was given up because it did not return in time no longer
+	// counts, and while there are such calls, slow ones give up their place
+	// early. At most 128 times this many calls can be inside the backend
+	// altogether, however long it stays stuck, and at most 24 for one
+	// subscription; what cannot be read for that reason reports E_TIMEDOUT.
+	// Reads that test whether items answer again after such a call are
+	// limited to MaxConcurrentPolls at once on their own.
 	MaxConcurrentPolls int
 	// ReapInterval is how often the abandonment reaper sweeps.
 	ReapInterval time.Duration
@@ -54,22 +60,14 @@ type Config struct {
 	MaxBufferedSamplesPerItem int
 	// PollTimeout bounds each individual poll-mode backend.Reader.Read
 	// call, and how long Create waits for backend.ChangeNotifier's
-	// WatchItems.
+	// WatchItems. The engine stops waiting then even if the backend ignores
+	// its context.
 	PollTimeout time.Duration
-	// BackendTimeout, if positive, lowers PollTimeout to at most this.
+	// BackendTimeout, if positive, lowers PollTimeout to at most this, and
+	// bounds the reads Create makes itself. Otherwise those are bounded by
+	// Create's context, or by PollTimeout if that has no deadline.
 	// server.Config.BackendTimeout is forwarded here.
 	BackendTimeout time.Duration
-	// CallBackend runs one backend call made on behalf of a subscription
-	// and returns its error — or, if it decides to stop waiting (at the
-	// latest when ctx is done), an error of its own while call keeps
-	// running on another goroutine. operation is "Subscribe" or
-	// "SubscriptionPoll", for telemetry. The server layer supplies the
-	// same bounded call it uses for Read and Write.
-	//
-	// nil runs call directly. A backend that ignores its context can then
-	// block Create, and occupy a MaxConcurrentPolls slot, for as long as
-	// it likes.
-	CallBackend func(ctx context.Context, operation string, call func() error) error
 	// MaxTotalSubscribedItems caps the number of subscribed items across
 	// all subscriptions at once; <= 0 means unlimited. It exists because
 	// the per-axis limits multiply: MaxConcurrentSubscriptions and the
@@ -169,9 +167,6 @@ func (c Config) withDefaults() Config {
 	if c.PollTimeout <= 0 {
 		c.PollTimeout = 30 * time.Second
 	}
-	if c.CallBackend == nil {
-		c.CallBackend = func(_ context.Context, _ string, call func() error) error { return call() }
-	}
 	return c
 }
 
@@ -204,11 +199,13 @@ type Manager struct {
 	rootCancel context.CancelFunc
 	wg         sync.WaitGroup
 
-	pollSem chan struct{}
-	// pollGate and createGate limit the abandoned backend calls left
-	// behind by polls and by Create. They are separate so that Subscribe
-	// requests for a dead item cannot use up what polling needs.
-	pollGate, createGate *callGate
+	// pollSem holds the MaxConcurrentPolls slots, testSem those for reads
+	// of suspects (suspects.go).
+	pollSem, testSem chan struct{}
+	// pollGate, createGate and optionalGate are the hard limits on calls
+	// inside the backend: for polls, for Subscribe's reads, and for
+	// ReviseSamplingRates and WatchItems.
+	pollGate, createGate, optionalGate *callGate
 
 	// budget bounds buffered samples across every subscription
 	// (Config.MaxTotalBufferedSamples).
@@ -246,10 +243,15 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 		rootCtx:    ctx,
 		rootCancel: cancel,
 		pollSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
-		pollGate:   &callGate{limit: stuckCallsPerPoll * cfg.MaxConcurrentPolls, base: cfg.callTimeout()},
-		createGate: &callGate{limit: stuckCallsPerPoll * cfg.MaxConcurrentPolls, base: cfg.callTimeout()},
+		testSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		budget:     &sampleBudget{max: int64(cfg.MaxTotalBufferedSamples)},
 	}
+	gate := func(name string, limit int) *callGate {
+		return newCallGate(name, limit, limit/2, lastRepeats, cfg.callTimeout())
+	}
+	m.pollGate = gate("polls", callsPerPollSlot*cfg.MaxConcurrentPolls)
+	m.createGate = gate("Subscribe reads", maxCreateCalls)
+	m.optionalGate = gate("Subscribe rates and watches", maxCreateCalls)
 	m.startReaper()
 	return m
 }
@@ -332,6 +334,10 @@ type itemState struct {
 	// time a read actually ran, which is what keeps every item on its own
 	// rate within the subscription's single shared timer chain (ADR-008).
 	nextDue time.Time
+
+	// Guarded by the subState's mu, not by mu above.
+	reading bool // a poll that includes this item is in flight
+	suspect bool // its read hung; read only by testSuspects
 }
 
 // subState is one subscription's full state.
@@ -351,17 +357,24 @@ type subState struct {
 	changedCh    chan struct{}
 	// timer is the pending poll-mode timer, stopped on cancellation so a
 	// terminated subscription is not kept reachable until its next tick
-	// (see schedulePoll/stopPolling in poll.go). nil in push mode.
-	timer clock.Timer
+	// (see schedulePoll/stopPolling in poll.go). armed says that there is
+	// one, or is about to be, for the time armedFor; armGen identifies it.
+	timer    clock.Timer
+	armed    bool
+	armedFor time.Time
+	armGen   uint64
 	// pushed reports that the backend is delivering changes by itself
 	// (push mode), so that an item without a new event is known to be
-	// unchanged up to now. False while polling.
-	pushed bool
+	// unchanged up to now; polling, that this engine reads the items. At
+	// most one is set.
+	pushed, polling bool
 
-	// readGate allows this subscription one abandoned poll read at a time
-	// (and rare retries while it is stuck), so a dead device costs one
-	// goroutine per subscription rather than one per sampling interval.
-	readGate *callGate
+	// incidents are the reads that hung and are not cleared up yet, testing
+	// says that a test of one is in flight (suspects.go).
+	incidents []*incident
+	testing   bool
+	// callGate limits this subscription's own polls inside the backend.
+	callGate *callGate
 
 	busyFlag int32 // accessed via sync/atomic; guards E_BUSY (REQ-SUBSCRIPTION-009)
 }

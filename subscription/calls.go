@@ -2,275 +2,418 @@ package subscription
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/telemetry"
 )
 
 // Backend calls made on behalf of subscriptions.
 //
 // A context deadline is a request to stop, not a mechanism that stops
 // anything: a backend blocked in a device library returns when it likes,
-// or never. Every call this package makes therefore goes through
-// callBackend, which stops WAITING when Config.CallBackend says so. The
-// abandoned call itself keeps running — Go cannot stop it — which is why
-// callGate limits how many of those may pile up.
+// or never. Every call this package makes therefore runs on a goroutine of
+// its own (callBackend), which its caller stops waiting for when the
+// context ends. The abandoned call keeps running — Go cannot stop it — so
+// every one of them passes a callGate, which counts it until the backend
+// has really returned.
 
-// Operation names passed to Config.CallBackend.
+// Operation names for telemetry.
 const (
 	opSubscribe = "Subscribe"
 	opPoll      = "SubscriptionPoll"
 )
 
+// The hard limits on calls that are inside the backend at the same time,
+// abandoned ones included. They hold however long the backend stays stuck.
+const (
+	// callsPerPollSlot times Config.MaxConcurrentPolls is the limit on the
+	// polls of all subscriptions together. High, because it has to leave
+	// room for one stuck read of every subscription on a dead device, and
+	// such a call costs little more than a parked goroutine.
+	callsPerPollSlot = 128
+	// maxCreateCalls is the limit on Subscribe's own reads, and once more on
+	// the optional calls it can do without (ReviseSamplingRates,
+	// WatchItems). They are separate so that none of these uses up what
+	// another one needs.
+	maxCreateCalls = 1024
+	// lastRepeats is how many of the calls callGate leaves for repeating
+	// stuck ones are handed out one at a time.
+	lastRepeats = 16
+	// maxCallsPerSubscription is the limit on one subscription's polls.
+	// Three quarters of it are available to testSuspects, which is enough
+	// to find one dead item among 100 000 (one hung read per halving).
+	maxCallsPerSubscription = 24
+)
+
 // errCallRefused reports that a call was not made because too many earlier
 // ones have not returned. It is a context.DeadlineExceeded, so that it is
 // reported as E_TIMEDOUT exactly like the calls that caused it.
-var errCallRefused = fmt.Errorf("subscription: backend call not attempted, earlier calls have not returned: %w",
+var errCallRefused = fmt.Errorf("subscription: backend call not attempted, too many earlier calls have not returned: %w",
 	context.DeadlineExceeded)
 
-// errGateContended is the errCallRefused of a call that merely arrived
-// while another one was probing the backend at callGate's limit. It says
-// nothing about the items the call was for.
-var errGateContended = fmt.Errorf("another call is testing the backend: %w", errCallRefused)
+// errNoPollSlot reports that a read was not made because
+// Config.MaxConcurrentPolls others were running for three whole callTimeouts.
+var errNoPollSlot = fmt.Errorf("subscription: backend call not attempted, too many others are running: %w",
+	context.DeadlineExceeded)
 
-// stuckCallsPerPoll times Config.MaxConcurrentPolls is how many abandoned
-// calls may be outstanding across all subscriptions before callGate starts
-// refusing new ones. Generous, because an abandoned call costs little more
-// than a parked goroutine while a refused one costs a healthy item its
-// sample; the limit that normally applies is the per-subscription one.
-const stuckCallsPerPoll = 32
-
-// maxRetryBackoff caps callGate's retry interval, as a multiple of its
-// base interval.
-const maxRetryBackoff = 32
-
-// callGate limits how many abandoned, still-running backend calls may
-// exist. Below its limit it admits every call. At the limit it admits one
-// at a time, and after each of those that is abandoned too it waits twice
-// as long before the next.
+// callGate is a hard limit on how many calls may be inside the backend.
 //
-// It keeps probing rather than refusing outright because calls that never
-// return say nothing about whether NEW calls would: a device that was
-// rebooted answers again while the calls it swallowed stay stuck for good,
-// and a hard limit would then end polling until the process is restarted.
+// A call that repeats one which is still stuck may use only half of the
+// limit. The rest is reserved for calls that have no such history: a dead
+// device being tried again and again must not take away what the healthy
+// ones need.
+//
+// The last few of that half are rationed: one at a time, and after each
+// that does not return the wait for the next doubles. Otherwise many
+// subscriptions on one dead device would use them all up within minutes,
+// and nobody would be left to notice that it is back.
 type callGate struct {
-	limit int
-	base  time.Duration
+	name        string
+	limit       int
+	repeatLimit int
+	rationed    int           // the last this many below repeatLimit
+	base        time.Duration // the first wait between rationed calls
 
-	mu      sync.Mutex
-	stuck   int
-	probing bool
-	wait    time.Duration
-	retryAt time.Time
+	mu       sync.Mutex
+	running  int
+	stuck    int             // those of running whose caller has given up
+	stuckBy  map[callKey]int // stuck, by what the call was for
+	wait     time.Duration
+	repeatAt time.Time
+	refused  bool // a refusal has been logged and is not over yet
 }
 
-// admit returns nil if a call may start at now, errCallRefused or
-// errGateContended otherwise. Every admitted call must be followed by
-// exactly one of returned, abandoned or withdraw; probe is to be handed
-// back to it.
-func (g *callGate) admit(now time.Time) (probe bool, err error) {
+func newCallGate(name string, limit, repeatLimit, rationed int, base time.Duration) *callGate {
+	return &callGate{name: name, limit: limit, repeatLimit: repeatLimit, rationed: rationed, base: base,
+		stuckBy: map[callKey]int{}}
+}
+
+// admit takes a slot, to be returned with leave. repeat says that an
+// earlier call for the same thing is stuck; it is implied, and returned as
+// true, if one with the same key is, unless that is the zero callKey.
+func (g *callGate) admit(key callKey, repeat bool, now time.Time, log telemetry.Logger) (repeated bool, err error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	switch {
-	case g.stuck < g.limit:
-		return false, nil
-	case g.probing:
-		return false, errGateContended
-	case now.Before(g.retryAt):
-		return false, errCallRefused
+	limit := g.limit
+	repeat = repeat || key != (callKey{}) && g.stuckBy[key] > 0
+	if repeat {
+		limit = g.repeatLimit
+		if limit-g.running <= g.rationed {
+			if now.Before(g.repeatAt) {
+				g.mu.Unlock()
+				return true, errCallRefused
+			}
+			if g.running < limit {
+				// Assume the worst until a call returns in time (leave).
+				g.wait = max(g.base, 2*g.wait)
+				g.repeatAt = now.Add(g.base + g.wait)
+			}
+		}
 	}
-	g.probing = true
-	return true, nil
+	if g.running < limit {
+		g.running++
+		g.mu.Unlock()
+		return repeat, nil
+	}
+	first, running := !g.refused, g.running
+	g.refused = true
+	g.mu.Unlock()
+	if first { // once per outage
+		log.Error("subscription: refusing backend calls, too many earlier ones have not returned",
+			"calls", g.name, "running", running, "limit", limit)
+	}
+	return repeat, errCallRefused
 }
 
-// returned records that an admitted call returned in time.
-func (g *callGate) returned(probe bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if probe {
-		g.probing = false
-	}
-	g.wait, g.retryAt = 0, time.Time{}
-}
-
-// abandoned records that the caller gave up on an admitted call at now.
-// The call still counts until released is called.
-func (g *callGate) abandoned(now time.Time, probe bool) {
+// abandon records that the caller of an admitted call has given up on it.
+func (g *callGate) abandon(key callKey) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.stuck++
-	if probe {
-		g.probing = false
-		g.wait = min(2*g.wait, maxRetryBackoff*g.base)
-	}
-	if g.stuck >= g.limit {
-		g.wait = max(g.wait, g.base)
-		g.retryAt = now.Add(g.wait)
-	}
+	g.stuckBy[key]++
 }
 
-// released records that an abandoned call has returned after all.
-func (g *callGate) released() {
+// leave returns the slot of a call that is no longer inside the backend.
+// repeated is what admit returned for it.
+func (g *callGate) leave(key callKey, repeated, abandoned bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.stuck--
-	g.wait, g.retryAt = 0, time.Time{}
-}
-
-// callGates is every gate one call has to pass.
-type callGates []*callGate
-
-// admit admits the call through all gates or through none.
-func (gs callGates) admit(now time.Time) (probes []bool, err error) {
-	probes = make([]bool, len(gs))
-	for i, g := range gs {
-		if probes[i], err = g.admit(now); err != nil {
-			for j := range i {
-				gs[j].withdraw(probes[j])
-			}
-			return nil, err
+	g.running--
+	if repeated || abandoned {
+		g.wait, g.repeatAt = 0, time.Time{} // what used to be stuck answers
+	}
+	if abandoned {
+		g.stuck--
+		if g.stuckBy[key]--; g.stuckBy[key] == 0 {
+			delete(g.stuckBy, key)
 		}
 	}
-	return probes, nil
-}
-
-// withdraw takes back an admission whose call was never made.
-func (g *callGate) withdraw(probe bool) {
-	if probe {
-		g.mu.Lock()
-		g.probing = false
-		g.mu.Unlock()
+	if g.running <= g.repeatLimit/2 {
+		g.refused = false
 	}
 }
 
-// pendingCall tracks one admitted call from its start until it has
-// returned AND its caller has stopped waiting, in whichever order.
+func (g *callGate) counts() (running, stuck int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.running, g.stuck
+}
+
+func (g *callGate) stuckCalls() int {
+	_, stuck := g.counts()
+	return stuck
+}
+
+// repeatPossible reports whether admit would accept a repeated call.
+func (g *callGate) repeatPossible() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.running < g.repeatLimit
+}
+
+// callKey identifies what a call is for: the operation and its items.
+type callKey [sha256.Size]byte
+
+func newCallKey(operation string, items []CreateItemRequest) callKey {
+	h := sha256.New()
+	str := func(s string) {
+		var n [8]byte
+		binary.LittleEndian.PutUint64(n[:], uint64(len(s)))
+		h.Write(n[:])
+		h.Write([]byte(s))
+	}
+	str(operation)
+	for _, it := range items {
+		str(it.Ref.ItemPath)
+		str(it.Ref.ItemName)
+	}
+	return callKey(h.Sum(nil))
+}
+
+// pendingCall tracks one admitted call until the backend has returned AND
+// its caller has stopped waiting, in whichever order.
 type pendingCall struct {
 	m      *Manager
-	gates  callGates
-	probes []bool
+	key    callKey
+	gates  []admission
+	onLate func() // runs when the call returns after it was given up
 
 	mu       sync.Mutex
-	started  bool
 	finished bool
 	givenUp  bool
 }
 
-// beginCall admits a call through gates and takes a WaitGroup slot for it,
-// so that Manager.Wait knows about the call even after it was abandoned.
-func (m *Manager) beginCall(gates ...*callGate) (*pendingCall, error) {
-	c := &pendingCall{m: m, gates: gates}
-	var err error
-	if c.probes, err = c.gates.admit(m.clock.Now()); err != nil {
-		return nil, err
+type admission struct {
+	gate     *callGate
+	repeated bool
+}
+
+// beginCall admits a call through all of gates, or through none, and takes
+// a WaitGroup slot for it, so that Manager.Wait knows about the call even
+// after it was abandoned. The caller must run finish when the backend has
+// returned.
+func (m *Manager) beginCall(key callKey, repeat bool, onLate func(), gates ...*callGate) (*pendingCall, error) {
+	c := &pendingCall{m: m, key: key, onLate: onLate}
+	withdraw := func() {
+		for _, a := range c.gates {
+			a.gate.leave(key, a.repeated, false)
+		}
+	}
+	for _, g := range gates {
+		repeated, err := g.admit(key, repeat, m.clock.Now(), m.log)
+		if err != nil {
+			withdraw()
+			return nil, err
+		}
+		c.gates = append(c.gates, admission{g, repeated})
 	}
 	// Under m.mu with the shutdown check, for the reason goTracked gives.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.rootCtx.Err() != nil {
-		for i, g := range c.gates {
-			g.withdraw(c.probes[i])
-		}
+		withdraw()
 		return nil, ErrShuttingDown
 	}
 	m.wg.Add(1)
 	return c, nil
 }
 
-// start is called on the call's own goroutine right before the backend is
-// entered. It reports false if the caller gave up before that.
-func (c *pendingCall) start() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.givenUp {
-		return false
-	}
-	c.started = true
-	return true
-}
-
-// finish is called on the call's own goroutine when the backend returned
-// (or panicked).
+// finish is called on the call's own goroutine when the backend has
+// returned.
 func (c *pendingCall) finish() {
+	defer c.m.wg.Done()
 	c.mu.Lock()
 	c.finished = true
 	late := c.givenUp
-	c.mu.Unlock()
-	if late {
-		for _, g := range c.gates {
-			g.released()
-		}
+	for _, a := range c.gates {
+		a.gate.leave(c.key, a.repeated, late)
 	}
-	c.m.wg.Done()
+	c.mu.Unlock()
+	if late && c.onLate != nil {
+		c.onLate()
+	}
 }
 
-// settle is called by the caller when it stops waiting, for whatever
-// reason. It reports whether the backend had returned by then.
-func (c *pendingCall) settle() bool {
+// giveUp is called by a caller that stops waiting. It reports false if the
+// backend has returned by then.
+func (c *pendingCall) giveUp() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.finished {
-		c.givenUp = true
+	if c.finished {
+		return false
 	}
-	switch {
-	case c.finished:
-		for i, g := range c.gates {
-			g.returned(c.probes[i])
-		}
-	case c.started:
-		// Still under c.mu, so finish cannot release what has not been
-		// counted yet.
-		now := c.m.clock.Now()
-		for i, g := range c.gates {
-			g.abandoned(now, c.probes[i])
-		}
-	default:
-		// Never entered the backend, and start now refuses to.
-		for i, g := range c.gates {
-			g.withdraw(c.probes[i])
-		}
-		c.m.wg.Done()
+	c.givenUp = true
+	for _, a := range c.gates {
+		a.gate.abandon(c.key)
 	}
-	return c.finished
+	return true
 }
 
-// delivered is settle for a caller that has received the call's result
-// directly from its goroutine, which may not have reached finish yet.
-func (c *pendingCall) delivered() {
-	for i, g := range c.gates {
-		g.returned(c.probes[i])
+// callBackend runs call on its own goroutine and waits for it until ctx is
+// done, whether or not the backend respects ctx. The call must have been
+// admitted (beginCall).
+//
+// If the backend panics, so does callBackend, on the caller's goroutine. It
+// does so with a string that includes the stack of the panic itself, which
+// nobody could see otherwise, and which any logger can print.
+func callBackend[T any](ctx context.Context, c *pendingCall, operation string, call func() (T, error)) (T, error) {
+	type result struct {
+		v        T
+		err      error
+		panicked string
 	}
-}
-
-// callBackend runs call through Config.CallBackend and gates. operation
-// names it for telemetry.
-func callBackend[T any](ctx context.Context, m *Manager, operation string, call func() (T, error), gates ...*callGate) (T, error) {
-	var zero, out T
-	c, err := m.beginCall(gates...)
-	if err != nil {
-		return zero, err
-	}
-	finished := false
-	err = func() error {
-		// Deferred, because a panicking backend is re-raised here by
-		// CallBackend.
-		defer func() { finished = c.settle() }()
-		return m.cfg.CallBackend(ctx, operation, func() error {
-			if !c.start() {
-				return context.Canceled
+	start := c.m.clock.Now()
+	defer func() { c.m.metrics.ObserveBackendLatency(operation, c.m.clock.Now().Sub(start)) }()
+	done := make(chan result, 1)
+	go func() {
+		defer c.finish()
+		var r result
+		defer func() {
+			if rec := recover(); rec != nil {
+				r = result{panicked: fmt.Sprintf("%v\n%s", rec, debug.Stack())}
 			}
-			defer c.finish()
-			var err error
-			out, err = call()
-			return err
-		})
+			done <- r // before finish, so that giveUp's "false" means it is there
+		}()
+		if r.err = ctx.Err(); r.err == nil {
+			r.v, r.err = call()
+		}
 	}()
+
+	var r result
+	select {
+	case r = <-done:
+	case <-ctx.Done():
+		if c.giveUp() {
+			var zero T
+			return zero, ctx.Err()
+		}
+		r = <-done
+	}
+	if r.panicked != "" {
+		panic(r.panicked)
+	}
+	return r.v, r.err
+}
+
+// createCall makes one of Subscribe's own backend calls. A panic in it is
+// re-raised here, on the request's goroutine.
+func createCall[T any](ctx context.Context, m *Manager, key callKey, gate *callGate, call func(context.Context) (T, error)) (T, error) {
+	c, err := m.beginCall(key, false, nil, gate)
 	if err != nil {
+		var zero T
 		return zero, err
 	}
-	if !finished {
-		// CallBackend claims success for a call that is still running.
-		return zero, context.DeadlineExceeded
+	timeout := m.cfg.BackendTimeout
+	if _, bounded := ctx.Deadline(); timeout <= 0 && !bounded {
+		// Neither the configuration nor the request sets a limit, but
+		// waiting forever is not an option.
+		timeout = m.cfg.PollTimeout
 	}
-	return out, nil
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return callBackend(ctx, c, opSubscribe, func() (T, error) { return call(ctx) })
+}
+
+// errPollPanicked is what a poll read that panicked is reported as; the
+// panic itself is logged where it is recovered.
+var errPollPanicked = errors.New("subscription: the backend panicked")
+
+// readForPoll makes one Read call for s, bounded by callTimeout. repeat
+// says that the items' previous read is stuck. hung reports that the call
+// ran into the timeout, whether or not it returned just then; err is set
+// in that case.
+func (m *Manager) readForPoll(s *subState, items []*itemState, repeat bool) (results []backend.Result[backend.ItemSample], hung bool, err error) {
+	c, err := m.beginCall(callKey{}, repeat, func() { s.stuckCallReturned(items) }, s.callGate, m.pollGate)
+	if err != nil {
+		return nil, false, err
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, m.cfg.callTimeout())
+	defer cancel()
+	defer func() {
+		// A panicking read is a failed read, and its items must say so like
+		// after any other.
+		if r := recover(); r != nil {
+			m.reportPanic("pollOnce", r)
+			results, hung, err = nil, false, errPollPanicked
+		}
+	}()
+	readItems := make([]backend.ReadRequestItem, len(items))
+	for i, it := range items {
+		readItems[i] = backend.ReadRequestItem{Ref: it.ref}
+	}
+	results, err = callBackend(ctx, c, opPoll, func() ([]backend.Result[backend.ItemSample], error) {
+		return m.backend.Reader.Read(ctx, readItems)
+	})
+	return results, err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded), err
+}
+
+// pollSlot takes one of the MaxConcurrentPolls slots from sem. release
+// must be called when the read is over; it may be called more than once.
+//
+// The limit is strict as long as every call returns in time. Once some are
+// stuck for good, a call that is slow to return is more likely to be the
+// next one of those than a slow one, and it gives its slot back early:
+// otherwise all the subscriptions of a device that has just died would,
+// one group of MaxConcurrentPolls after the other, block everybody else
+// for a whole timeout each. The more calls are running, the earlier, so that
+// the wait for a slot stays well under two timeouts however many
+// subscriptions there are. The callGates still count such a call.
+func (m *Manager) pollSlot(s *subState, sem chan struct{}, wait time.Duration) (release func(), err error) {
+	select {
+	case sem <- struct{}{}:
+	default:
+		var expired <-chan time.Time
+		if wait > 0 {
+			t := time.NewTimer(wait)
+			defer t.Stop()
+			expired = t.C
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-s.ctx.Done():
+			return nil, s.ctx.Err()
+		case <-expired:
+			return nil, errNoPollSlot
+		}
+	}
+	var once sync.Once
+	giveBack := func() { once.Do(func() { <-sem }) }
+	running, stuck := m.pollGate.counts()
+	if stuck == 0 {
+		return giveBack, nil
+	}
+	// running, because a call that has given back its slot is not counted
+	// as stuck until its timeout has passed.
+	rounds := 1 + running/m.cfg.MaxConcurrentPolls
+	early := time.AfterFunc(m.cfg.callTimeout()/time.Duration(16*rounds), giveBack)
+	return func() { early.Stop(); giveBack() }, nil
 }

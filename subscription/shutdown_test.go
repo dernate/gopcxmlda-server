@@ -151,7 +151,7 @@ func TestManagerWait_BlocksForInFlightPollCallback(t *testing.T) {
 
 // TestManagerWait_BlocksForInFlightWatchItemsCall reproduces the gap where
 // startPush's initial cn.WatchItems call ran in a bare "go func(){...}()",
-// outside m.wg — unlike drainPush and pollOnceBounded's goroutines, in
+// outside m.wg — unlike drainPush and pollTick's goroutines, in
 // flight time on this one was invisible to Manager.Wait. A backend slower
 // than Config.PollTimeout leaves it running after startPush has already
 // fallen back to poll-mode; before this was fixed, Shutdown/Wait could
@@ -491,7 +491,7 @@ func TestSchedulePoll_AfterShutdownIsNoOp(t *testing.T) {
 
 	m.BeginShutdown()
 	// Would panic on a nil timer if schedulePoll did not check.
-	m.schedulePoll(s, time.Millisecond)
+	m.schedulePoll(s)
 	m.scheduleReap()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

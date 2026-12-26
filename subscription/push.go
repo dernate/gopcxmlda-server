@@ -12,7 +12,7 @@ import (
 // long-lived drain goroutine for the subscription's lifetime — the one
 // documented, accepted goroutine cost of push efficiency (ADR-008). It
 // falls back to poll-mode if the initial WatchItems call fails.
-func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeNotifier) {
+func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeNotifier, key callKey) {
 	s.mu.Lock()
 	items := append([]*itemState(nil), s.items...)
 	s.mu.Unlock()
@@ -43,7 +43,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	// subscription polls from then on, and a watch that comes about later
 	// has to be told it is not wanted.
 	watchCtx, stopWatch := context.WithCancel(s.ctx)
-	call, err := m.beginCall(m.createGate)
+	call, err := m.beginCall(key, false, nil, m.optionalGate)
 	if err != nil {
 		stopWatch()
 		// startPolling is a no-op if the reason is a shutdown.
@@ -57,16 +57,13 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		err error
 	}
 	resCh := make(chan watchResult)
-	// beginCall took a WaitGroup slot, which call.finish returns: a backend
-	// slower than the wait below leaves this goroutine running past it, and
-	// Manager.Wait must still know about it.
-	go func() {
-		if !call.start() {
-			return // given up already, and settle has returned the slot
-		}
-		defer call.finish()
+	// A backend slower than the wait below leaves this goroutine running past
+	// it, and Manager.Wait must still know about it. call covers only the
+	// time inside WatchItems.
+	tracked := m.goTracked(func() {
 		res := watchResult{err: errWatchPanicked}
 		func() {
+			defer call.finish()
 			// WatchItems is third-party backend code on a bare goroutine —
 			// no net/http per-request recover exists here, so an
 			// unrecovered panic would take the whole process down.
@@ -84,7 +81,12 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 				discardEvents(s.ctx, res.ch)
 			}
 		}
-	}()
+	})
+	if !tracked { // shutting down
+		stopWatch()
+		call.finish()
+		return
+	}
 
 	// NewTimer + Stop rather than clock.After: the losing branch's timer
 	// would otherwise stay armed for the rest of the wait with nothing
@@ -94,7 +96,6 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 
 	select {
 	case res := <-resCh:
-		call.delivered()
 		if res.err != nil {
 			stopWatch()
 			m.log.Warn("subscription: WatchItems failed, falling back to polling", "handle", string(s.handle), "error", res.err.Error())
@@ -124,7 +125,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		// chain for an already-cancelled subscription only creates a timer
 		// for stopPolling to tear down again.
 		stopWatch()
-		call.settle()
+		call.giveUp()
 		return
 	case <-ctx.Done():
 		// The Subscribe request itself was abandoned (client hung up, or
@@ -135,7 +136,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 			"handle", string(s.handle))
 	}
 	stopWatch()
-	call.settle()
+	call.giveUp()
 	m.startPolling(s)
 }
 
@@ -201,17 +202,12 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 // initial event; without this read, a value that changed in that gap and
 // then stayed was never delivered.
 func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Result[backend.ItemSample] {
-	select {
-	case m.pollSem <- struct{}{}:
-		defer func() { <-m.pollSem }()
-	case <-s.ctx.Done():
-		return nil
+	release, err := m.pollSlot(s, m.pollSem, 0)
+	if err != nil {
+		return nil // cancelled
 	}
-	readItems := make([]backend.ReadRequestItem, len(items))
-	for i, it := range items {
-		readItems[i] = backend.ReadRequestItem{Ref: it.ref}
-	}
-	results, err := m.readForPoll(s, readItems)
+	defer release()
+	results, _, err := m.readForPoll(s, items, false)
 	if err != nil {
 		m.log.Debug("subscription: reading the watched items failed", "handle", string(s.handle), "error", err.Error())
 		return nil
