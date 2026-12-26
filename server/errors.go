@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"net/http"
+
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -33,6 +36,46 @@ func fault(code xmlda.ErrorCode, text string) *soap.Fault {
 func backendErrorFault(err error) *soap.Fault {
 	code := backend.ErrorCodeFor(err)
 	return fault(code, xmlda.StandardErrorText(code))
+}
+
+// backendFailed answers a request whose backend call failed as a whole.
+// The client gets the generic text of the mapped code (backendErrorFault),
+// so the log is where the cause can be found, and the only place.
+func (h *Handler) backendFailed(w http.ResponseWriter, version soap.Version, opName string, err error) {
+	reason := "backend_error"
+	switch {
+	case errors.Is(err, errBackendPanicked):
+		reason = "panic" // already logged, with its stack
+	case errors.Is(err, context.Canceled):
+		// The client hung up; the backend merely noticed.
+		h.log.Debug("backend call abandoned", "operation", opName, "error", err.Error())
+	default:
+		h.log.Error("backend call failed", "operation", opName, "error", err.Error())
+	}
+	h.metrics.IncRequestError(opName, reason)
+	writeFault(w, version, backendErrorFault(err))
+}
+
+// checkedResults returns the backend's results for want items, or, if
+// their number is wrong, E_FAIL for every one of them.
+//
+// Read, Write and GetProperties match results to items by position alone
+// (backend.Result). With one missing or one too many, it is unknowable
+// from which position on they are shifted, and using those that are there
+// can deliver one item's value, of good quality, as another's. For a
+// Write the server cannot tell what was carried out, which is what E_FAIL
+// ("Unspecified error", §3.1.9) leaves open.
+func checkedResults[T any](h *Handler, opName string, results []backend.Result[T], want int) []backend.Result[T] {
+	if len(results) == want {
+		return results
+	}
+	h.log.Error("backend returned the wrong number of results; failing every item of the call",
+		"operation", opName, "requested", want, "returned", len(results))
+	failed := make([]backend.Result[T], want)
+	for i := range failed {
+		failed[i].ResultID = xmlda.ErrFail
+	}
+	return failed
 }
 
 // soapClientFault is a plain SOAP-standard fault (namespace soap.NS11,

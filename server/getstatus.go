@@ -42,8 +42,7 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 			return h.backend.Status.GetStatus(ctx, revised)
 		})
 		if err != nil {
-			h.metrics.IncRequestError("GetStatus", "backend_error")
-			writeFault(w, soapVersion(doc), backendErrorFault(err))
+			h.backendFailed(w, soapVersion(doc), "GetStatus", err)
 			return
 		}
 		// normalizeStatus, not a bare assignment: this second fetch is a

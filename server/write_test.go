@@ -139,9 +139,8 @@ func (shortResultWriter) Write(ctx context.Context, items []backend.WriteRequest
 
 // TestHandleWrite_ShortBackendResultSlice_NoPanic reproduces a backend
 // that violates the "exactly one Result per requested item" contract
-// (docs/backend-implementation.md) by returning a shorter slice. Must
-// resolve the missing tail to E_FAIL rather than panicking with an
-// out-of-range index.
+// (docs/backend-implementation.md) by returning a shorter slice. It must not
+// panic; TestWrongResultCount_FailsEveryItem covers what the items report.
 func TestHandleWrite_ShortBackendResultSlice_NoPanic(t *testing.T) {
 	status := newTestStatus()
 	reader := newTestReader()

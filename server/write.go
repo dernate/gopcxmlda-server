@@ -134,20 +134,12 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 				return h.backend.Writer.Write(ctx, writeItems)
 			})
 			if err != nil {
-				h.metrics.IncRequestError("Write", "backend_error")
-				writeFault(w, soapVersion(doc), backendErrorFault(err))
+				h.backendFailed(w, soapVersion(doc), "Write", err)
 				return
 			}
-			// A conforming backend returns exactly one Result per
-			// requested item, in the same order (docs/backend-implementation.md).
-			// A backend that returns fewer resolves the missing tail to
-			// E_FAIL rather than panicking on an out-of-range index.
+			backendResults = checkedResults(h, "Write", backendResults, len(writeItems))
 			for j, i := range origIdx {
-				if j < len(backendResults) {
-					results[i] = backendResults[j]
-				} else {
-					results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrFail}
-				}
+				results[i] = backendResults[j]
 			}
 		}
 	}

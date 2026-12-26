@@ -31,8 +31,8 @@ func (shortResultReader) Read(ctx context.Context, items []backend.ReadRequestIt
 
 // TestHandleRead_ShortBackendResultSlice_NoPanic reproduces a backend
 // that violates the "exactly one Result per requested item" contract
-// (docs/backend-implementation.md). Must resolve the missing tail to
-// E_FAIL rather than panicking with an out-of-range index.
+// (docs/backend-implementation.md). It must not
+// panic; TestWrongResultCount_FailsEveryItem covers what the items report.
 func TestHandleRead_ShortBackendResultSlice_NoPanic(t *testing.T) {
 	be := backend.Backend{Status: newTestStatus(), Reader: shortResultReader{}}
 	h := newTestHandler(t, be, Config{}, clock.Real{})

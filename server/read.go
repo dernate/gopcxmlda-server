@@ -81,31 +81,20 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		readIdx = append(readIdx, i)
 	}
 
+	// The slot of an item rejected at decode time stays empty: that item's
+	// own condition is reported below without looking at it.
 	results := make([]backend.Result[backend.ItemSample], len(req.ItemList.Items))
-	for i := range results {
-		// The default for a slot no backend result will fill: an item
-		// rejected at decode time overwrites this below with its own
-		// condition, and a conforming backend fills every other slot.
-		results[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrFail}
-	}
 	if len(readItems) > 0 {
 		backendResults, err := observeBackend(ctx, h.metrics, h.clk, "Read", h.cfg.BackendTimeout, func() ([]backend.Result[backend.ItemSample], error) {
 			return h.backend.Reader.Read(ctx, readItems)
 		})
 		if err != nil {
-			h.metrics.IncRequestError("Read", "backend_error")
-			writeFault(w, soapVersion(doc), backendErrorFault(err))
+			h.backendFailed(w, soapVersion(doc), "Read", err)
 			return
 		}
-		// A conforming backend returns exactly one Result per requested
-		// item, in the same order (docs/backend-implementation.md). A
-		// backend that returns fewer leaves the missing tail at the
-		// E_FAIL default above rather than panicking on an out-of-range
-		// index.
+		backendResults = checkedResults(h, "Read", backendResults, len(readItems))
 		for j, i := range readIdx {
-			if j < len(backendResults) {
-				results[i] = backendResults[j]
-			}
+			results[i] = backendResults[j]
 		}
 	}
 

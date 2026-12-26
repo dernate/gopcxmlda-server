@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,8 @@ func stringify(a any) string {
 	switch v := a.(type) {
 	case string:
 		return v
+	case int:
+		return strconv.Itoa(v)
 	default:
 		return ""
 	}

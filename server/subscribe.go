@@ -170,8 +170,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 				writeFault(w, soapVersion(doc), fault(xmlda.ErrServerState, xmlda.StandardErrorText(xmlda.ErrServerState)))
 				return
 			}
-			h.metrics.IncRequestError("Subscribe", "backend_error")
-			writeFault(w, soapVersion(doc), backendErrorFault(err))
+			h.backendFailed(w, soapVersion(doc), "Subscribe", err)
 			return
 		}
 	}

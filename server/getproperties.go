@@ -111,19 +111,12 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 			return h.backend.Properties.GetProperties(ctx, reqs)
 		})
 		if err != nil {
-			h.metrics.IncRequestError("GetProperties", "backend_error")
-			writeFault(w, soapVersion(doc), backendErrorFault(err))
+			h.backendFailed(w, soapVersion(doc), "GetProperties", err)
 			return
 		}
-		// A conforming backend returns exactly one Result per requested
-		// item, in the same order (docs/backend-implementation.md). A
-		// backend that returns fewer resolves the missing tail to E_FAIL
-		// rather than panicking on an out-of-range index.
+		backendResults = checkedResults(h, "GetProperties", backendResults, len(reqs))
 		for j, i := range reqIdx {
-			results[i].ResultID = xmlda.ErrFail
-			if j < len(backendResults) {
-				results[i] = backendResults[j]
-			}
+			results[i] = backendResults[j]
 		}
 	}
 

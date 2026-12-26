@@ -56,6 +56,10 @@ type Handler struct {
 	// statusWarnOnce keeps a backend that reports an invalid ServerStatus
 	// from logging the same complaint on every single request.
 	statusWarnOnce sync.Once
+	// invalidState holds the undefined ServerState the backend last
+	// reported (a string), or "" while its state is valid — see
+	// checkedState.
+	invalidState atomic.Value
 
 	// cpKey authenticates Browse continuation points. Generated per
 	// Handler and never persisted — see continuation.go.
@@ -102,7 +106,32 @@ func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus 
 	if st.State == "" {
 		st.State = xmlda.ServerStateRunning
 	}
+	st.State = h.checkedState(st.State)
 	return st
+}
+
+// checkedState returns s if it is one of the six states §3.1.7 defines,
+// and "failed" otherwise.
+//
+// Any other value makes every reply schema-invalid and, worse, passes the
+// state check of every operation. What the backend meant is unknown, but
+// it did say something; a misspelt "Failed" or "Suspended" must not count
+// as operational. Under "failed" the server rejects all calls "except
+// GetStatus with a SOAP fault" (§2.6), so clients get no doubtful data and
+// can still ask for the state. It is logged each time a new invalid value
+// appears, not on every request.
+func (h *Handler) checkedState(s xmlda.ServerState) xmlda.ServerState {
+	switch s {
+	case xmlda.ServerStateRunning, xmlda.ServerStateFailed, xmlda.ServerStateNoConfig,
+		xmlda.ServerStateSuspended, xmlda.ServerStateTest, xmlda.ServerStateCommFault:
+		h.invalidState.Store("")
+		return s
+	}
+	if h.invalidState.Swap(string(s)) != string(s) {
+		h.log.Error("backend GetStatus returned a ServerState that does not exist; treating it as \"failed\"",
+			"state", string(s))
+	}
+	return xmlda.ServerStateFailed
 }
 
 // validateServerStatus lists the ways st violates the invariants
@@ -356,7 +385,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 
 	subs := subscription.NewManager(deps.Backend, clk, log, metrics, cfg.subscriptionConfig())
 
-	return &Handler{
+	h := &Handler{
 		cfg:        cfg,
 		statusLock: make(chan struct{}, 1),
 		backend:    deps.Backend,
@@ -367,7 +396,9 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		cpKey:      cpKey,
 		reqSem:     reqSem,
 		pollSem:    pollSem,
-	}, nil
+	}
+	h.invalidState.Store("")
+	return h, nil
 }
 
 // Shutdown cancels every subscription (unblocking in-flight
@@ -586,12 +617,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// for — see handleGetStatus.
 	status, err := h.statusFor(ctx, opName)
 	if err != nil {
-		reason := "backend_error"
-		if errors.Is(err, errBackendPanicked) {
-			reason = "panic"
-		}
-		h.metrics.IncRequestError(opName, reason)
-		writeFault(w, version, backendErrorFault(err))
+		h.backendFailed(w, version, opName, err)
 		return
 	}
 	if needsFault, code := h.requiresFault(opName, status.State); needsFault {
