@@ -489,14 +489,21 @@ func TestHandleBrowse_ManyPropertyNames_DefaultConfig(t *testing.T) {
 	}
 }
 
-// causeMetrics records the causes of request errors.
+// causeMetrics records requests and the causes of request errors.
 type causeMetrics struct {
 	telemetry.Metrics
-	mu     sync.Mutex
-	causes []string
+	mu       sync.Mutex
+	causes   []string
+	requests []string // operations counted as requests
 }
 
 func newCauseMetrics() *causeMetrics { return &causeMetrics{Metrics: telemetry.NoopMetrics()} }
+
+func (m *causeMetrics) IncRequest(operation string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.requests = append(m.requests, operation)
+}
 
 func (m *causeMetrics) IncRequestError(operation, cause string) {
 	m.mu.Lock()

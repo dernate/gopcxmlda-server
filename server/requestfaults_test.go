@@ -115,6 +115,15 @@ func TestRequestFaults(t *testing.T) {
 				if got := metrics.causes; strings.Join(got, " ") != strings.Join(want, " ") {
 					t.Errorf("counted %v, want %v", got, want)
 				}
+				// A request counts as one of its operation if that was
+				// found out, whatever became of it.
+				op, _, _ := strings.Cut(tc.cause, ":")
+				if op == "unknown" {
+					op = ""
+				}
+				if got := strings.Join(metrics.requests, " "); got != op {
+					t.Errorf("counted as a request for %q, want %q", got, op)
+				}
 			})
 		}
 	}

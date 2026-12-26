@@ -1,6 +1,10 @@
 package xmlda
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+)
 
 // TestNewDocument_MalformedXML_Error confirms NewDocument surfaces a
 // malformed-XML error rather than panicking or silently producing an
@@ -92,5 +96,49 @@ func TestDocument_IdentifyOperation_UnknownOperation(t *testing.T) {
 	}
 	if ok {
 		t.Fatalf("expected ok=false for an unrecognized operation")
+	}
+}
+
+// TestDocumentLimits_NamespaceLength: the limit applies to every declared
+// namespace but the protocol's, wherever it stands, and the error says what
+// is known of the document, which is what answering it takes.
+func TestDocumentLimits_NamespaceLength(t *testing.T) {
+	const soap12 = "http://www.w3.org/2003/05/soap-envelope"
+	doc := func(root, op, rest string) []byte {
+		return []byte(`<e:Envelope xmlns:e="` + soap12 + `" ` + root + `><e:Body>` +
+			`<Read xmlns="` + Namespace + `" ` + op + `>` + rest + `</Read></e:Body></e:Envelope>`)
+	}
+	fits, long := `xmlns:v="`+strings.Repeat("x", 20)+`"`, `xmlns:v="`+strings.Repeat("x", 21)+`"`
+	for name, tc := range map[string]struct {
+		doc []byte
+		op  string
+	}{
+		"root":              {doc(long, "", ""), "Read"},
+		"operation":         {doc("", long, ""), "Read"},
+		"below":             {doc("", "", `<a `+long+`/>`), "Read"},
+		"default namespace": {doc("", "", `<a xmlns="`+strings.Repeat("x", 21)+`"/>`), "Read"},
+		"no operation":      {[]byte(`<e:Envelope xmlns:e="` + soap12 + `" ` + long + `><e:Body/></e:Envelope>`), ""},
+	} {
+		_, err := NewDocumentWithLimits(tc.doc, DocumentLimits{MaxNamespaceLength: 20})
+		var refused *DocumentError
+		var tooLong *NamespaceTooLongError
+		if !errors.As(err, &refused) || !errors.As(err, &tooLong) {
+			t.Errorf("%s: got %v, want a DocumentError for a NamespaceTooLongError", name, err)
+			continue
+		}
+		if refused.EnvelopeNamespace != soap12 || refused.Operation.Name.Local != tc.op || tooLong.Length != 21 || tooLong.Limit != 20 {
+			t.Errorf("%s: got %+v for %+v", name, refused, tooLong)
+		}
+		if _, err := NewDocumentWithLimits(tc.doc, DocumentLimits{}); err != nil {
+			t.Errorf("%s: refused without a limit: %v", name, err)
+		}
+	}
+	if _, err := NewDocumentWithLimits(doc(fits, fits, ""), DocumentLimits{MaxNamespaceLength: 20}); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	for length, ok := range map[int]bool{DefaultMaxNamespaceLength: true, DefaultMaxNamespaceLength + 1: false} {
+		if _, err := NewDocument(doc(`xmlns:v="`+strings.Repeat("x", length)+`"`, "", "")); (err == nil) != ok {
+			t.Errorf("NewDocument with a namespace of %d bytes: %v", length, err)
+		}
 	}
 }

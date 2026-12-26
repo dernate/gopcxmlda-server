@@ -524,8 +524,9 @@ type Document struct {
 // peer spoke. Empty when the root carries no namespace.
 func (doc *Document) EnvelopeNamespace() string { return doc.envelopeNS }
 
-// NewDocument scans raw's namespace declarations, returning an error only
-// if raw is not well-formed XML at all.
+// NewDocument scans raw's namespace declarations, returning an error if raw
+// is not well-formed XML or exceeds one of the default limits
+// (DefaultMaxElementDepth, DefaultMaxNamespaceLength).
 func NewDocument(raw []byte) (*Document, error) {
 	return NewDocumentLimited(raw, DefaultMaxElementDepth)
 }
