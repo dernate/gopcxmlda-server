@@ -409,13 +409,32 @@ type Config struct {
 	// response before it is disconnected and its slot is free again. It
 	// counts from the response's first byte rather than from the start of
 	// the request — which is what lets it apply to a long poll's response
-	// without limiting the poll. A client that keeps reading gets more
-	// time, in proportion to the response: this timeout plus the size at
-	// 32 KiB per second in all, which is 46 seconds for half a megabyte and
-	// 17 minutes for the default MaxResponseBytes. A response cut short is
-	// logged as a warning and counted as the request error
-	// "response_not_sent". See BodyReadTimeout for how it relates to the
-	// other timeouts.
+	// without limiting the poll. A response cut short is logged as a
+	// warning and counted as the request error "response_not_sent". See
+	// BodyReadTimeout for how it relates to the other timeouts.
+	//
+	// In detail, for a Server:
+	//
+	//   - A client that takes nothing is disconnected about half a second
+	//     after this timeout, whatever the size of the response; with TLS
+	//     it can be five seconds more, which the attempt to say so takes.
+	//   - A client that reads steadily gets all of it if it reads at least
+	//     32 KiB per second and at least 960 KiB per timeout. At the
+	//     default the two are the same; with a timeout of 10 seconds it
+	//     takes 96 KiB per second. The second condition is there because
+	//     the server cannot see what a client reads, only that there is
+	//     room for more, and that shows in steps of some hundred KiB. A
+	//     client that sets itself a receive buffer of many megabytes makes
+	//     them larger.
+	//   - No client gets longer than this timeout plus the response's size
+	//     at 32 KiB per second: 46 seconds for half a megabyte, 17 minutes
+	//     for the default MaxResponseBytes.
+	//
+	// The second point depends on the send buffer of the connection, which
+	// Server sets to 64 KiB. An application that mounts the Handler in an
+	// http.Server of its own should do the same in http.Server.ConnContext
+	// (net.TCPConn.SetWriteBuffer). With the buffer Linux chooses, of up to
+	// 4 MiB, a client needs more than twice the rate.
 	//
 	// Raise it for clients on links slower than that. Zero applies the
 	// built-in default (30s); a negative value sets no deadline.

@@ -85,9 +85,34 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 			ReadHeaderTimeout: h.cfg.ReadHeaderTimeout,
 			ReadTimeout:       h.cfg.ReadTimeout,
 			IdleTimeout:       h.cfg.IdleTimeout,
+			ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+				limitSendBuffer(c)
+				return ctx
+			},
 		},
 		handler: h,
 	}, nil
+}
+
+// sendBuffer is the size of each connection's send buffer, in bytes.
+//
+// The system lets a sender continue when about a third of the buffer is
+// free again. Linux makes the buffer up to 4 MiB, so the server would hear
+// of what a client has read only every 1 to 2 MiB, and at 32 KiB/s that is
+// longer than the default Config.ResponseWriteTimeout: a client that reads
+// all the time would look like one that has stopped. The price is that a
+// connection carries at most about this much per round trip, which is still
+// more than 5 MB/s at 10 ms.
+const sendBuffer = 64 << 10
+
+func limitSendBuffer(c net.Conn) {
+	if t, ok := c.(*tls.Conn); ok {
+		c = t.NetConn()
+	}
+	if b, ok := c.(interface{ SetWriteBuffer(bytes int) error }); ok {
+		// If it fails, slow clients need to read faster; nothing else changes.
+		_ = b.SetWriteBuffer(sendBuffer)
+	}
 }
 
 // Handler returns the underlying http.Handler, without Middleware.
