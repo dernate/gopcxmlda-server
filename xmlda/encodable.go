@@ -88,6 +88,9 @@ func unencodableScalar(val any, t ScalarType) string {
 		if t == TypeDateTime && val.UTC().Year() < 1 || t == TypeDate && val.Year() < 1 {
 			return "it lies before the year 1"
 		}
+		if t == TypeDate && !hasXSDTimezone(val) {
+			return "its timezone offset is not a whole number of minutes up to 14 hours"
+		}
 	}
 	return ""
 }

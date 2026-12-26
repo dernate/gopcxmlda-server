@@ -564,14 +564,16 @@ func NewDateTime(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeDateTime, typeName: QName{XSDNamespace, "dateTime"}, scalar: t}
 }
 
-// NewTime returns a scalar Value of XSD type time. See
+// NewTime returns a scalar Value of XSD type time. It is written with t's
+// timezone, or without one if t is in NoTimezone. See
 // docs/specification/open-questions.md OQ-12 for how this differs from the
 // dateTime+ValueTypeQualifier encoding some peers use.
 func NewTime(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeTime, typeName: QName{XSDNamespace, "time"}, scalar: t}
 }
 
-// NewDate returns a scalar Value of XSD type date. See OQ-12.
+// NewDate returns a scalar Value of XSD type date. It is written with t's
+// timezone, or without one if t is in NoTimezone. See OQ-12.
 func NewDate(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeDate, typeName: QName{XSDNamespace, "date"}, scalar: t}
 }
@@ -785,7 +787,8 @@ func (v Value) Bytes() ([]byte, error) {
 }
 
 // Time returns v's value as a time.Time, or a *TypeError if v is not a
-// scalar dateTime, time, or date.
+// scalar dateTime, time, or date. A time or date that carries no timezone
+// is returned in NoTimezone; a dateTime without one is taken for UTC.
 func (v Value) Time() (time.Time, error) {
 	if v.isNil {
 		return time.Time{}, &TypeError{Op: "Time", Kind: v.kind, Actual: v.typ, TypeName: v.typeName, Nil: true}
@@ -793,7 +796,11 @@ func (v Value) Time() (time.Time, error) {
 	if v.kind != KindScalar || (v.typ != TypeDateTime && v.typ != TypeTime && v.typ != TypeDate) {
 		return time.Time{}, &TypeError{Op: "Time", Kind: v.kind, Actual: v.typ, TypeName: v.typeName}
 	}
-	return v.scalar.(time.Time), nil
+	t := v.scalar.(time.Time)
+	if v.typ == TypeDateTime && t.Location() == NoTimezone {
+		t = t.UTC()
+	}
+	return t, nil
 }
 
 // Duration returns v's value as an ISO-8601 duration literal, or a
@@ -1237,21 +1244,80 @@ func normalizeEndOfDay(s string) (string, bool) {
 	return s[:loc[0]] + "T00:00:00" + rest, true
 }
 
+// parseXSDDateTime parses an xsd:dateTime literal. One without a timezone
+// is taken for UTC, which is what the specification uses throughout.
 func parseXSDDateTime(s string) (time.Time, error) {
+	t, err := parseXSDDateTimeZone(s)
+	if t.Location() == NoTimezone {
+		t = t.UTC()
+	}
+	return t, err
+}
+
+// parseXSDDateTimeZone is parseXSDDateTime, except that the result is in
+// NoTimezone if the literal has none.
+func parseXSDDateTimeZone(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	base, endOfDay := normalizeEndOfDay(s)
-	var lastErr error
-	for _, layout := range dateTimeLayouts {
-		if t, err := time.Parse(layout, base); err == nil {
-			if endOfDay {
-				t = t.AddDate(0, 0, 1)
-			}
-			return t, nil
-		} else {
-			lastErr = err
-		}
+	t, err := parseLayouts(base, dateTimeLayouts)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:dateTime value: %w", s, err)
 	}
-	return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:dateTime value: %w", s, lastErr)
+	if endOfDay {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t, nil
+}
+
+// NoTimezone is the location of a time.Time that came from an xsd:time or
+// xsd:date literal without a timezone. XSD Part 2 §3.2.8 makes the
+// timezone optional, and leaving it out says something else than Z does,
+// but every time.Time has a location. This one has the offset 0.
+//
+// NewTime and NewDate write a time in this location without a timezone, so
+// a value keeps its meaning on its way through a backend. Use it with
+// time.Time.In or time.Date to say that a time of day or a date is not
+// tied to any timezone.
+var NoTimezone = time.FixedZone("unspecified", 0)
+
+// parseLayouts parses s by the first of layouts that fits. The result is
+// in NoTimezone if that layout has no timezone.
+func parseLayouts(s string, layouts []string) (time.Time, error) {
+	var lastErr error
+	for _, layout := range layouts {
+		var t time.Time
+		var err error
+		if strings.HasSuffix(layout, "Z07:00") {
+			t, err = time.Parse(layout, s)
+		} else {
+			t, err = time.ParseInLocation(layout, s, NoTimezone)
+		}
+		if err == nil {
+			return t, nil
+		}
+		lastErr = err
+	}
+	return time.Time{}, lastErr
+}
+
+// maxTimezoneOffset is the largest offset a timezone may have, in seconds
+// (XSD Part 2 §3.2.7.3).
+const maxTimezoneOffset = 14 * 60 * 60
+
+// hasXSDTimezone reports whether t's offset is one XML Schema can express:
+// whole minutes, and no more than 14 hours either way.
+func hasXSDTimezone(t time.Time) bool {
+	_, offset := t.Zone()
+	return offset%60 == 0 && -maxTimezoneOffset <= offset && offset <= maxTimezoneOffset
+}
+
+// formatTimezone renders t's timezone the way an xsd:time or xsd:date
+// literal ends in it.
+func formatTimezone(t time.Time) string {
+	if t.Location() == NoTimezone {
+		return ""
+	}
+	return t.Format("Z07:00")
 }
 
 // timeLayouts are the accepted lexical forms of a standalone xsd:time
@@ -1267,20 +1333,16 @@ var timeLayouts = []string{
 }
 
 // parseXSDTime parses a standalone xsd:time literal. Go's time.Parse fills
-// in the fields absent from the layout (year 0, month 1, day 1, and UTC
-// when no zone is present) — exactly the "drop the component this type
-// doesn't carry" behavior xsd:time needs, with no separate zeroing step.
+// in the fields absent from the layout (year 0, month 1, day 1) — exactly
+// the "drop the component this type doesn't carry" behavior xsd:time
+// needs, with no separate zeroing step. For the timezone see parseLayouts.
 func parseXSDTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
-	var lastErr error
-	for _, layout := range timeLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		} else {
-			lastErr = err
-		}
+	t, err := parseLayouts(s, timeLayouts)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, err)
 	}
-	return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, lastErr)
+	return t, nil
 }
 
 // dateLayouts are the accepted lexical forms of a standalone xsd:date
@@ -1295,15 +1357,11 @@ var dateLayouts = []string{
 // time-of-day component the same way parseXSDTime drops the date.
 func parseXSDDate(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
-	var lastErr error
-	for _, layout := range dateLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		} else {
-			lastErr = err
-		}
+	t, err := parseLayouts(s, dateLayouts)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:date value: %w", s, err)
 	}
-	return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:date value: %w", s, lastErr)
+	return t, nil
 }
 
 func formatXSDFloat(f float64, bitSize int) string {
@@ -1537,13 +1595,16 @@ func formatScalar(st ScalarType, val any) (string, error) {
 		// Format simply ignores the date fields of the stored time.Time
 		// (which NewTime keeps as originally passed, e.g. a caller's
 		// "now"), symmetric with parseXSDTime dropping them on decode.
-		return v.Format("15:04:05.999999999"), nil
+		if !hasXSDTimezone(v) {
+			v = v.UTC() // the same point in time, in a timezone that can be written
+		}
+		return v.Format("15:04:05.999999999") + formatTimezone(v), nil
 	case TypeDate:
 		v, ok := val.(time.Time)
 		if !ok {
 			return bad("time.Time")
 		}
-		return v.Format("2006-01-02"), nil
+		return v.Format("2006-01-02") + formatTimezone(v), nil
 	case TypeDuration:
 		v, ok := val.(string)
 		if !ok {
@@ -1958,7 +2019,16 @@ func (v *Value) decodeScalar(d *xml.Decoder, start xml.StartElement, st ScalarTy
 		v.kind, v.typ, v.typeName, v.scalar = KindScalar, st, tn, qn
 		return true, nil
 	}
-	scalar, err := parseScalar(st, holder.Text)
+	var scalar any
+	var err error
+	if st != TypeDateTime {
+		scalar, err = parseScalar(st, holder.Text)
+	} else {
+		// With the timezone, or the lack of one, because a
+		// ValueTypeQualifier may yet turn this into an xsd:time or
+		// xsd:date, where it matters.
+		scalar, err = parseXSDDateTimeZone(holder.Text)
+	}
 	if err != nil {
 		return true, err
 	}
