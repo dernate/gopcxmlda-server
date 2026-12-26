@@ -71,14 +71,20 @@ func TestCrossSiteRequests(t *testing.T) {
 
 		// DNS rebinding: evil.example now resolves to this server, so the
 		// request is of the same origin as far as the browser can tell.
-		"rebound name":                    {written: true, header: map[string]string{"Origin": evil, "Host": "evil.example"}},
-		"rebound name, hosts are limited": {cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Origin": evil, "Host": "evil.example"}},
-		"allowed host on any port":        {written: true, cfg: Config{AllowedHosts: []string{"Plant.Example"}}},
-		"allowed host, in capitals":       {written: true, cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Host": "PLANT.example:8080"}},
-		"allowed host on its port":        {written: true, cfg: Config{AllowedHosts: []string{"plant.example:8080"}}},
-		"allowed host on another port":    {cfg: Config{AllowedHosts: []string{"plant.example:80"}}},
-		"allowed host without a port":     {written: true, cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Host": "plant.example"}},
-		"allowed IPv6 address":            {written: true, cfg: Config{AllowedHosts: []string{"[::1]"}}, header: map[string]string{"Host": "[::1]:8080"}},
+		"rebound name":                                 {written: true, header: map[string]string{"Origin": evil, "Host": "evil.example"}},
+		"rebound name, hosts are limited":              {cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Origin": evil, "Host": "evil.example"}},
+		"allowed host on any port":                     {written: true, cfg: Config{AllowedHosts: []string{"Plant.Example"}}},
+		"allowed host, in capitals":                    {written: true, cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Host": "PLANT.example:8080"}},
+		"allowed host on its port":                     {written: true, cfg: Config{AllowedHosts: []string{"plant.example:8080"}}},
+		"allowed host on another port":                 {cfg: Config{AllowedHosts: []string{"plant.example:80"}}},
+		"allowed host without a port":                  {written: true, cfg: Config{AllowedHosts: []string{"plant.example"}}, header: map[string]string{"Host": "plant.example"}},
+		"allowed host on port 80, which clients omit":  {written: true, cfg: Config{AllowedHosts: []string{"plant.example:80"}}, header: map[string]string{"Host": "plant.example"}},
+		"allowed host on port 443, which clients omit": {written: true, cfg: Config{AllowedHosts: []string{"plant.example:443"}}, header: map[string]string{"Host": "plant.example"}},
+		"allowed host on a port that no client omits":  {cfg: Config{AllowedHosts: []string{"plant.example:8080"}}, header: map[string]string{"Host": "plant.example"}},
+		"allowed IPv6 address on port 80":              {written: true, cfg: Config{AllowedHosts: []string{"[::1]:80"}}, header: map[string]string{"Host": "[::1]"}},
+		"allowed https origin, with its port":          {written: true, cfg: Config{AllowedOrigins: []string{"https://hmi.example:443"}}, header: map[string]string{"Origin": "https://hmi.example"}},
+		"allowed http origin on port 443":              {written: true, cfg: Config{AllowedOrigins: []string{"http://hmi.example:443"}}, header: map[string]string{"Origin": "http://hmi.example:443"}},
+		"allowed IPv6 address":                         {written: true, cfg: Config{AllowedHosts: []string{"[::1]"}}, header: map[string]string{"Host": "[::1]:8080"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			be, _, r := newRWBackend(t)

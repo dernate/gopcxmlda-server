@@ -82,7 +82,8 @@ func (p *originPolicy) hostAllowed(host string) bool {
 	}
 	name, _, err := net.SplitHostPort(host)
 	if err != nil {
-		return false
+		// Without a port: clients leave out that of the scheme.
+		return p.hosts[host+":80"] || p.hosts[host+":443"]
 	}
 	if strings.Contains(name, ":") {
 		name = "[" + name + "]"

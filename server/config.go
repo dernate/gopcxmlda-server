@@ -346,8 +346,8 @@ type Config struct {
 	// Each origin is listed in full; New refuses wildcards.
 	AllowedOrigins []string
 	// AllowedHosts lists the host names and addresses clients may address
-	// this server by, each as "host", for any port, or "host:port". A
-	// request with another Host header is answered with 403. Empty, the
+	// this server by, each as "host", for any port, or "host:port", where
+	// ports 80 and 443 also stand for a Host header without one. A request with another Host header is answered with 403. Empty, the
 	// default, accepts any, because the names a server is reached by are
 	// not known to it and OPC clients often use its IP address. New
 	// refuses wildcards.
