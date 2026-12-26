@@ -97,6 +97,9 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		ReturnPropertyValues: req.ReturnPropertyValues,
 		PropertyNames:        req.PropertyNames,
 	}
+	if req.ReturnAllProperties {
+		breq.PropertyNames = nil // "PropertyName is ignored" (§3.8.1, p.70)
+	}
 	bres, err := observeBackend(ctx, h.metrics, h.clk, "Browse", h.cfg.BackendTimeout, func() (backend.BrowseResult, error) {
 		return h.backend.Browser.Browse(ctx, breq)
 	})

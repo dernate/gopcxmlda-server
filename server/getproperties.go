@@ -150,7 +150,8 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		// itself failed (e.g. E_UNKNOWNITEMNAME) reports no properties,
 		// and appending per-property conditions to it would contradict
 		// PropertyReader's documented per-ITEM/per-PROPERTY split.
-		if res.ResultID.IsZero() {
+		// A success code does not make it one.
+		if hasUsableValue(res.ResultID) {
 			for _, pn := range unknownNames {
 				list.Properties = append(list.Properties, xmlda.ItemProperty{
 					Name:     pn,
