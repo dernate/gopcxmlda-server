@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,12 +67,50 @@ func (q QName) String() string {
 	return "{" + q.Space + "}" + q.Local
 }
 
-// prefixScope is one decoded document's namespace-prefix context: the
-// flattened whole-document table, used as the fallback when a QName's
-// prefix is not declared on the element the value itself came from (see
-// resolveQNameIn).
+// prefixScope is one decoded document's namespace-prefix context, used
+// when a QName's prefix is not declared on the element the value itself
+// came from (see resolveQNameIn).
 type prefixScope struct {
-	table map[string]string
+	table *prefixTable
+}
+
+// prefixTable holds every namespace declaration of one document, together
+// with the part of the document it applies to. The key is the prefix, ""
+// for the default namespace; each list is in document order.
+type prefixTable struct {
+	decls map[string][]prefixDecl
+}
+
+// prefixDecl is one namespace declaration. It applies from the end of the
+// start tag that carries it to the end of the matching end tag, given as
+// input offsets of the decoder.
+type prefixDecl struct {
+	uri        string
+	start, end int64
+	// outer is the index of the declaration of the same prefix this one
+	// shadows, -1 if there is none.
+	outer int
+}
+
+// lookup returns the URI prefix is bound to at offset. ok is false if no
+// declaration of it is in scope there.
+func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) {
+	if prefix == "xml" {
+		return xmlNamespace, true // bound by definition, in every document
+	}
+	decls := t.decls[prefix]
+	// The last declaration that starts at or before offset is the
+	// innermost one, unless its element is closed already. Then only the
+	// declarations around it can still apply: one that is neither around
+	// it nor after it was closed even earlier.
+	i := sort.Search(len(decls), func(i int) bool { return decls[i].start > offset }) - 1
+	for i >= 0 && decls[i].end <= offset {
+		i = decls[i].outer
+	}
+	if i < 0 {
+		return "", false
+	}
+	return decls[i].uri, true
 }
 
 // decoderScopes associates a *xml.Decoder instance with the prefixScope
@@ -91,26 +131,32 @@ type prefixScope struct {
 var decoderScopes sync.Map // map[*xml.Decoder]*prefixScope
 
 // buildPrefixTable scans raw for every namespace declaration
-// (xmlns="uri", the default namespace, keyed by "", and xmlns:prefix="uri")
-// anywhere in the document and returns one flattened prefix -> URI map.
+// (xmlns="uri", the default namespace, and xmlns:prefix="uri") and records
+// it with its scope. It also returns the name of the SOAP Body's first
+// child and the namespace of the root element.
 //
-// This is a deliberate simplification over a true nested XML namespace
-// scope stack: if the same prefix is legitimately rebound to different URIs
-// at different depths, this table uses "last declaration wins" rather than
-// depth-correct shadowing. No real OPC XML-DA traffic observed during this
-// project's specification analysis does that; see
-// docs/specification/open-questions.md OQ-6 for the accepted limitation.
-func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, string, error) {
-	table := map[string]string{"xml": xmlNamespace}
+// The scopes are kept as input offsets because that is what ties them to
+// the later, typed decode: it reads the same bytes, and a nested
+// UnmarshalXML can ask its decoder for the offset but not for the elements
+// it is in.
+func buildPrefixTable(raw []byte, maxDepth int) (*prefixTable, xml.Name, string, error) {
+	table := &prefixTable{decls: map[string][]prefixDecl{}}
+	// innermost is the index of the declaration of a prefix that applies
+	// at the current position; absent if there is none.
+	innermost := map[string]int{}
 	d := newDecoder(raw)
 	depth := 0
-	// path records the local names of the currently-open elements, so this
+	type openElement struct {
+		local    string
+		declared []string // prefixes
+	}
+	// path records the currently-open elements, so this
 	// pass can also pick out the SOAP Body's first child — the operation
 	// name. It is the only thing IdentifyOperation ever needed, and
 	// tokenizing the entire document a second time to learn it cost 1.8 ms
 	// and 293 KB on a 1000-item Read, roughly a ninth of the whole
 	// request. This pass already visits every start element.
-	var path []string
+	var path []openElement
 	var op xml.Name
 	var envNS string
 	rootSeen := false
@@ -130,8 +176,17 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 		}
 		if _, ok := tok.(xml.EndElement); ok {
 			depth--
-			if len(path) > 0 {
-				path = path[:len(path)-1]
+			closed := path[len(path)-1]
+			path = path[:len(path)-1]
+			for _, prefix := range slices.Backward(closed.declared) {
+				i := innermost[prefix]
+				decl := &table.decls[prefix][i]
+				decl.end = d.InputOffset()
+				if decl.outer < 0 {
+					delete(innermost, prefix)
+				} else {
+					innermost[prefix] = decl.outer
+				}
 			}
 			continue
 		}
@@ -158,10 +213,9 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 		// Envelope / Body / operation: the first grandchild of a Body that
 		// is itself a child of the root. Matching on the local name alone
 		// keeps this prefix-independent, exactly as the typed decode is.
-		if op.Local == "" && len(path) == 2 && path[1] == "Body" {
+		if op.Local == "" && len(path) == 2 && path[1].local == "Body" {
 			op = se.Name
 		}
-		path = append(path, se.Name.Local)
 		// The depth check rides along on this pass because it is the first
 		// thing that touches the document, and every protocol limit —
 		// MaxItemsPerRequest above all — only applies after a full decode.
@@ -174,14 +228,23 @@ func buildPrefixTable(raw []byte, maxDepth int) (map[string]string, xml.Name, st
 		if maxDepth > 0 && depth > maxDepth {
 			return nil, xml.Name{}, "", fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", maxDepth)
 		}
+		var declared []string
 		for _, a := range se.Attr {
-			switch {
-			case a.Name.Space == "xmlns":
-				table[a.Name.Local] = a.Value
-			case a.Name.Space == "" && a.Name.Local == "xmlns":
-				table[""] = a.Value
+			prefix, ok := declaredPrefix(a.Name)
+			if !ok {
+				continue
 			}
+			outer, shadows := innermost[prefix]
+			if !shadows {
+				outer = -1
+			}
+			innermost[prefix] = len(table.decls[prefix])
+			table.decls[prefix] = append(table.decls[prefix], prefixDecl{
+				uri: a.Value, start: d.InputOffset(), end: math.MaxInt64, outer: outer,
+			})
+			declared = append(declared, prefix)
 		}
+		path = append(path, openElement{local: se.Name.Local, declared: declared})
 	}
 	if !rootSeen {
 		return nil, xml.Name{}, "", errors.New("xmlda: the document has no root element")
@@ -260,9 +323,22 @@ func ResponseNamespaces() map[string]string {
 // function that must be called (via defer) once the top-level decode using d
 // has returned, to prevent the map from growing unboundedly across many
 // decodes.
-func withScope(d *xml.Decoder, table map[string]string) func() {
+func withScope(d *xml.Decoder, table *prefixTable) func() {
 	decoderScopes.Store(d, &prefixScope{table: table})
 	return func() { decoderScopes.Delete(d) }
+}
+
+// declaredPrefix reports the prefix a decoded attribute declares, "" for
+// the default namespace, or false if it is not a namespace declaration.
+func declaredPrefix(n xml.Name) (string, bool) {
+	switch {
+	case n.Space == "xmlns":
+		return n.Local, true
+	case n.Space == "" && n.Local == "xmlns":
+		return "", true
+	default:
+		return "", false
+	}
 }
 
 // localPrefixBinding reports the URI attrs binds prefix to, if any.
@@ -271,10 +347,7 @@ func withScope(d *xml.Decoder, table map[string]string) func() {
 // second return value rather than an empty-string sentinel.
 func localPrefixBinding(attrs []xml.Attr, prefix string) (string, bool) {
 	for _, a := range attrs {
-		switch {
-		case prefix != "" && a.Name.Space == "xmlns" && a.Name.Local == prefix:
-			return a.Value, true
-		case prefix == "" && a.Name.Space == "" && a.Name.Local == "xmlns":
+		if p, ok := declaredPrefix(a.Name); ok && p == prefix {
 			return a.Value, true
 		}
 	}
@@ -284,23 +357,11 @@ func localPrefixBinding(attrs []xml.Attr, prefix string) (string, bool) {
 // resolveQNameIn resolves raw ("prefix:local", or a bare local name)
 // against, in order: the namespace declarations carried on elemAttrs —
 // the attribute list of the very element the value came from — and then
-// the document's flattened prefix table.
+// the declarations on the elements around the decoder's position.
 //
-// Element-local declarations win because that is what XML namespace
-// scoping specifies, and because it is the shape both the specification's
-// own worked example (§2.6 p.21: xmlns:q0 declared directly on the
-// element) and this library's own encoder produce: typeAttrs, qnameAttr
-// and marshalQNameScalar each declare the prefix they use locally. Before
-// this, a prefix rebound on the element itself was resolved against the
-// whole-document "last declaration wins" table instead, so two elements
-// legitimately binding the same prefix to different vendor namespaces —
-// which §3.1.9 and §3.1.10 positively invite, since a vendor result code
-// and a vendor property need not come from the same vendor — both
-// resolved to whichever declaration appeared last in the document.
-//
-// The flat table remains the fallback for a prefix declared on an
-// ancestor; see docs/specification/open-questions.md OQ-6 for the
-// residual limitation there.
+// The element's own declarations have to be looked at separately, not only
+// because they win: callers may resolve after they have read the element
+// to its end, where its own declarations no longer apply.
 func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, error) {
 	prefix, local, hasPrefix := strings.Cut(strings.TrimSpace(raw), ":")
 	if !hasPrefix {
@@ -349,9 +410,8 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 		return QName{}, fmt.Errorf("xmlda: prefix scope for this decoder holds %T, not a *prefixScope "+
 			"(internal inconsistency)", scope)
 	}
-	table := ps.table
-	uri, ok := table[prefix]
-	if !ok {
+	uri, ok := ps.table.lookup(prefix, d.InputOffset())
+	if !ok || (uri == "" && prefix != "") {
 		if prefix == "" {
 			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: no default namespace in scope", raw)
 		}
@@ -373,7 +433,7 @@ type Document struct {
 	// raw is the document as normalizeDocument returned it, not as it was
 	// received: UTF-8, without XML declaration.
 	raw   []byte
-	table map[string]string
+	table *prefixTable
 	// operation is the resolved name of the SOAP Body's first child,
 	// picked up by the same pass that built the prefix table. The zero
 	// Name means the document has no Body child at all.

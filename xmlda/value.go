@@ -2335,13 +2335,12 @@ func prefixesUsedIn(inner []byte) map[string]struct{} {
 	return used
 }
 
-// documentPrefix resolves prefix against the whole-document table
-// registered for d, if there is one.
+// documentPrefix resolves prefix against the declarations in scope at d's
+// position in the document registered for it, if there is one.
 func documentPrefix(d *xml.Decoder, prefix string) (string, bool) {
 	v, ok := decoderScopes.Load(d)
 	if !ok {
 		return "", false
 	}
-	uri, ok := v.(*prefixScope).table[prefix]
-	return uri, ok
+	return v.(*prefixScope).table.lookup(prefix, d.InputOffset())
 }

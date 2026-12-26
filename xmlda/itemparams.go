@@ -69,7 +69,7 @@ func MergeItemParams(levels ...ItemParams) ItemParams {
 // decodeItemParamsAttrs extracts whichever hierarchical parameters are
 // present in attrs into an ItemParams, resolving ReqType's QName value
 // against the element's own declarations first and then d's
-// whole-document scope. Fields absent from attrs are left nil.
+// document scope. Fields absent from attrs are left nil.
 //
 // The returned error is always an *ItemDecodeError, and the returned
 // ItemParams still carries whatever was parsed before the failure — so an
