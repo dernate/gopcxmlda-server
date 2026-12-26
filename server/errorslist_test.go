@@ -6,22 +6,28 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 // conditionBackend answers for each item, and for each property of the item
 // "props", with the condition the item's name stands for.
-type conditionBackend struct{}
+type conditionBackend struct {
+	// started says that the item "text later" has a value; nil means yes.
+	started *atomic.Bool
+}
 
 var (
 	vendorSuccess = xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:vendor", Local: "S_VENDOR"}}
 	vendorError   = xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:vendor", Local: "E_VENDOR"}}
 )
 
-func (conditionBackend) sample(name string) backend.Result[backend.ItemSample] {
+func (b conditionBackend) sample(name string) backend.Result[backend.ItemSample] {
 	good := func(v xmlda.Value) backend.ItemSample {
 		return backend.ItemSample{Value: v, Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}
 	}
@@ -34,6 +40,12 @@ func (conditionBackend) sample(name string) backend.Result[backend.ItemSample] {
 		return backend.Result[backend.ItemSample]{ResultID: vendorSuccess, Value: good(xmlda.NewInt32(1))}
 	case "unencodable":
 		return backend.Result[backend.ItemSample]{Value: good(xmlda.NewDuration("garbage"))}
+	case "text later":
+		// No value, and no type to judge a ReqType by, until it started.
+		if b.started != nil && !b.started.Load() {
+			return backend.Result[backend.ItemSample]{Value: good(xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"}))}
+		}
+		return backend.Result[backend.ItemSample]{Value: good(xmlda.NewString("text"))}
 	case "text":
 		return backend.Result[backend.ItemSample]{Value: good(xmlda.NewString("text"))}
 	}
@@ -107,8 +119,9 @@ func TestEveryResultIDHasItsErrorsEntry(t *testing.T) {
 	common := []string{"E_UNKNOWNITEMNAME", "E_VENDOR", "S_VENDOR", "E_FAIL", "E_INVALIDITEMNAME"}
 
 	for _, errorText := range []string{"true", "false"} {
-		h, err := New(Deps{Backend: backend.Backend{
-			Status: newTestStatus(), Reader: conditionBackend{}, Writer: conditionBackend{}, Properties: conditionBackend{},
+		clk, started := clocktest.New(testEpoch), new(atomic.Bool)
+		h, err := New(Deps{Clock: clk, Backend: backend.Backend{
+			Status: newTestStatus(), Reader: conditionBackend{started: started}, Writer: conditionBackend{}, Properties: conditionBackend{},
 			Browser: &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{
 				{Name: "a", Properties: conditionBackend{}.properties()}}}},
 		}}, Config{MaxIdentifierLength: 50, ErrorText: func(c xmlda.ErrorCode, _ string) string { return "about " + c.Local }})
@@ -129,9 +142,6 @@ func TestEveryResultIDHasItsErrorsEntry(t *testing.T) {
 			entries := errorsPattern.FindAllStringSubmatch(raw, -1)
 			for _, m := range entries {
 				explained[m[1]] = true
-			}
-			if optional := vendorSuccess.Local; op == "SubscriptionPolledRefresh" && reported[optional] {
-				want = append(want, optional)
 			}
 			slices.Sort(want)
 			if got := slices.Sorted(maps.Keys(reported)); !slices.Equal(got, want) {
@@ -155,17 +165,20 @@ func TestEveryResultIDHasItsErrorsEntry(t *testing.T) {
 			append(common, "E_BADTYPE", "E_RANGE", "S_CLAMP")...)
 		check("Write without values", opElement("Write", `ReturnValuesOnReply="false"`, options+`<ItemList>`+items(value)+`</ItemList>`),
 			"E_UNKNOWNITEMNAME", "E_VENDOR", "S_VENDOR", "E_INVALIDITEMNAME", "S_CLAMP")
-		raw := check("Subscribe", opElement("Subscribe", `ReturnValuesOnReply="true"`, options+`<ItemList>`+items("")+reqTypes+`</ItemList>`),
+		raw := check("Subscribe", opElement("Subscribe", `ReturnValuesOnReply="true"`, options+`<ItemList>`+items("")+reqTypes+
+			`<Items ItemName="text later" ReqType="xsd:int"/></ItemList>`),
 			append(common, "E_BADTYPE")...)
 		handle := regexp.MustCompile(`ServerSubHandle="([^"]+)"`).FindStringSubmatch(raw)
 		if handle == nil {
 			t.Fatalf("no subscription: %s", raw)
 		}
+		// The poll finds a text where an int was asked for. At the Subscribe
+		// that would have been a reason to reject the item.
+		started.Store(true)
+		clk.Advance(time.Second)
 		check("SubscriptionPolledRefresh", opElement("SubscriptionPolledRefresh", `ReturnAllItems="true"`,
 			options+`<ServerSubHandles>`+handle[1]+`</ServerSubHandles>`),
-			// S_VENDOR appears once the item was polled after the
-			// Subscribe; see optional.
-			"E_BADTYPE", "E_FAIL")
+			"E_BADTYPE", "E_FAIL", "S_VENDOR")
 
 		const all = `ReturnAllProperties="true" ReturnPropertyValues="true" `
 		check("Browse", opElement("Browse", all+attr, ""), "E_UNKNOWNITEMNAME", "E_VENDOR", "S_VENDOR", "E_FAIL")

@@ -33,6 +33,14 @@ type Config struct {
 	// MaxConcurrentPolls bounds how many poll-mode backend calls may run
 	// at once, regardless of how many subscriptions are due to poll at
 	// the same instant.
+	//
+	// A call that was given up because it did not return in time no longer
+	// counts, and while there are such calls, slow ones give up their place
+	// early. At most 128 times this many calls can be inside the backend
+	// altogether, however long it stays stuck, and at most 24 for one
+	// subscription; what cannot be read for that reason reports E_TIMEDOUT.
+	// Reads that test whether items answer again after such a call are
+	// limited to MaxConcurrentPolls at once on their own.
 	MaxConcurrentPolls int
 	// ReapInterval is how often the abandonment reaper sweeps.
 	ReapInterval time.Duration
@@ -51,8 +59,15 @@ type Config struct {
 	// retained regardless of this limit.
 	MaxBufferedSamplesPerItem int
 	// PollTimeout bounds each individual poll-mode backend.Reader.Read
-	// call.
+	// call, and how long Create waits for backend.ChangeNotifier's
+	// WatchItems. The engine stops waiting then even if the backend ignores
+	// its context.
 	PollTimeout time.Duration
+	// BackendTimeout, if positive, lowers PollTimeout to at most this, and
+	// bounds the reads Create makes itself. Otherwise those are bounded by
+	// Create's context, or by PollTimeout if that has no deadline.
+	// server.Config.BackendTimeout is forwarded here.
+	BackendTimeout time.Duration
 	// MaxTotalSubscribedItems caps the number of subscribed items across
 	// all subscriptions at once; <= 0 means unlimited. It exists because
 	// the per-axis limits multiply: MaxConcurrentSubscriptions and the
@@ -155,6 +170,14 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
+// callTimeout is how long a poll or a WatchItems call may take.
+func (c Config) callTimeout() time.Duration {
+	if c.BackendTimeout > 0 {
+		return min(c.PollTimeout, c.BackendTimeout)
+	}
+	return c.PollTimeout
+}
+
 // Manager owns every active subscription's state: storage, poll/push
 // scheduling, Hold+Wait blocking, buffering, and the abandonment reaper.
 // See docs/architecture/subscription-model.md.
@@ -176,7 +199,13 @@ type Manager struct {
 	rootCancel context.CancelFunc
 	wg         sync.WaitGroup
 
-	pollSem chan struct{}
+	// pollSem holds the MaxConcurrentPolls slots, testSem those for reads
+	// of suspects (suspects.go).
+	pollSem, testSem chan struct{}
+	// pollGate, createGate and optionalGate are the hard limits on calls
+	// inside the backend: for polls, for Subscribe's reads, and for
+	// ReviseSamplingRates and WatchItems.
+	pollGate, createGate, optionalGate *callGate
 
 	// budget bounds buffered samples across every subscription
 	// (Config.MaxTotalBufferedSamples).
@@ -214,8 +243,15 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 		rootCtx:    ctx,
 		rootCancel: cancel,
 		pollSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
+		testSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		budget:     &sampleBudget{max: int64(cfg.MaxTotalBufferedSamples)},
 	}
+	gate := func(name string, limit int) *callGate {
+		return newCallGate(name, limit, limit/2, lastRepeats, cfg.callTimeout())
+	}
+	m.pollGate = gate("polls", callsPerPollSlot*cfg.MaxConcurrentPolls)
+	m.createGate = gate("Subscribe reads", maxCreateCalls)
+	m.optionalGate = gate("Subscribe rates and watches", maxCreateCalls)
 	m.startReaper()
 	return m
 }
@@ -261,8 +297,20 @@ type itemState struct {
 	// (and last keeps the last good sample) across an abnormal condition,
 	// so recovering from one is evaluated against the last value the
 	// client actually saw rather than against a synthetic blank.
+	//
+	// last is the reference a new sample is compared with to decide
+	// whether it is a change, and what a deadband is measured from. It is
+	// therefore NOT necessarily the item's present value; cached is.
 	haveLast bool
 	last     backend.ItemSample
+	// cached is the most recent good sample, whether or not it counted as
+	// a change — the specification's "cache value" (§2.5.4), which is what
+	// ReturnAllItems reports. Its timestamp says when the value was last
+	// checked, not when it last changed (§2.5.5).
+	cached backend.ItemSample
+	// readFloor is set in push mode after a Read: the timestamp it returned,
+	// until the backend's events have caught up with that (admitEvent).
+	readFloor time.Time
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.
@@ -274,7 +322,7 @@ type itemState struct {
 	// value it accompanies (see applyUpdate).
 	lastResultID xmlda.ErrorCode
 	buffer       []update // pending, undelivered changes; oldest first
-	overflowed   bool
+	overflowed   bool     // changes have been purged from buffer since the last delivery
 	// released reports that this item's subscription has been terminated
 	// and its buffered samples already returned to the server-wide budget
 	// (releaseBuffers). An applyUpdate whose s.ctx check passed just
@@ -283,14 +331,16 @@ type itemState struct {
 	// leaking those slots permanently, until the budget refuses buffering
 	// to live subscriptions on behalf of dead ones.
 	released bool
-	// lastPolledAt is the last time THIS item was actually read from the
-	// backend in poll mode — distinct from subState.lastPolledAt (which
-	// tracks client PolledRefresh calls for the reaper). Zero until the
-	// first poll. Used by pollOnce to honor each item's own
-	// revisedSamplingRate within the subscription's single shared timer
-	// chain (ADR-008) instead of reading/evaluating every item at
-	// whichever item happens to have the fastest rate.
-	lastPolledAt time.Time
+	// nextDue is when this item is next to be read from the backend in
+	// poll mode (startPolling, takeIfDue). It advances by
+	// revisedSamplingRate from one DUE time to the next, never from the
+	// time a read actually ran, which is what keeps every item on its own
+	// rate within the subscription's single shared timer chain (ADR-008).
+	nextDue time.Time
+
+	// Guarded by the subState's mu, not by mu above.
+	reading bool // a poll that includes this item is in flight
+	suspect bool // its read hung; read only by testSuspects
 }
 
 // subState is one subscription's full state.
@@ -310,8 +360,26 @@ type subState struct {
 	changedCh    chan struct{}
 	// timer is the pending poll-mode timer, stopped on cancellation so a
 	// terminated subscription is not kept reachable until its next tick
-	// (see schedulePoll/stopPolling in poll.go). nil in push mode.
-	timer clock.Timer
+	// (see schedulePoll/stopPolling in poll.go). armed says that there is
+	// one, or is about to be, for the time armedFor; armGen identifies it.
+	timer    clock.Timer
+	armed    bool
+	armedFor time.Time
+	armGen   uint64
+	// pushed reports that the backend is delivering changes by itself
+	// (push mode), so that an item without a new event is known to be
+	// unchanged up to now; polling, that this engine reads the items. At
+	// most one is set.
+	pushed, polling bool
+	// rereads counts the results of rereadWatched that have been dealt with.
+	rereads atomic.Int32
+
+	// incidents are the reads that hung and are not cleared up yet, testing
+	// says that a test of one is in flight (suspects.go).
+	incidents []*incident
+	testing   bool
+	// callGate limits this subscription's own polls inside the backend.
+	callGate *callGate
 
 	busyFlag int32 // accessed via sync/atomic; guards E_BUSY (REQ-SUBSCRIPTION-009)
 }
@@ -589,9 +657,14 @@ func (t *trackedTimer) C() <-chan time.Time { return t.inner.C() }
 // at the top of the function whose body should be protected.
 func (m *Manager) recoverBackgroundPanic(op string) {
 	if r := recover(); r != nil {
-		m.metrics.IncSubscriptionError("panic")
-		m.log.Error("subscription: recovered panic in background call", "op", op, "panic", fmt.Sprint(r))
+		m.reportPanic(op, r)
 	}
+}
+
+// reportPanic counts and logs a recovered panic.
+func (m *Manager) reportPanic(op string, r any) {
+	m.metrics.IncSubscriptionError("panic")
+	m.log.Error("subscription: recovered panic in background call", "op", op, "panic", fmt.Sprint(r))
 }
 
 // terminate removes handle from the manager and cancels its context, the

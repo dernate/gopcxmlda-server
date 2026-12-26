@@ -53,6 +53,12 @@ type CreateRequest struct {
 	// SubscriptionPingRate is milliseconds-equivalent as a Duration; 0
 	// means "use the server's own default" (REQ-SUBSCRIPTION-015).
 	SubscriptionPingRate time.Duration
+	// CheckItem, if set, is asked about every item the backend could read,
+	// with its index in Items and its initial sample, before anything is
+	// subscribed. A critical E_ code rejects the item just as if the
+	// backend had returned it. The server layer uses it to turn down a
+	// ReqType the item can never be converted to.
+	CheckItem func(i int, sample backend.ItemSample) xmlda.ErrorCode
 }
 
 // CreateItemResult is one item's outcome from Create.
@@ -103,9 +109,20 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	for i, it := range req.Items {
 		readItems[i] = backend.ReadRequestItem{Ref: it.Ref}
 	}
-	results, err := m.backend.Reader.Read(ctx, readItems)
+	results, err := createCall(ctx, m, newCallKey("Read", req.Items), m.createGate,
+		func(ctx context.Context) ([]backend.Result[backend.ItemSample], error) {
+			return m.backend.Reader.Read(ctx, readItems)
+		})
 	if err != nil {
 		return CreateResult{}, err
+	}
+
+	if len(results) != len(readItems) {
+		m.logResultCount(opSubscribe, len(readItems), len(results))
+		results = make([]backend.Result[backend.ItemSample], len(readItems))
+		for i := range results {
+			results[i].ResultID = backend.ErrorCodeFor(errResultCount)
+		}
 	}
 
 	pingRate := req.SubscriptionPingRate
@@ -128,10 +145,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	var items []*itemState
 	out := CreateResult{Items: make([]CreateItemResult, len(req.Items))}
 	for i, it := range req.Items {
-		var res backend.Result[backend.ItemSample]
-		if i < len(results) {
-			res = results[i]
-		}
+		res := results[i]
 		rate := revisedRates[i]
 		// A success-with-caveat code from the initial read (S_CLAMP,
 		// S_DATAQUEUEOVERFLOW) still describes a readable item, so it is
@@ -140,6 +154,11 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		// the backend had explicitly said were usable.
 		usable := res.ResultID.IsZero() || res.ResultID.IsSuccess()
 		resultID := res.ResultID
+		if usable && req.CheckItem != nil {
+			if code := req.CheckItem(i, res.Value); code.IsError() {
+				usable, resultID = false, code
+			}
+		}
 		if usable && resultID.IsZero() && rate != requestedRates[i] {
 			// §3.5.2's own signal for "you asked for a rate I cannot do;
 			// here is the one you get". A success code, so the item stays
@@ -164,6 +183,8 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				reqType:               it.ReqType,
 				haveLast:              true,
 				last:                  res.Value,
+				cached:                res.Value,
+				readFloor:             res.Value.Timestamp,
 			})
 			if req.ReturnValuesOnReply {
 				itemResult.Sample = res.Value
@@ -209,6 +230,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		pingRate:            pingRate,
 		lastPolledAt:        m.clock.Now(),
 		changedCh:           make(chan struct{}),
+		callGate:            newCallGate("one subscription's polls", maxCallsPerSubscription, maxCallsPerSubscription*3/4, 0, 0),
 	}
 
 	// The shutdown check and the limit re-check must both happen in the
@@ -249,7 +271,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	m.mu.Unlock()
 	m.metrics.SetActiveSubscriptions(m.count())
 
-	m.startRefreshing(ctx, s)
+	m.startRefreshing(ctx, s, newCallKey("WatchItems", req.Items))
 
 	out.Handle = s.handle
 	return out, nil
@@ -258,8 +280,8 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 // Cancel cancels the subscription identified by handle, freeing its
 // resources and invalidating the handle for future PolledRefresh calls.
 // If handle was part of an in-flight, still-blocked multi-handle
-// PolledRefresh call, that call returns immediately with whatever data
-// remains available for the other handles. Cancelling an unknown or
+// PolledRefresh call, that call goes on for the other handles and returns
+// immediately only if this was the last active one (§3.7.1). Cancelling an unknown or
 // already-cancelled handle is a safe, idempotent no-op (returns false)
 // rather than an error — REQ-SUBSCRIPTION-014, open-questions.md OQ-9.
 func (m *Manager) Cancel(handle Handle) bool {
@@ -289,7 +311,10 @@ func (m *Manager) reviseSamplingRates(ctx context.Context, reqItems []CreateItem
 	for i, it := range reqItems {
 		rateReqs[i] = backend.RateRequest{Ref: it.Ref, RequestedSamplingRate: requested[i]}
 	}
-	rates, err := reviser.ReviseSamplingRates(ctx, rateReqs)
+	rates, err := createCall(ctx, m, newCallKey("ReviseSamplingRates", reqItems), m.optionalGate,
+		func(ctx context.Context) ([]time.Duration, error) {
+			return reviser.ReviseSamplingRates(ctx, rateReqs)
+		})
 	if err != nil {
 		m.log.Warn("subscription: ReviseSamplingRates failed, honoring the requested rates",
 			"error", err.Error())

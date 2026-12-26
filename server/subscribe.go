@@ -34,6 +34,31 @@ func msInt32(d time.Duration) int32 {
 	return int32(ms)
 }
 
+// convertible reports whether values of v's data type can be converted to
+// reqType at all. A present value that merely does not fit the requested
+// type's range does not make them inconvertible: the item stays
+// subscribed, reports the condition for that value, and delivers the next
+// one that fits.
+func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
+	if !v.IsValid() || v.IsNil() && v.TypeName().Local == "anyType" {
+		// The backend declared no data type to judge by. §3.5.2 (p. 60) has
+		// an item rejected for "error conditions" that were detected; not
+		// knowing the type is none. applyReqType judges each value as it
+		// comes.
+		return true
+	}
+	if _, ok := coerceToReqType(v, reqType); ok {
+		return true
+	}
+	if t := v.Type(); v.Kind() != xmlda.KindScalar ||
+		!isIntegerScalarType(t) && t != xmlda.TypeFloat && t != xmlda.TypeDouble && t != xmlda.TypeDecimal {
+		return false
+	}
+	// Zero is in the range of every numeric type.
+	_, ok := coerceToReqType(xmlda.NewInt32(0), reqType)
+	return ok
+}
+
 func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
 	var env soap.Envelope[xmlda.SubscribeRequest]
 	if err := doc.Decode(&env); err != nil {
@@ -159,6 +184,12 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			Items:                items,
 			ReturnValuesOnReply:  req.ReturnValuesOnReply,
 			SubscriptionPingRate: msToDuration(req.SubscriptionPingRate),
+			CheckItem: func(i int, sample backend.ItemSample) xmlda.ErrorCode {
+				if !convertible(sample.Value, items[i].ReqType) {
+					return xmlda.ErrBadType
+				}
+				return xmlda.ErrorCode{}
+			},
 		})
 		if err != nil {
 			if errors.Is(err, subscription.ErrTooManySubscriptions) || errors.Is(err, subscription.ErrTooManyItems) {
@@ -230,6 +261,14 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		}
 		iv := h.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
 			itemRes.DiagnosticInfo, req.Options)
+		if !haveSample && resultID.IsSuccess() {
+			// The entry has no value because none was asked for, not
+			// because the item has none: an S_ code leaves it healthy
+			// (§2.6), and buildItemValue's "bad" for a missing sample would
+			// say the opposite. ReturnValuesOnReply="false" is a request
+			// for no values, so there is no quality to report either.
+			iv.Quality = nil
+		}
 		codes = append(codes, iv.ResultID)
 		listItems = append(listItems, xmlda.SubscribeItemValue{
 			RevisedSamplingRate: msInt32(itemRes.RevisedSamplingRate),

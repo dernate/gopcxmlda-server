@@ -2,8 +2,11 @@ package subscription
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -11,7 +14,7 @@ import (
 // long-lived drain goroutine for the subscription's lifetime — the one
 // documented, accepted goroutine cost of push efficiency (ADR-008). It
 // falls back to poll-mode if the initial WatchItems call fails.
-func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeNotifier) {
+func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeNotifier, key callKey) {
 	s.mu.Lock()
 	items := append([]*itemState(nil), s.items...)
 	s.mu.Unlock()
@@ -33,79 +36,96 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	}
 
 	// cn.WatchItems is a call into third-party backend code with no
-	// documented time bound, made synchronously from Create. s.ctx (not a
-	// request-scoped, short-lived context) must be the ctx passed to it,
-	// since ChangeNotifier's own contract ties the returned channel's
-	// lifetime to that same ctx ("backend ... must close it when ctx is
-	// done") — a context that later expired on its own would incorrectly
-	// tell the backend to close a channel meant to live for the whole
-	// subscription. So the timeout below bounds only how long Create
-	// waits for WatchItems to respond, not s.ctx itself: a hanging
-	// backend no longer blocks the calling Subscribe request forever,
-	// and if it eventually does respond after the wait gave up, that
-	// late channel is simply not wired up (this subscription has already
-	// committed to poll-mode by then, and running both modes at once
-	// would risk duplicate/conflicting updates) — s.ctx still governs its
-	// real lifetime either way, so the backend's own close-on-ctx-done
-	// contract obligation is unaffected.
+	// documented time bound, made while the client's Subscribe request is
+	// waiting. The context handed to it must not be a short-lived one:
+	// ChangeNotifier's contract ties the returned channel's lifetime to
+	// that same ctx ("backend ... must close it when ctx is done"). So the
+	// timeout below bounds how long Create WAITS, and watchCtx — a child
+	// of s.ctx — is cancelled only if that wait is given up: this
+	// subscription polls from then on, and a watch that comes about later
+	// has to be told it is not wanted.
+	watchCtx, stopWatch := context.WithCancel(s.ctx)
+	call, err := m.beginCall(key, false, nil, m.optionalGate)
+	if err != nil {
+		stopWatch()
+		// startPolling is a no-op if the reason is a shutdown.
+		m.log.Warn("subscription: WatchItems not attempted, falling back to polling",
+			"handle", string(s.handle), "error", err.Error())
+		m.startPolling(s)
+		return
+	}
 	type watchResult struct {
 		ch  <-chan backend.ChangeEvent
 		err error
 	}
-	resCh := make(chan watchResult, 1)
-	// m.goTracked, not a bare "go func" and not m.wg.Go: a backend slower
-	// than PollTimeout leaves this goroutine running past the select
-	// below, which falls back to poll-mode without it. Manager.Wait/
-	// Shutdown must still know about it and wait for it to actually
-	// return — otherwise shutdown could complete while a call into
-	// third-party backend code is still in flight, silently violating
-	// Wait's documented "every background goroutine has exited"
-	// guarantee. goTracked (rather than wg.Go) takes the WaitGroup slot
-	// under m.mu together with the shutdown check, which is what keeps
-	// the Add from racing a concurrent Wait — see its doc comment.
-	if !m.goTracked(func() {
-		// WatchItems is third-party backend code on a bare goroutine —
-		// no net/http per-request recover exists here, so an unrecovered
-		// panic would take the whole process down.
-		defer m.recoverBackgroundPanic("WatchItems")
-		ch, err := cn.WatchItems(s.ctx, watchItems)
-		resCh <- watchResult{ch, err}
-	}) {
-		// Shutdown has already begun; s.ctx is cancelled and there is
-		// nothing left to watch. Starting a poll chain instead would only
-		// create a timer for stopPolling to tear down again.
+	resCh := make(chan watchResult)
+	// A backend slower than the wait below leaves this goroutine running past
+	// it, and Manager.Wait must still know about it. call covers only the
+	// time inside WatchItems.
+	tracked := m.goTracked(func() {
+		res := watchResult{err: errWatchPanicked}
+		func() {
+			defer call.finish()
+			// WatchItems is third-party backend code on a bare goroutine —
+			// no net/http per-request recover exists here, so an
+			// unrecovered panic would take the whole process down.
+			defer m.recoverBackgroundPanic("WatchItems")
+			res.ch, res.err = cn.WatchItems(watchCtx, watchItems)
+		}()
+		select {
+		case resCh <- res:
+		case <-watchCtx.Done():
+			// Nobody is waiting any more. The backend may already be
+			// sending, and a send nobody receives would block it: take
+			// everything until it closes the channel, as watchCtx tells it
+			// to, or until the subscription ends.
+			if res.err == nil {
+				discardEvents(s.ctx, res.ch)
+			}
+		}
+	})
+	if !tracked { // shutting down
+		stopWatch()
+		call.finish()
 		return
 	}
 
 	// NewTimer + Stop rather than clock.After: the losing branch's timer
-	// would otherwise stay armed for the rest of PollTimeout with nothing
+	// would otherwise stay armed for the rest of the wait with nothing
 	// left to receive it.
-	timeout := m.clock.NewTimer(m.cfg.PollTimeout)
+	timeout := m.clock.NewTimer(m.cfg.callTimeout())
 	defer timeout.Stop()
 
 	select {
 	case res := <-resCh:
 		if res.err != nil {
+			stopWatch()
 			m.log.Warn("subscription: WatchItems failed, falling back to polling", "handle", string(s.handle), "error", res.err.Error())
-			m.schedulePoll(s, s.minSamplingRate())
+			m.startPolling(s)
 			return
 		}
-		m.goTracked(func() {
+		s.setPushed(true)
+		reread := m.startReread(s, items)
+		if !m.goTracked(func() {
+			defer stopWatch()
 			defer m.recoverBackgroundPanic("drainPush")
-			m.drainPush(s, res.ch, byRef)
-		})
+			m.drainPush(s, res.ch, byRef, items, reread)
+		}) {
+			stopWatch()
+		}
+		return
 	case <-timeout.C():
-		m.log.Warn("subscription: WatchItems did not respond within PollTimeout, falling back to polling", "handle", string(s.handle))
-		m.schedulePoll(s, s.minSamplingRate())
+		m.log.Warn("subscription: WatchItems did not respond in time, falling back to polling", "handle", string(s.handle))
 	case <-s.ctx.Done():
 		// The subscription was cancelled, or the server began shutting
-		// down, while waiting on the backend. Returning here rather than
-		// falling through to schedulePoll matters twice over: this call
-		// runs synchronously inside Create (and so inside the client's
-		// Subscribe request), which would otherwise sit here for the
-		// whole PollTimeout with nobody left to answer; and starting a
-		// poll chain for an already-cancelled subscription only creates
-		// a timer for stopPolling to tear down again.
+		// down, while waiting on the backend. Not falling through to
+		// startPolling matters twice over: this call runs synchronously
+		// inside the client's Subscribe request, which would otherwise sit
+		// here for the whole wait with nobody left to answer; and a poll
+		// chain for an already-cancelled subscription only creates a timer
+		// for stopPolling to tear down again.
+		stopWatch()
+		call.giveUp()
 		return
 	case <-ctx.Done():
 		// The Subscribe request itself was abandoned (client hung up, or
@@ -114,7 +134,28 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		// poll mode rather than leaving it with no refresh source at all.
 		m.log.Warn("subscription: Subscribe request ended while awaiting WatchItems, falling back to polling",
 			"handle", string(s.handle))
-		m.schedulePoll(s, s.minSamplingRate())
+	}
+	stopWatch()
+	call.giveUp()
+	m.startPolling(s)
+}
+
+// errWatchPanicked is reported for a WatchItems call that panicked; the
+// panic itself is logged where it is recovered.
+var errWatchPanicked = errors.New("subscription: WatchItems panicked")
+
+// discardEvents receives and drops from ch until it is closed or ctx is
+// done.
+func discardEvents(ctx context.Context, ch <-chan backend.ChangeEvent) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+		}
 	}
 }
 
@@ -125,7 +166,31 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 // connection dropping, or an error path on its side) falls back to
 // poll-mode instead of silently going stale forever, the same way a
 // failed initial WatchItems call already does in startPush.
-func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) {
+//
+// Meanwhile it takes rereadWatched's result from reread, for the items the
+// backend has not sent anything about since that read was started: it must
+// not follow an event that may be more recent.
+//
+// The other way round, events that were still on their way when the read
+// was made are dropped (admitEvent), and the items are read once more after
+// one sampling period. If the events merely lagged behind, that read finds
+// nothing new. If their timestamps are what is wrong — a device whose clock
+// is behind the one that stamps its reads — it delivers what they were
+// about.
+func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState,
+	items []*itemState, reread <-chan []backend.Result[backend.ItemSample]) {
+	seen := make(map[backend.ItemRef]bool)
+	var verify clock.Timer
+	var verifyAt <-chan time.Time
+	defer func() {
+		if verify != nil {
+			verify.Stop()
+		}
+	}()
+	arm := func() {
+		verify = m.clock.NewTimer(s.minSamplingRate())
+		verifyAt = verify.C()
+	}
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -134,13 +199,123 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 			if !ok {
 				if s.ctx.Err() == nil {
 					m.log.Warn("subscription: push channel closed unexpectedly, falling back to polling", "handle", string(s.handle))
-					m.schedulePoll(s, s.minSamplingRate())
+					m.startPolling(s)
 				}
 				return
 			}
-			m.handlePushEvent(s, ev, byRef)
+			switch dropped := m.handlePushEvent(s, ev, byRef); {
+			case !dropped:
+				if seen != nil {
+					seen[ev.Ref] = true
+				}
+			case verifyAt == nil:
+				arm()
+			}
+		case results := <-reread:
+			m.applyReread(s, items, results, seen)
+			reread, seen = nil, nil
+			s.rereads.Add(1)
+		case <-verifyAt:
+			if reread != nil {
+				arm()
+				continue
+			}
+			verify, verifyAt = nil, nil
+			reread, seen = m.startReread(s, items), make(map[backend.ItemRef]bool)
 		}
 	}
+}
+
+// startReread runs rereadWatched in the background.
+func (m *Manager) startReread(s *subState, items []*itemState) <-chan []backend.Result[backend.ItemSample] {
+	// Buffered, so that the goroutine ends even if drainPush has.
+	results := make(chan []backend.Result[backend.ItemSample], 1)
+	m.goTracked(func() { results <- m.rereadWatched(s, items) })
+	return results
+}
+
+// rereadWatched reads s's items once more after their watch has been set
+// up. A change that fell between Subscribe's initial read and the start of
+// the watch is in neither, and backends are not required to send an
+// initial event; without this read, a value that changed in that gap and
+// then stayed was never delivered.
+func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Result[backend.ItemSample] {
+	release, err := m.pollSlot(s, m.pollSem, 0)
+	if err != nil {
+		return nil // cancelled
+	}
+	defer release()
+	results, _, err := m.readForPoll(s, items, false)
+	if err == nil && len(results) != len(items) {
+		m.logResultCount(opPoll, len(items), len(results))
+		return nil
+	}
+	if err != nil {
+		m.log.Debug("subscription: reading the watched items failed", "handle", string(s.handle), "error", err.Error())
+		return nil
+	}
+	return results
+}
+
+// applyReread applies rereadWatched's results to every item not in seen.
+// Critical conditions are left out, and so are items that have one:
+// reporting them is the watch's business, and nothing would take back one
+// it does not know about.
+func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
+	changed := false
+	for i, res := range results {
+		if seen[items[i].ref] || res.ResultID.IsError() || !items[i].expectRead(res.Value) {
+			continue
+		}
+		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
+			changed = true
+		}
+	}
+	if changed {
+		s.notifyChanged()
+	}
+}
+
+// expectRead reports whether a sample obtained by reading a watched item
+// may be applied to it, and if so makes admitEvent hold back what is older.
+func (it *itemState) expectRead(sample backend.ItemSample) bool {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.lastResultID.IsError() || !sample.Timestamp.IsZero() && sample.Timestamp.Before(it.cached.Timestamp) {
+		return false
+	}
+	it.readFloor = sample.Timestamp
+	return true
+}
+
+// admitEvent decides what becomes of an event for it, given that the item
+// has also been read: "values for any specific item must be ordered by time
+// for that item" (§2.5.4, p. 18), but events may lag behind a read.
+//
+// An event older than the last read is dropped. As soon as one is not, the
+// backend has caught up, and the order of its events is its own business
+// again; comparing timestamps any longer would silence an item whose clock
+// is set back. With equal timestamps the event is let through: it may be a
+// later change within the resolution of the clock, and dropping the last
+// one would hide the present value. Without a timestamp there is nothing to
+// go by.
+//
+// If the item has reported an error in the meantime, even an old event says
+// that this is over. The value then is the one read, which is newer.
+func (it *itemState) admitEvent(ev backend.ChangeEvent) (sample backend.ItemSample, ok bool) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	ts := ev.Sample.Timestamp
+	switch {
+	case it.readFloor.IsZero() || ts.IsZero():
+		return ev.Sample, true
+	case !ts.Before(it.readFloor):
+		it.readFloor = time.Time{}
+		return ev.Sample, true
+	case ev.Err == nil && it.lastResultID.IsError():
+		return it.cached, true
+	}
+	return ev.Sample, false
 }
 
 // handlePushEvent processes one backend-supplied ChangeEvent, recovering
@@ -148,11 +323,13 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 // data (docs/backend-implementation.md), and this loop's own goroutine has
 // no net/http per-request recover around it, so an unrecovered panic here
 // would otherwise crash the whole process rather than just this one event.
-func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) {
+//
+// It reports whether the event was dropped as older than a read.
+func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) (dropped bool) {
 	defer m.recoverBackgroundPanic("drainPush")
 	its, ok := byRef[ev.Ref]
 	if !ok {
-		return
+		return false
 	}
 	// A broken item watch is reported to the client as that item's
 	// ResultID on the next SubscriptionPolledRefresh, not merely logged:
@@ -170,11 +347,17 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	}
 	changed := false
 	for _, it := range its {
-		if applyUpdateMetered(it, ev.Sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
+		sample, ok := it.admitEvent(ev)
+		if !ok {
+			dropped = true
+			continue
+		}
+		if applyUpdateMetered(it, sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
 			changed = true
 		}
 	}
 	if changed {
 		s.notifyChanged()
 	}
+	return dropped
 }

@@ -92,6 +92,11 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 
 	var rItemLists []xmlda.SubscriptionPolledRefreshReplyItemList
 	var codes []xmlda.ErrorCode
+	if len(invalidHandles) > 0 {
+		// §3.6.2: Errors are present "if Item Elements contain result codes
+		// or if 1 or more ServerSubHandles were invalid".
+		codes = append(codes, xmlda.ErrNoSubscription)
+	}
 	for _, subRes := range res.Subscriptions {
 		items := make([]xmlda.ItemValue, len(subRes.Items))
 		for i, it := range subRes.Items {
@@ -112,6 +117,9 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		})
 	}
 
+	if holdTime != nil {
+		oc.status.State = h.stateNow(ctx, oc.status.State)
+	}
 	resp := xmlda.SubscriptionPolledRefreshResponse{
 		DataBufferOverflow:      res.DataBufferOverflow,
 		Result:                  h.replyBase(oc, req.Options.ClientRequestHandle, req.Options.LocaleID),
@@ -120,6 +128,27 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		Errors:                  buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
 	writeResponse(h, w, "SubscriptionPolledRefresh", soapVersion(doc), resp)
+}
+
+// currentStateWait bounds how long a finished refresh waits to learn the
+// server's state. The changes it carries have already been taken out of
+// the subscriptions' buffers, so it must not be put at risk.
+const currentStateWait = time.Second
+
+// stateNow returns the server state at the end of a long poll. ReplyBase
+// reports "the current state" (§3.1.8), and the one opContext carries dates
+// from before a hold that may have lasted minutes. If it cannot be had in
+// time, atReceipt is the best answer there is.
+func (h *Handler) stateNow(ctx context.Context, atReceipt xmlda.ServerState) xmlda.ServerState {
+	ctx, cancel := context.WithTimeout(ctx, currentStateWait)
+	defer cancel()
+	st, err := h.statusFor(ctx, "SubscriptionPolledRefresh")
+	if err != nil {
+		h.log.Debug("server state unavailable at the end of a long poll, reporting the one at receipt",
+			"error", err.Error())
+		return atReceipt
+	}
+	return st.State
 }
 
 // resolveHoldTime validates a requested HoldTime and returns the hold

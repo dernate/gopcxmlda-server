@@ -391,7 +391,22 @@ func (a Array) equal(other Array) bool {
 		}
 		return true
 	}
+	// Not DeepEqual for the floating-point types: it follows IEEE 754, where
+	// NaN differs from itself, and an array with one failed analog input
+	// would never equal its next reading. Same rule as scalarEqual's.
+	switch av := a.data.(type) {
+	case []float32:
+		bv, ok := other.data.([]float32)
+		return ok && slices.EqualFunc(av, bv, equalOrBothNaN)
+	case []float64:
+		bv, ok := other.data.([]float64)
+		return ok && slices.EqualFunc(av, bv, equalOrBothNaN)
+	}
 	return reflect.DeepEqual(a.data, other.data)
+}
+
+func equalOrBothNaN[F float32 | float64](a, b F) bool {
+	return a == b || (a != a && b != b)
 }
 
 // NewNil returns a Value representing an explicit xsi:nil="true" element

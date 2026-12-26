@@ -15,7 +15,7 @@ import (
 // slower item in a subscription got read/evaluated at the fastest item's
 // rate, since both share one timer chain (ADR-008: one shared timer per
 // subscription, not one per item). fastRef requests 1s, slowRef requests
-// 10s; the shared timer necessarily ticks at the faster rate (1s), but
+// 10s; the shared timer necessarily ticks at least every 1s, but
 // slowRef must only actually be read from the backend roughly once per
 // 10s, not on every 1s tick.
 func TestPollOnce_HonorsPerItemSamplingRate(t *testing.T) {
@@ -110,9 +110,8 @@ func TestPollOnce_MissingResultForItem_MarksFailAndAdvancesLastPolledAt(t *testi
 		t.Fatalf("Create: %v", err)
 	}
 
-	// itemState.lastPolledAt starts zero (Create does not set it), so both
-	// items are due on their very first poll opportunity regardless of
-	// their own rate: at t=1s, due=[fast,slow] — batch size 2, the first
+	// Every item's first sample is due on the subscription's first tick,
+	// whatever its own rate (startPolling): at t=1s, due=[fast,slow] — batch size 2, the first
 	// one after Create's own (skip=1 let that one through), so this is the
 	// tick dropLastItemReader truncates, dropping Slow's result. That's
 	// Slow's second read overall (Create's + this one).
@@ -138,12 +137,12 @@ func TestPollOnce_MissingResultForItem_MarksFailAndAdvancesLastPolledAt(t *testi
 		t.Fatalf("got %+v, want (ResultID=E_FAIL, HaveSample=false) for the item the backend didn't return a Result for", slowResult)
 	}
 
-	// The critical regression check: lastPolledAt must have been advanced
-	// to t=1s despite the missing result, so the slow item is NOT due
+	// The critical regression check: the item's next due time must have
+	// moved on despite the missing result, so the slow item is NOT due
 	// again until its own 10s interval elapses from there (t=11s), not on
 	// every subsequent 1s fast tick. Before the fix, the due-gating loop
-	// exited early on the missing result and never touched Slow's
-	// lastPolledAt, leaving it at its zero value — so Slow stayed "due"
+	// exited early on the missing result and never recorded that Slow had
+	// been polled — so Slow stayed "due"
 	// (and got requested, and truncated again) on every single tick from
 	// here on.
 	for range 9 { // t=2s..10s
@@ -564,5 +563,59 @@ func TestSampleChanged_DeadbandAppliesToArrays(t *testing.T) {
 	}
 	if sampleChanged(strs("a"), strs("a"), deadband) {
 		t.Error("an unchanged string array was reported as changed")
+	}
+}
+
+// TestPoll_ArrayWithNaNIsNotAConstantChange: NaN never equals itself, so an
+// array holding one failed analog input used to be delivered as a change on
+// every single poll.
+func TestPoll_ArrayWithNaNIsNotAConstantChange(t *testing.T) {
+	nan := math.NaN()
+	f64 := func(v ...float64) xmlda.Value { return xmlda.NewArrayValue(xmlda.NewFloat64Array(v)) }
+	f32 := func(v ...float32) xmlda.Value { return xmlda.NewArrayValue(xmlda.NewFloat32Array(v)) }
+	for _, tc := range []struct {
+		name     string
+		deadband float64
+		value    func() xmlda.Value // a fresh array per read, as a backend returns it
+		changed  xmlda.Value
+	}{
+		{"double", 0, func() xmlda.Value { return f64(1, nan) }, f64(nan, 1)},
+		{"float", 0, func() xmlda.Value { return f32(1, float32(nan)) }, f32(1, 2)},
+		{"double with deadband", 10, func() xmlda.Value { return f64(1, nan) }, f64(1, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(testEpoch)
+			r := newFakeReader()
+			ref := backend.ItemRef{ItemName: "Analogs"}
+			r.Set(ref, tc.value())
+			m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+			defer shutdownManager(t, m)
+			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{
+				{Ref: ref, RequestedSamplingRate: time.Second, Deadband: tc.deadband},
+			}})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			changes := func() int {
+				t.Helper()
+				got, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
+				if err != nil {
+					t.Fatalf("PolledRefresh: %v", err)
+				}
+				return len(got.Subscriptions)
+			}
+			for range 3 {
+				r.Set(ref, tc.value())
+				fake.Advance(time.Second)
+				if changes() != 0 {
+					t.Fatal("an unchanged array containing NaN was reported as a change")
+				}
+			}
+			r.Set(ref, tc.changed)
+			fake.Advance(time.Second)
+			if changes() != 1 {
+				t.Error("a real change of the array was not reported")
+			}
+		})
 	}
 }

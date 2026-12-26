@@ -1,0 +1,171 @@
+package subscription
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// TestShutdown_WaitsForAbandonedCall: giving up on a call must not hide it
+// from Wait, which promises that every background goroutine has exited.
+func TestShutdown_WaitsForAbandonedCall(t *testing.T) {
+	r := &blockingReader{fakeReader: newFakeReader(), started: make(chan struct{}, 1), release: make(chan struct{})}
+	ref := backend.ItemRef{ItemName: "Item1"}
+	r.Set(ref, xmlda.NewInt32(1))
+	m := NewManager(backend.Backend{Reader: r}, nil, nil, nil, Config{
+		ReapInterval: time.Hour, BackendTimeout: 20 * time.Millisecond,
+	})
+	handle := createOneItem(t, m, ref, time.Millisecond, false)
+	<-r.started
+	deadline := time.Now().Add(5 * time.Second)
+	for { // until the read has been given up
+		res, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{handle}})
+		if err != nil {
+			t.Fatalf("PolledRefresh: %v", err)
+		}
+		if len(res.Subscriptions) == 1 && res.Subscriptions[0].Items[0].ResultID == xmlda.ErrTimedOut {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stuck read was never reported")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	short, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := m.Shutdown(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Shutdown = %v while a call into the backend was still running", err)
+	}
+	close(r.release)
+	long, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.Wait(long); err != nil {
+		t.Errorf("Wait after the call returned: %v", err)
+	}
+}
+
+// lateWatchReader answers WatchItems only when released, and then sends on
+// an unbuffered channel without watching its context — what a simple
+// backend does.
+type lateWatchReader struct {
+	*fakeReader
+	release chan struct{}
+	ctxErr  chan error
+	sent    chan struct{}
+}
+
+func (r *lateWatchReader) WatchItems(ctx context.Context, items []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	<-r.release
+	ch := make(chan backend.ChangeEvent)
+	go func() {
+		r.ctxErr <- ctx.Err()
+		for range 3 {
+			ch <- backend.ChangeEvent{Ref: items[0].Ref, Sample: backend.ItemSample{Value: xmlda.NewInt32(666)}}
+		}
+		close(ch)
+		close(r.sent)
+	}()
+	return ch, nil
+}
+
+// TestPush_LateWatchIsToldAndDrained: a WatchItems that answers after the
+// subscription has fallen back to polling used to leave its channel
+// without a reader and its context alive, blocking the backend's sender
+// until the subscription ended.
+func TestPush_LateWatchIsToldAndDrained(t *testing.T) {
+	fake := clocktest.New(testEpoch)
+	r := &lateWatchReader{fakeReader: newFakeReader(), release: make(chan struct{}),
+		ctxErr: make(chan error, 1), sent: make(chan struct{})}
+	ref := backend.ItemRef{ItemName: "Item1"}
+	r.Set(ref, xmlda.NewInt32(1))
+	m := newTestManager(r, fake, Config{ReapInterval: time.Hour, PollTimeout: 5 * time.Second})
+	defer shutdownManager(t, m)
+
+	before := fake.PendingCount()
+	created := make(chan CreateResult, 1)
+	go func() {
+		res, _ := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{Ref: ref}}})
+		created <- res
+	}()
+	waitForPending(t, fake, before+1)
+	fake.Advance(5 * time.Second)
+	res := <-created
+	if res.Handle == "" {
+		t.Fatal("no subscription was created")
+	}
+
+	close(r.release)
+	if err := <-r.ctxErr; err == nil {
+		t.Error("the unwanted watch's context is still alive; the backend cannot know to stop")
+	}
+	select {
+	case <-r.sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the backend's sender is blocked on a channel nobody reads")
+	}
+	// Its events are not applied: this subscription polls.
+	got, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
+	if err != nil || len(got.Subscriptions) != 0 {
+		t.Errorf("got %+v (err %v), want no change from the discarded watch", got.Subscriptions, err)
+	}
+}
+
+type panicOnPollReader struct {
+	*fakeReader
+	panics bool
+}
+
+func (r *panicOnPollReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	if r.panics {
+		panic("poll panic")
+	}
+	return r.fakeReader.Read(ctx, items)
+}
+
+// TestPoll_PanickingReadIsReported: a poll whose read panics leaves the
+// server as ignorant of the items as one that fails, and must say so.
+func TestPoll_PanickingReadIsReported(t *testing.T) {
+	fake := clocktest.New(testEpoch)
+	r := &panicOnPollReader{fakeReader: newFakeReader()}
+	ref := backend.ItemRef{ItemName: "Item1"}
+	r.Set(ref, xmlda.NewInt32(1))
+	m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	handle := createOneItem(t, m, ref, time.Second, false)
+
+	r.panics = true
+	fake.Advance(time.Second)
+	res, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{handle}})
+	if err != nil {
+		t.Fatalf("PolledRefresh: %v", err)
+	}
+	if len(res.Subscriptions) != 1 || res.Subscriptions[0].Items[0].ResultID != xmlda.ErrFail {
+		t.Errorf("got %+v, want the item reporting E_FAIL", res.Subscriptions)
+	}
+	if strings.Contains(res.Subscriptions[0].Items[0].DiagnosticInfo, "panic") {
+		t.Error("the panic value reached the client")
+	}
+}
+
+// TestCreate_PanicReachesTheCaller: Subscribe's reads run on a goroutine of
+// their own, where an unrecovered panic would end the process. It belongs
+// to the request that caused it, with the stack it happened on.
+func TestCreate_PanicReachesTheCaller(t *testing.T) {
+	m := newTestManager(&panicOnPollReader{fakeReader: newFakeReader(), panics: true}, clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	defer func() {
+		got, _ := recover().(string) // which any logger can print
+		if !strings.Contains(got, "poll panic") || !strings.Contains(got, "panicOnPollReader") {
+			t.Errorf("recovered %q, want the panic's value and stack", got)
+		}
+	}()
+	_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{}}})
+	t.Errorf("Create returned (%v)", err)
+}
