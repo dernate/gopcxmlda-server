@@ -61,16 +61,21 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		waitTime = min(waitTime, max(remaining, 0))
 	}
 
+	// What completes the answer has to wait until the subscriptions are free
+	// for the next refresh: a client may send that as soon as it has this
+	// answer, and on another connection.
+	finish := func() {}
 	err := h.subs.PolledRefreshFunc(ctx, subscription.RefreshRequest{
 		Handles:        handles,
 		HoldTime:       holdTime,
 		WaitTime:       waitTime,
 		ReturnAllItems: req.ReturnAllItems,
-	}, func(res *subscription.RefreshResult) error {
+	}, func(res *subscription.RefreshResult) (err error) {
 		if holdTime != nil {
 			oc.status.State = h.stateNow(ctx, oc.status.State)
 		}
-		return h.deliverRefresh(ctx, w, soapVersion(doc), res, req.Options, oc)
+		finish, err = h.deliverRefresh(ctx, w, soapVersion(doc), res, req.Options, oc)
+		return err
 	})
 	if err != nil {
 		code := xmlda.ErrFail
@@ -89,11 +94,13 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		}
 		h.metrics.IncSubscriptionError(code.Local)
 		writeFault(w, soapVersion(doc), fault(code, xmlda.StandardErrorText(code)))
+		return
 	}
+	finish()
 }
 
-// deliverRefresh sends res, and returns an error for PolledRefreshFunc if the
-// client did not get it.
+// deliverRefresh sends res except for its end, which finish does, or
+// has finish answer with a fault. The error is for PolledRefreshFunc.
 //
 // A reply that would exceed Config.MaxResponseBytes is made to fit by
 // leaving out the oldest changes. A fault instead would hit the same client
@@ -104,7 +111,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // each item". Only if not even that fits is there a fault, and the changes
 // stay available to a refresh that asks for less.
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
-	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) error {
+	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
 	resp := h.refreshResponse(res, opts, oc)
 	out, err := encodeResponse(h, version, resp)
@@ -123,15 +130,13 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 			}
 		}
 	}
-	if err != nil {
-		refuseResponse(h, w, opName, version, resp, err, ", even with only the latest value of each item; "+
-			"ask for fewer ServerSubHandles at once, or subscribe fewer items per subscription")
-		return subscription.ErrFaulted
+	if cause := err; cause != nil {
+		return func() {
+			refuseResponse(h, w, opName, version, resp, cause, ", even with only the latest value of each item; "+
+				"ask for fewer ServerSubHandles at once, or subscribe fewer items per subscription")
+		}, subscription.ErrFaulted
 	}
-	if !sendConfirmed(ctx, w, version, out) {
-		return errors.New("the connection to the client is broken")
-	}
-	return nil
+	return sendAllButLast(ctx, w, version, out)
 }
 
 // roomForItems returns how many bytes of Config.MaxResponseBytes are left

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -875,19 +876,6 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 	return sendResponse(w, version, out) == nil
 }
 
-// deliverResponse is writeResponse for an operation whose reply hands over
-// something the client cannot ask for again: a new subscription's handle,
-// or changes taken out of a subscription's buffers. It reports whether the
-// client got the reply, so that the caller can undo what it did otherwise.
-func deliverResponse[T any](ctx context.Context, h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
-	out, err := encodeResponse(h, version, resp)
-	if err != nil {
-		refuseResponse(h, w, opName, version, resp, err, "")
-		return false
-	}
-	return sendConfirmed(ctx, w, version, out)
-}
-
 // encodeResponse encodes resp as a SOAP envelope.
 //
 // The buffer is bounded by Config.MaxResponseBytes (<= 0 means no limit).
@@ -949,28 +937,55 @@ func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version so
 }
 
 func sendResponse(w http.ResponseWriter, version soap.Version, out *limitedBuffer) error {
-	w.Header().Set("Content-Type", version.ContentType())
+	setBodyHeader(w, version, out.buf.Len())
 	w.WriteHeader(http.StatusOK)
 	_, err := w.Write(out.buf.Bytes())
 	return err
 }
 
-// sendConfirmed sends out and reports whether the client got it, as far as
-// that can be known: HTTP has no acknowledgement, so a connection that
-// breaks after the kernel has accepted the last bytes goes unnoticed.
+// setBodyHeader describes a body of n bytes. net/http adds a Content-Length
+// itself only to a reply that fits its buffer and is not flushed. Others
+// would be chunked, or end with the connection in HTTP/1.0, and neither is
+// something to expect old SOAP stacks to handle.
+func setBodyHeader(w http.ResponseWriter, version soap.Version, n int) {
+	w.Header().Set("Content-Type", version.ContentType())
+	w.Header().Set("Content-Length", strconv.Itoa(n))
+}
+
+// sendAllButLast is for a reply that hands over something the client cannot
+// ask for again: a new subscription's handle, or changes taken out of a
+// subscription's buffers. It sends out except for its end. An error
+// means that the client has not got the reply, and that the caller must
+// undo what the reply is about; finish does nothing then. Otherwise finish
+// sends the rest, which the caller must do only when its own work is
+// over: from then on, the client may use what it has got.
 //
-// Without the flush, net/http would send a small reply only after the
-// handler has returned, when nobody looks at the error any more. And a
-// context that is cancelled (not one past its deadline) before the first
-// byte means that the client has closed the connection; the kernel would
-// still accept a reply to it.
-func sendConfirmed(ctx context.Context, w http.ResponseWriter, version soap.Version, out *limitedBuffer) bool {
-	gone := errors.Is(ctx.Err(), context.Canceled)
-	if err := sendResponse(w, version, out); err != nil {
-		return false
+// HTTP has no acknowledgement, so a
+// connection that breaks after the kernel has accepted the data goes
+// unnoticed. Without the flush, net/http would send a small reply only after
+// the handler has returned, when nobody looks at the error any more.
+func sendAllButLast(ctx context.Context, w http.ResponseWriter, version soap.Version, out *limitedBuffer) (finish func(), err error) {
+	setBodyHeader(w, version, out.buf.Len())
+	w.WriteHeader(http.StatusOK)
+	b := out.buf.Bytes()
+	write := func(p []byte) error {
+		if _, err := w.Write(p); err != nil {
+			return err
+		}
+		if err := http.NewResponseController(w).Flush(); !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
+		return nil // it cannot be told
 	}
-	err := http.NewResponseController(w).Flush()
-	return !gone && (err == nil || errors.Is(err, http.ErrNotSupported))
+	sent := len(b) - 2
+	err = write(b[:sent])
+	if err == nil && errors.Is(ctx.Err(), context.Canceled) {
+		err = ctx.Err() // the client has closed the connection
+	}
+	if err != nil {
+		return func() {}, err
+	}
+	return func() { _, _ = w.Write(b[sent:]) }, nil
 }
 
 // writeFault encodes f as a SOAP Fault response body.
@@ -1008,7 +1023,7 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 		http.Error(w, "internal error encoding SOAP fault", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", version.ContentType())
+	setBodyHeader(w, version, buf.Len())
 	// SOAP 1.1's HTTP binding fixes a fault at 500 (§6.2). SOAP 1.2 §7
 	// splits it: a Sender fault — the client's own malformed input — is a
 	// 400, everything else a 500. Answering a 1.2 client with 500 for its

@@ -208,16 +208,16 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			return
 		}
 	}
-	delivered := false
+	// Until the client has the handle, the subscription is of no use to
+	// anybody: the client can neither poll nor cancel it, and only the
+	// abandonment reaper would eventually collect it (after
+	// SubscriptionPingRate × ReapGraceMultiplier, a value the client itself
+	// chooses and which is not capped). A client retrying a failed Subscribe
+	// would accumulate one such unreachable, backend-polling subscription
+	// per attempt.
+	undelivered := errReplyPanicked
 	defer func() {
-		if !delivered {
-			// The subscription exists, but the client never learned its
-			// handle: it can neither poll nor cancel it, and only the
-			// abandonment reaper would eventually collect it (after
-			// SubscriptionPingRate × ReapGraceMultiplier, a value the client
-			// itself chooses and which is not capped). A client retrying the
-			// failed Subscribe would accumulate one such unreachable,
-			// backend-polling subscription per attempt.
+		if undelivered != nil {
 			h.subs.Cancel(res.Handle)
 		}
 	}()
@@ -301,5 +301,18 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		},
 		Errors: buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	delivered = deliverResponse(ctx, h, w, "Subscribe", soapVersion(doc), resp)
+	version := soapVersion(doc)
+	out, err := encodeResponse(h, version, resp)
+	if err != nil {
+		undelivered = err
+		refuseResponse(h, w, "Subscribe", version, resp, err, "")
+		return
+	}
+	finish, err := sendAllButLast(ctx, w, version, out)
+	undelivered = err
+	finish()
 }
+
+// errReplyPanicked is reported if building a Subscribe's reply panicked; the
+// panic itself is logged where it is recovered.
+var errReplyPanicked = errors.New("server: building the reply panicked")
