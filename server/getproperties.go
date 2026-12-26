@@ -139,8 +139,11 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 			list.ItemPath = &path
 		}
 		for _, p := range res.Value {
-			list.Properties = append(list.Properties, h.toItemProperty(p, req.ReturnPropertyValues))
-			codes = append(codes, p.ResultID)
+			// The code is the converted property's: a value that cannot be
+			// encoded turns into one the backend knows nothing of.
+			ip := h.toItemProperty(p, req.ReturnPropertyValues)
+			list.Properties = append(list.Properties, ip)
+			codes = append(codes, ip.ResultID)
 		}
 		// Only for an item the backend could resolve at all: an item that
 		// itself failed (e.g. E_UNKNOWNITEMNAME) reports no properties,
