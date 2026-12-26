@@ -249,6 +249,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		},
 		Errors: buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
+	resp.Result.RevisedLocaleID = h.localeUsed(oc, req.Options.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	if !writeResponse(h, w, "Subscribe", soapVersion(doc), resp) {
 		// The subscription exists, but the client never learned its
 		// handle — it can neither poll nor cancel it, and only the

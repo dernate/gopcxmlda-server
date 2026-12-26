@@ -57,6 +57,13 @@ func reviseLocale(requested string, supported []string) string {
 	if len(supported) == 0 {
 		return ""
 	}
+	// Without a LocaleID the server "must return its default locale" (§2.4,
+	// p.11), also if it supports the invariant locale "". A request that
+	// names that one, LocaleID="", cannot be told from one that names none
+	// as long as the decoded LocaleID is a plain string.
+	if requested == "" {
+		return supported[0]
+	}
 	for _, s := range supported {
 		if strings.EqualFold(requested, s) {
 			return s

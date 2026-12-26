@@ -133,6 +133,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		// dropped the request-level value, so a client that set the path
 		// once for the whole request got its items back unqualified and
 		// could not match them against what it asked for.
+		h.noteCode(res.ResultID)
 		list := xmlda.PropertyReplyList{ItemName: id.ItemName, ResultID: res.ResultID}
 		if id.ItemPath != nil || req.ItemPath != nil {
 			path := refs[i].ItemPath
@@ -178,6 +179,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		PropertyLists: lists,
 		Errors:        buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
+	resp.Result.RevisedLocaleID = h.localeUsed(oc, req.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	writeResponse(h, w, "GetProperties", soapVersion(doc), resp)
 }
 

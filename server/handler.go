@@ -64,6 +64,12 @@ type Handler struct {
 	// reported (a string), or "" while its state is valid — see
 	// checkedState.
 	invalidState atomic.Value
+	// locales are the SupportedLocaleIDs the backend last reported, nil
+	// before it did; see faultWriter.
+	locales atomic.Pointer[[]string]
+	// loggedCodes are the codes noteCode has logged.
+	loggedCodesMu sync.Mutex
+	loggedCodes   map[string]bool
 
 	// cpKey authenticates Browse continuation points. Generated per
 	// Handler and never persisted — see continuation.go.
@@ -125,6 +131,7 @@ func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus 
 		st.StartTime = h.created
 	}
 	st.State = h.checkedState(st.State)
+	h.locales.Store(&st.SupportedLocaleIDs)
 	return st
 }
 
@@ -353,17 +360,6 @@ func (h *Handler) checkSOAPAction(r *http.Request, op xmlda.Operation) {
 		"operation", op.Name.Local, "header", raw, "expected", op.SOAPAction)
 }
 
-// errorText resolves the text for a result code in the response's Errors
-// list, honoring Config.ErrorText when the embedding application supplied
-// one (§2.6's locale-specific error text, and the only way a vendor code
-// gets any text at all).
-func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
-	if h.cfg.ErrorText != nil {
-		return h.cfg.ErrorText(code, locale)
-	}
-	return xmlda.StandardErrorText(code)
-}
-
 // New constructs a Handler. It validates deps.Backend (Status and Reader
 // are required — backend.Backend.Validate) so a misconfigured backend
 // fails fast at construction rather than behaving unpredictably at
@@ -474,7 +470,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// connection after an oversized body only if it recognizes the writer.
 	connWriter := w
 	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate}
-	w = dw
+	fw := &faultWriter{ResponseWriter: dw, h: h}
+	w = fw
 
 	opName := "unknown"
 	// Until the root element has been read there is nothing to mirror, and
@@ -615,6 +612,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// client handed a 1.1 envelope discards it, losing the very payload or
 	// error code it was waiting for.
 	version = soapVersion(doc)
+	fw.doc = doc
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
 		h.metrics.IncParseError()
@@ -922,7 +920,8 @@ func sendResponse(w http.ResponseWriter, version soap.Version, data []byte) {
 	_, _ = w.Write(data)
 }
 
-// writeFault encodes f as a SOAP Fault response body.
+// writeFault encodes f as a SOAP Fault response body. The w of ServeHTTP
+// replaces the text with the localized one; see faultWriter.
 //
 // The status is always 500, as the SOAP 1.1 HTTP binding requires (§6.2:
 // a response carrying a SOAP Fault "MUST" use 500) — and this library
@@ -938,6 +937,9 @@ func sendResponse(w http.ResponseWriter, version soap.Version, data []byte) {
 // does it: WriteHeader cannot be taken back, so an encode failure partway
 // through must not reach the client as a truncated fault body.
 func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
+	if fw, ok := w.(*faultWriter); ok {
+		f = fw.localize(f)
+	}
 	if f != nil && len(f.Text) > maxFaultTextLen {
 		short := *f
 		short.Text = truncateText(f.Text, maxFaultTextLen)

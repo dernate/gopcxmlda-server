@@ -245,18 +245,19 @@ type Config struct {
 	// recommended policy hook (REQ-SECURITY-002, §2.8).
 	ReadOnly bool
 
-	// ErrorText supplies the human-readable text for a result code in the
-	// response's Errors list. It receives the code and the locale the
-	// server resolved for the request (ReplyBase.RevisedLocaleID), and
-	// should fall back to xmlda.StandardErrorText for codes it does not
-	// handle.
+	// ErrorText supplies the human-readable text for a result code, in the
+	// response's Errors list and in SOAP faults. It receives the code and
+	// the locale the server resolved for the request (the default one for a
+	// request that cannot be read), and should return
+	// xmlda.StandardErrorText, or "", for codes it does not handle. If none
+	// of the texts in a response comes from it, ReplyBase.RevisedLocaleID
+	// names English, the language of the built-in texts.
 	//
 	// The specification asks for exactly this (§2.6: "The XML-DA server
 	// should also return the error text for the LocaleID specified in the
 	// request"), and it is also the only way to give a vendor result code
-	// any text at all — xmlda.StandardErrorText returns "" for codes it
-	// does not know, which omits the <Text> element that §3.1.9 says
-	// every OPCError carries.
+	// a text that says what it means — the built-in one just repeats the
+	// code.
 	//
 	// nil keeps the built-in behavior: xmlda.StandardErrorText, English,
 	// locale-independent.

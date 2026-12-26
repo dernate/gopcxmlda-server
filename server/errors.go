@@ -17,7 +17,9 @@ func toSoapQName(c xmlda.ErrorCode) soap.QName {
 	return soap.QName{Space: c.Space, Local: c.Local}
 }
 
-// fault builds a soap.Fault from an xmlda.ErrorCode and text.
+// fault builds a soap.Fault from an xmlda.ErrorCode and text. The text may be
+// the standard one of the code, for which writeFault puts the localized one,
+// or say what exactly is wrong; see faultWriter.localize.
 func fault(code xmlda.ErrorCode, text string) *soap.Fault {
 	return &soap.Fault{Code: toSoapQName(code), Text: text}
 }
@@ -30,8 +32,8 @@ func fault(code xmlda.ErrorCode, text string) *soap.Fault {
 // the subscription engine needs the identical mapping for the per-item
 // ResultID of an asynchronously-failing subscribed item; keeping one copy
 // is what stops the two from drifting. Internal error text is never
-// included verbatim — only the fixed, generic description matching the
-// resolved code — so backend implementation details never reach a client
+// included verbatim — only the description matching the resolved code
+// (faultWriter) — so backend implementation details never reach a client
 // (docs/specification/error-mapping.md).
 func backendErrorFault(err error) *soap.Fault {
 	code := backend.ErrorCodeFor(err)

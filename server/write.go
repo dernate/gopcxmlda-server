@@ -231,6 +231,7 @@ func (r writeReply) response() xmlda.WriteResponse {
 		if resultID.IsZero() && res.Value.Clamped {
 			resultID = xmlda.SuccessClamp
 		}
+		r.h.noteCode(resultID)
 		diagnostic := joinDiagnostics(res.DiagnosticInfo, v.problem)
 		if v.code == xmlda.ErrWriteOnly && !resultID.IsZero() {
 			// An item has one ResultID, and this one is prescribed.
@@ -262,11 +263,13 @@ func (r writeReply) response() xmlda.WriteResponse {
 		}
 		items[i], codes[i] = iv, resultID
 	}
-	return xmlda.WriteResponse{
+	resp := xmlda.WriteResponse{
 		Result:    r.h.replyBase(r.oc, r.req.Options.ClientRequestHandle, r.req.Options.LocaleID),
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, r.h.errorTextFunc(r.req.Options, r.oc)),
 	}
+	resp.Result.RevisedLocaleID = r.h.localeUsed(r.oc, r.req.Options.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
+	return resp
 }
 
 // send writes the response. If it cannot be encoded, above all because it

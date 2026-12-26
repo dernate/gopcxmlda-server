@@ -35,6 +35,7 @@ var checkEncodable = xmlda.Value.CheckEncodable
 // The caller must take the item's result code from the returned ItemValue,
 // not from resultID, when it assembles the response's Errors list.
 func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
+	h.noteCode(resultID)
 	// A Value that was never constructed is not an error here:
 	// buildItemValue reports such an item without a value.
 	if haveSample && sample.Value.IsValid() {

@@ -173,6 +173,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		Elements:          elements,
 		Errors:            buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
+	resp.Result.RevisedLocaleID = h.localeUsed(oc, req.LocaleID, resp.Result.RevisedLocaleID, resp.Errors)
 	writeResponse(h, w, "Browse", soapVersion(doc), resp)
 }
 
@@ -180,6 +181,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 // shape, including its Value only when the request asked for property
 // values and the backend actually supplied one.
 func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.ItemProperty {
+	h.noteCode(p.ResultID)
 	name := xmlda.StandardPropertyName(p.ID)
 	if name.IsZero() && p.Name != "" {
 		// A vendor-defined property (no standard PropertyID) must never
