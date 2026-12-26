@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -55,6 +56,14 @@ type Handler struct {
 	// statusWarnOnce keeps a backend that reports an invalid ServerStatus
 	// from logging the same complaint on every single request.
 	statusWarnOnce sync.Once
+	// versionWarnOnce does the same for a missing ProductVersion.
+	versionWarnOnce sync.Once
+	// created stands in for a StartTime the backend does not report.
+	created time.Time
+	// invalidState holds the undefined ServerState the backend last
+	// reported (a string), or "" while its state is valid — see
+	// checkedState.
+	invalidState atomic.Value
 
 	// cpKey authenticates Browse continuation points. Generated per
 	// Handler and never persisted — see continuation.go.
@@ -86,10 +95,14 @@ type Handler struct {
 // the consequential one: ReplyBase omits the attribute when it is empty,
 // and ServerState is use="required" in the schema — so a single forgotten
 // field in a backend made EVERY response this server produced
-// schema-invalid, with nothing anywhere reporting it. StartTime and
-// SupportedLocaleIDs are reported but not substituted: no default this
-// layer could invent would be true (REQ-STATUS-003 wants the real process
-// start; REQ-STATUS-004 wants the locales the backend really supports).
+// schema-invalid, with nothing anywhere reporting it.
+//
+// §3.2.2 requires "valid values for all of the items". For a missing
+// StartTime there is one: this Handler is the server a client sees, so the
+// time it was created is when that was started, and it is constant. (The
+// attribute is mandatory, and the zero time would claim the year 1.) A
+// missing ProductVersion or list of locales is reported but not replaced,
+// as only the application knows them; the schema allows both to be absent.
 func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus {
 	if problems := validateServerStatus(st); len(problems) > 0 {
 		h.statusWarnOnce.Do(func() {
@@ -98,10 +111,45 @@ func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus 
 				"problems", strings.Join(problems, "; "))
 		})
 	}
+	if st.ProductVersion == "" {
+		// Apart from the above, because the reply is valid without it.
+		h.versionWarnOnce.Do(func() {
+			h.log.Warn("backend GetStatus reports no ProductVersion; clients will not see one, " +
+				"though the specification expects \"Major.Minor.Build\"")
+		})
+	}
 	if st.State == "" {
 		st.State = xmlda.ServerStateRunning
 	}
+	if st.StartTime.IsZero() {
+		st.StartTime = h.created
+	}
+	st.State = h.checkedState(st.State)
 	return st
+}
+
+// checkedState returns s if it is one of the six states §3.1.7 defines,
+// and "failed" otherwise.
+//
+// Any other value makes every reply schema-invalid and, worse, passes the
+// state check of every operation. What the backend meant is unknown, but
+// it did say something; a misspelt "Failed" or "Suspended" must not count
+// as operational. Under "failed" the server rejects all calls "except
+// GetStatus with a SOAP fault" (§2.6), so clients get no doubtful data and
+// can still ask for the state. It is logged each time a new invalid value
+// appears, not on every request.
+func (h *Handler) checkedState(s xmlda.ServerState) xmlda.ServerState {
+	switch s {
+	case xmlda.ServerStateRunning, xmlda.ServerStateFailed, xmlda.ServerStateNoConfig,
+		xmlda.ServerStateSuspended, xmlda.ServerStateTest, xmlda.ServerStateCommFault:
+		h.invalidState.Store("")
+		return s
+	}
+	if h.invalidState.Swap(string(s)) != string(s) {
+		h.log.Error("backend GetStatus returned a ServerState that does not exist; treating it as \"failed\"",
+			"state", string(s))
+	}
+	return xmlda.ServerStateFailed
 }
 
 // validateServerStatus lists the ways st violates the invariants
@@ -112,7 +160,7 @@ func validateServerStatus(st backend.ServerStatus) []string {
 		problems = append(problems, "State is empty (ServerState is required on every reply; assuming \"running\")")
 	}
 	if st.StartTime.IsZero() {
-		problems = append(problems, "StartTime is the zero time (REQ-STATUS-003 requires the real process start time)")
+		problems = append(problems, "StartTime is the zero time (REQ-STATUS-003 requires the real process start time; using the time this Handler was created)")
 	}
 	if len(st.SupportedLocaleIDs) == 0 {
 		problems = append(problems, "SupportedLocaleIDs is empty (REQ-STATUS-004 requires at least one entry)")
@@ -225,6 +273,20 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 	}
 	done := make(chan fetch, 1)
 	go func() {
+		var f fetch
+		// This goroutine is outside ServeHTTP's recover, so a panic in the
+		// backend — which observeBackend re-raises here — would end the
+		// whole process. It becomes an error for whoever is waiting, and
+		// it is logged here because by now that may be nobody. Whatever
+		// happens, the waiter is answered and the lock released.
+		defer func() {
+			if rec := recover(); rec != nil {
+				h.logPanic("GetStatus", rec)
+				f = fetch{err: errBackendPanicked}
+			}
+			done <- f
+			<-h.statusLock
+		}()
 		// Detached from the request's deadline on purpose. This fetch
 		// serves whoever asks next as much as the request that started
 		// it, and — more importantly — the lock must stay held until the
@@ -234,16 +296,14 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		// another fetch, and the count of permanently-blocked goroutines
 		// grew with the request rate. BackendTimeout is what bounds it.
 		fetchCtx := context.WithoutCancel(ctx)
-		st, err := observeBackend(fetchCtx, h.metrics, h.clk, "GetStatus", h.cfg.BackendTimeout,
+		f.st, f.err = observeBackend(fetchCtx, h.metrics, h.clk, "GetStatus", h.cfg.BackendTimeout,
 			func() (backend.ServerStatus, error) {
 				return h.backend.Status.GetStatus(fetchCtx, "")
 			})
-		if err == nil {
-			st = h.normalizeStatus(st)
-			h.statusVal, h.statusFresh, h.statusOK = st, now, true
+		if f.err == nil {
+			f.st = h.normalizeStatus(f.st)
+			h.statusVal, h.statusFresh, h.statusOK = f.st, now, true
 		}
-		done <- fetch{st, err}
-		<-h.statusLock
 	}()
 
 	select {
@@ -343,18 +403,21 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 
 	subs := subscription.NewManager(deps.Backend, clk, log, metrics, cfg.subscriptionConfig())
 
-	return &Handler{
+	h := &Handler{
 		cfg:        cfg,
 		statusLock: make(chan struct{}, 1),
 		backend:    deps.Backend,
 		clk:        clk,
+		created:    clk.Now(),
 		log:        log,
 		metrics:    metrics,
 		subs:       subs,
 		cpKey:      cpKey,
 		reqSem:     reqSem,
 		pollSem:    pollSem,
-	}, nil
+	}
+	h.invalidState.Store("")
+	return h, nil
 }
 
 // Shutdown cancels every subscription (unblocking in-flight
@@ -374,6 +437,23 @@ func (h *Handler) BeginShutdown() {
 	h.subs.BeginShutdown()
 }
 
+// errBackendPanicked is what statusFor's waiters get when the fetch they
+// waited for panicked. The panic itself has been logged by then.
+var errBackendPanicked = errors.New("server: the backend panicked")
+
+// logPanic logs a recovered panic; it must be called from the deferred
+// function that recovered it. A panic raised inside a backend call was
+// re-raised by callBounded and carries the stack it actually happened on;
+// debug.Stack() would only show the re-raise.
+func (h *Handler) logPanic(operation string, rec any) {
+	stack := debug.Stack()
+	if bp, ok := rec.(backendPanic); ok {
+		rec, stack = bp.value, bp.stack
+	}
+	h.log.Error("panic recovered while handling request",
+		"operation", operation, "panic", rec, "stack", string(stack))
+}
+
 // ServeHTTP implements http.Handler.
 //
 // A panic anywhere below (most plausibly inside an application-supplied
@@ -388,6 +468,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// clock" (see opContext).
 	rcvTime := h.clk.Now()
 
+	// Every response below goes through the wrapper, faults and plain HTTP
+	// errors included, so that none is written without a deadline. The
+	// original is kept for MaxBytesReader, which has net/http close the
+	// connection after an oversized body only if it recognizes the writer.
+	connWriter := w
+	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate}
+	w = dw
+
 	opName := "unknown"
 	// Until the document has been parsed there is nothing to mirror, and
 	// SOAP 1.1 is what OPC XML-DA 1.0 is defined over.
@@ -399,20 +487,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.metrics.ObserveRequestLatency(opName, h.clk.Now().Sub(rcvTime))
 	}()
 	defer func() {
+		// The client is gone or does not read. What still fits the socket's
+		// buffers goes unnoticed; there is no error to see in that case.
+		if dw.err != nil {
+			h.metrics.IncRequestError(opName, "response_not_sent")
+			h.log.Warn("the response could not be sent completely", "operation", opName, "error", dw.err.Error())
+		}
+	}()
+	defer func() {
 		if rec := recover(); rec != nil {
-			// A panic raised inside a backend call is re-raised here by
-			// callBounded, carrying the stack it actually happened on;
-			// debug.Stack() at this point would only show the re-raise.
-			stack := debug.Stack()
-			if bp, ok := rec.(backendPanic); ok {
-				rec, stack = bp.value, bp.stack
-			}
-			h.log.Error("panic recovered while handling request",
-				"operation", opName, "panic", rec, "stack", string(stack))
+			h.logPanic(opName, rec)
 			h.metrics.IncRequestError(opName, "panic")
 			writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
 		}
 	}()
+
+	// Set before the first response that can be sent without reading the
+	// body: net/http drains what is left of it, and would otherwise wait
+	// for a stalled sender there.
+	conn := http.NewResponseController(connWriter)
+	if h.cfg.BodyReadTimeout > 0 {
+		// The error is http.ErrNotSupported — a middleware without Unwrap,
+		// or a test recorder. Config.BodyReadTimeout documents that.
+		_ = conn.SetReadDeadline(time.Now().Add(h.cfg.BodyReadTimeout))
+	}
 
 	// Transport-level rejections below emit no SOAP envelope at all, so
 	// they use the HTTP status code that actually describes them. Every
@@ -457,7 +555,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxRequestBodyBytes)
+	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		h.metrics.IncParseError()
@@ -466,8 +564,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "request body exceeds the configured maximum size", http.StatusRequestEntityTooLarge)
 			return
 		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			w.Header().Set("Connection", "close")
+			http.Error(w, "the request body did not arrive in time", http.StatusRequestTimeout)
+			return
+		}
 		http.Error(w, "unable to read request body", http.StatusBadRequest)
 		return
+	}
+	if h.cfg.BodyReadTimeout > 0 {
+		// The deadline was for the body only. net/http currently clears it
+		// at the end of the body as well; if it ever did not, an expired
+		// one would look like a lost connection and cancel a long poll.
+		_ = conn.SetReadDeadline(time.Time{})
 	}
 
 	// One Document for the whole request: its namespace-prefix table is
@@ -539,8 +648,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// for — see handleGetStatus.
 	status, err := h.statusFor(ctx, opName)
 	if err != nil {
-		h.metrics.IncRequestError(opName, "backend_error")
-		writeFault(w, version, backendErrorFault(err))
+		h.backendFailed(w, version, opName, err)
 		return
 	}
 	if needsFault, code := h.requiresFault(opName, status.State); needsFault {
@@ -574,6 +682,102 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeFault(w, version, fault(xmlda.ErrNotSupported, xmlda.StandardErrorText(xmlda.ErrNotSupported)))
 	}
 }
+
+const (
+	// minResponseRate is the throughput, in bytes per second, a client must
+	// sustain to receive a large response: Config.ResponseWriteTimeout is
+	// extended by the response's size over this rate. 32 KiB/s is a quarter
+	// of a megabit, below any link a full 32 MiB response makes sense on,
+	// and still bounds how long a client that takes it byte by byte can
+	// hold a request slot (17 minutes for those 32 MiB). It is not a Config
+	// field because ResponseWriteTimeout already is the one to raise for
+	// slower links; replies that are small, as they should be there, are
+	// governed by it alone.
+	minResponseRate = 32 << 10
+	// writeChunk is how much of a response is written under one deadline.
+	writeChunk = 16 << 10
+)
+
+// deadlineWriter puts write deadlines on the connection, starting when the
+// first byte of the response is about to be written — not earlier, because
+// a SubscriptionPolledRefresh may wait for minutes before that.
+//
+// Two bounds apply. A client that takes nothing at all is cut off after
+// timeout, whatever the size of the response. One that keeps reading gets
+// longer, up to timeout plus the time the whole response takes at minRate.
+//
+// net/http clears the deadline itself once the response is complete, so
+// it does not leak into the next request on the connection.
+type deadlineWriter struct {
+	http.ResponseWriter
+	timeout time.Duration
+	minRate int64
+	// budget is when the response has to be complete; zero until its first
+	// byte.
+	budget time.Time
+	// err is the first error writing the response, for ServeHTTP to report.
+	err error
+}
+
+// arm sets the deadline for writing the next n bytes.
+//
+// It uses real time, not Handler.clk: the deadline is the kernel's
+// business. On the ignored error, see where ServeHTTP sets the read
+// deadline.
+func (w *deadlineWriter) arm(n int) {
+	now := time.Now()
+	if w.budget.IsZero() {
+		w.budget = now.Add(w.timeout)
+	}
+	deadline := now.Add(w.timeout + w.timeFor(n))
+	if deadline.After(w.budget) {
+		deadline = w.budget
+	}
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline)
+}
+
+// timeFor returns how long n bytes take at minRate.
+func (w *deadlineWriter) timeFor(n int) time.Duration {
+	return time.Duration(float64(n) / float64(w.minRate) * float64(time.Second))
+}
+
+func (w *deadlineWriter) WriteHeader(status int) {
+	if w.timeout > 0 {
+		w.arm(0)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *deadlineWriter) Write(p []byte) (int, error) {
+	if w.timeout <= 0 {
+		n, err := w.ResponseWriter.Write(p)
+		return n, w.note(err)
+	}
+	if w.budget.IsZero() {
+		w.budget = time.Now().Add(w.timeout)
+	}
+	w.budget = w.budget.Add(w.timeFor(len(p)))
+	written := 0
+	for {
+		chunk := p[written:min(len(p), written+writeChunk)]
+		w.arm(len(chunk))
+		n, err := w.ResponseWriter.Write(chunk)
+		written += n
+		if err != nil || written >= len(p) {
+			return written, w.note(err)
+		}
+	}
+}
+
+func (w *deadlineWriter) note(err error) error {
+	if w.err == nil {
+		w.err = err
+	}
+	return err
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *deadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // acceptableContentType reports whether ct names a media type this
 // server will read a SOAP envelope out of. Parameters (charset, action)
@@ -621,6 +825,10 @@ const polledRefreshGrace = 5 * time.Second
 // as encoded to: Encode flushes on its own, but Close is what reports an
 // element left unclosed, and that too must surface as a fault rather
 // than as a truncated body.
+// The buffer is bounded by maxBytes (Config.MaxResponseBytes; <= 0 means
+// no limit). No limit on the request alone can do that job: list-level
+// parameters are repeated per item, and properties multiply with elements.
+//
 // It reports whether the response actually reached the client. An encode
 // failure is also logged: without that, a whole operation's result
 // collapses into an opaque E_FAIL with nothing anywhere naming the
@@ -630,7 +838,7 @@ const polledRefreshGrace = 5 * time.Second
 // state before writing (handleSubscribe, which by then holds a live
 // subscription the client is about to be told about) roll that state back
 // instead of leaving it stranded.
-func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, version soap.Version, resp T) bool {
+func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
 	// The three namespaces every response element references are declared
 	// once, on the Envelope, and the payload is told so. Each element
 	// declaring its own is correct XML and is what keeps a standalone
@@ -643,23 +851,36 @@ func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, version s
 		byPrefix[prefix] = uri
 	}
 	env := soap.Envelope[T]{Version: version, Body: soap.Body[T]{Content: &resp}, ExtraNamespaces: byPrefix}
-	var buf bytes.Buffer
-	buf.WriteString(xml.Header)
-	enc := xml.NewEncoder(&buf)
+	out := &limitedBuffer{limit: h.cfg.MaxResponseBytes}
+	out.buf.WriteString(xml.Header)
+	enc := xml.NewEncoder(out)
 	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
 	err := enc.Encode(env)
 	if err == nil {
 		err = enc.Close()
 	}
+	if out.exceeded {
+		// E_OUTOFMEMORY, the code every other limit of this server uses
+		// and one that is in the "Faults" table of every operation: the
+		// request was understood, the server declines the resources its
+		// reply would take (§2.6: an operation that fails entirely is
+		// answered with a fault and no other results).
+		h.metrics.IncRequestError(opName, "response_too_large")
+		h.log.Warn("request refused by a configured limit", "operation", opName,
+			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		writeFault(w, version, limitExceededFault(fmt.Sprintf(
+			"the response would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)))
+		return false
+	}
 	if err != nil {
-		log.Error("encoding the response failed; replying with a fault instead",
+		h.log.Error("encoding the response failed; replying with a fault instead",
 			"responseType", fmt.Sprintf("%T", resp), "error", err.Error())
 		writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
 		return false
 	}
 	w.Header().Set("Content-Type", version.ContentType())
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(out.buf.Bytes())
 	return true
 }
 
@@ -679,6 +900,11 @@ func writeResponse[T any](w http.ResponseWriter, log telemetry.Logger, version s
 // does it: WriteHeader cannot be taken back, so an encode failure partway
 // through must not reach the client as a truncated fault body.
 func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
+	if f != nil && len(f.Text) > maxFaultTextLen {
+		short := *f
+		short.Text = truncateText(f.Text, maxFaultTextLen)
+		f = &short
+	}
 	env := soap.Envelope[struct{}]{Version: version, Body: soap.Body[struct{}]{Fault: f}}
 	var buf bytes.Buffer
 	buf.WriteString(xml.Header)

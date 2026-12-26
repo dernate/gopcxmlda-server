@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -368,5 +370,53 @@ func TestHandleBrowse_ClampsToMaxBrowseElements(t *testing.T) {
 	}
 	if !got.MoreElements {
 		t.Error("a truncated result must report MoreElements=true so the client knows to page")
+	}
+}
+
+// TestHandleBrowse_OversizedPageDropsItsCursor: a backend that returns
+// more than it was asked for also returns a cursor pointing behind
+// everything it returned. Handing that out with the shortened list made the
+// client continue after elements it had never seen, with nothing to tell
+// it so. Without a continuation point MoreElements alone says the list is
+// incomplete.
+func TestHandleBrowse_OversizedPageDropsItsCursor(t *testing.T) {
+	var elements []backend.BrowseElement
+	for _, n := range []string{"e0", "e1", "e2", "e3", "e4"} {
+		elements = append(elements, backend.BrowseElement{Name: n})
+	}
+	for _, more := range []bool{true, false} {
+		be, _, _ := newMinimalBackend()
+		be.Browser = &testBrowser{result: backend.BrowseResult{Elements: elements, ContinuationPoint: "5", MoreElements: more}}
+		log := &recordingLogger{}
+		h, err := New(Deps{Backend: be, Logger: log}, Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+
+		got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="2"`)))
+		if len(got.Elements) != 2 || !got.MoreElements {
+			t.Errorf("got %d elements, MoreElements=%v; want 2 and true", len(got.Elements), got.MoreElements)
+		}
+		if got.ContinuationPoint != "" {
+			t.Errorf("continuing at %q would skip e2 to e4", got.ContinuationPoint)
+		}
+		if lines := strings.Join(log.Lines(), "\n"); !strings.Contains(lines, "ERROR backend returned more Browse elements") {
+			t.Errorf("the loss was not logged as an error: %v", log.Lines())
+		}
+	}
+}
+
+// TestHandleBrowse_CursorImpliesMoreElements: a continuation point exists
+// to fetch the rest (§3.8.2, p.72), and a client that goes by MoreElements
+// would never ask for it.
+func TestHandleBrowse_CursorImpliesMoreElements(t *testing.T) {
+	be, _, _ := newMinimalBackend()
+	be.Browser = &testBrowser{result: backend.BrowseResult{
+		Elements: []backend.BrowseElement{{Name: "e0"}}, ContinuationPoint: "1", MoreElements: false}}
+	h := newTestHandler(t, be, Config{}, nil)
+	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody("")))
+	if got.ContinuationPoint == "" || !got.MoreElements {
+		t.Errorf("ContinuationPoint %q with MoreElements=%v", got.ContinuationPoint, got.MoreElements)
 	}
 }

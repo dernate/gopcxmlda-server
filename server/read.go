@@ -24,18 +24,33 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
 	}
-	// An empty (or absent) ItemList is schema-legal: both the element and
-	// its Items are minOccurs="0", and §3.3.1 only says "It is expected
-	// that there are one or more Items per ItemList". A request that asks
-	// for nothing gets an empty, successful reply rather than a
-	// whole-operation fault — refusing it invents a requirement the
-	// schema does not state, and a client assembling its item list
-	// dynamically hits it for a perfectly ordinary reason.
+	// The schema permits an empty list only for the sake of code
+	// generators: "at least one Item is required in the ReadRequestItemList,
+	// else an E_FAIL will be returned" (§3.3.1, p.47).
+	if len(req.ItemList.Items) == 0 {
+		h.metrics.IncRequestError("Read", "empty_item_list")
+		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		return
+	}
 	if !h.checkItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Read", "limit_exceeded")
 		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Read request"))
 		return
 	}
+	if h.rejectOverlongOptions(w, doc, "Read", req.Options,
+		itemParamStrings(req.Params, req.ItemList.Params)...) {
+		return
+	}
+	refused := 0
+	for i := range req.ItemList.Items {
+		it := &req.ItemList.Items[i]
+		if it.DecodeErr == nil {
+			if it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle, it.Params.ReqType); it.DecodeErr != nil {
+				refused++
+			}
+		}
+	}
+	h.logRefusedItems("Read", refused)
 
 	// An item whose own attributes could not be interpreted is never sent
 	// to the backend: it resolves to a per-item ResultID directly
@@ -69,31 +84,20 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		readIdx = append(readIdx, i)
 	}
 
+	// The slot of an item rejected at decode time stays empty: that item's
+	// own condition is reported below without looking at it.
 	results := make([]backend.Result[backend.ItemSample], len(req.ItemList.Items))
-	for i := range results {
-		// The default for a slot no backend result will fill: an item
-		// rejected at decode time overwrites this below with its own
-		// condition, and a conforming backend fills every other slot.
-		results[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrFail}
-	}
 	if len(readItems) > 0 {
 		backendResults, err := observeBackend(ctx, h.metrics, h.clk, "Read", h.cfg.BackendTimeout, func() ([]backend.Result[backend.ItemSample], error) {
 			return h.backend.Reader.Read(ctx, readItems)
 		})
 		if err != nil {
-			h.metrics.IncRequestError("Read", "backend_error")
-			writeFault(w, soapVersion(doc), backendErrorFault(err))
+			h.backendFailed(w, soapVersion(doc), "Read", err)
 			return
 		}
-		// A conforming backend returns exactly one Result per requested
-		// item, in the same order (docs/backend-implementation.md). A
-		// backend that returns fewer leaves the missing tail at the
-		// E_FAIL default above rather than panicking on an out-of-range
-		// index.
+		backendResults = checkedResults(h, "Read", backendResults, len(readItems))
 		for j, i := range readIdx {
-			if j < len(backendResults) {
-				results[i] = backendResults[j]
-			}
+			results[i] = backendResults[j]
 		}
 	}
 
@@ -141,5 +145,5 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(h, w, "Read", soapVersion(doc), resp)
 }

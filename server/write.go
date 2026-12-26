@@ -23,18 +23,38 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
 	}
-	// An empty (or absent) ItemList is schema-legal: both the element and
-	// its Items are minOccurs="0", and §3.3.1 only says "It is expected
-	// that there are one or more Items per ItemList". A request that asks
-	// for nothing gets an empty, successful reply rather than a
-	// whole-operation fault — refusing it invents a requirement the
-	// schema does not state, and a client assembling its item list
-	// dynamically hits it for a perfectly ordinary reason.
+	// The schema permits an empty list only for the sake of code
+	// generators: "at least one Item is required in the ItemList,
+	// else an E_FAIL will be returned" (§3.4.1, p.51).
+	if len(req.ItemList.Items) == 0 {
+		h.metrics.IncRequestError("Write", "empty_item_list")
+		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		return
+	}
 	if !h.checkItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Write", "limit_exceeded")
 		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Write request"))
 		return
 	}
+	if h.rejectOverlongOptions(w, doc, "Write", req.Options,
+		itemParamStrings(req.ItemList.Params)...) {
+		return
+	}
+	refused := 0
+	for i := range req.ItemList.Items {
+		it := &req.ItemList.Items[i]
+		if it.DecodeErr == nil {
+			if it.DecodeErr = h.itemIdentifierError(it.ItemName, it.ItemPath, it.ClientItemHandle, nil); it.DecodeErr != nil {
+				refused++
+			}
+		}
+		if it.DecodeErr == nil {
+			if it.DecodeErr = h.valueIdentifierError(it.Value); it.DecodeErr != nil {
+				refused++
+			}
+		}
+	}
+	h.logRefusedItems("Write", refused)
 
 	now := h.clk.Now()
 	readOnly := h.cfg.ReadOnly || h.backend.Writer == nil
@@ -123,20 +143,12 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 				return h.backend.Writer.Write(ctx, writeItems)
 			})
 			if err != nil {
-				h.metrics.IncRequestError("Write", "backend_error")
-				writeFault(w, soapVersion(doc), backendErrorFault(err))
+				h.backendFailed(w, soapVersion(doc), "Write", err)
 				return
 			}
-			// A conforming backend returns exactly one Result per
-			// requested item, in the same order (docs/backend-implementation.md).
-			// A backend that returns fewer resolves the missing tail to
-			// E_FAIL rather than panicking on an out-of-range index.
+			backendResults = checkedResults(h, "Write", backendResults, len(writeItems))
 			for j, i := range origIdx {
-				if j < len(backendResults) {
-					results[i] = backendResults[j]
-				} else {
-					results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrFail}
-				}
+				results[i] = backendResults[j]
 			}
 		}
 	}
@@ -147,7 +159,9 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		res := results[i]
 		var sample backend.ItemSample
 		haveSample := false
-		if req.ReturnValuesOnReply && res.ResultID.IsZero() {
+		// hasUsableValue, as for Read: a success code qualifies the value,
+		// it does not replace it.
+		if req.ReturnValuesOnReply && hasUsableValue(res.ResultID) {
 			if it.Value != nil {
 				sample.Value = *it.Value
 			}
@@ -194,5 +208,5 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(h, w, "Write", soapVersion(doc), resp)
 }

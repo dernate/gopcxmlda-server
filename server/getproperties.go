@@ -45,6 +45,12 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one GetProperties request"))
 		return
 	}
+	if h.rejectOverlong(w, doc, "GetProperties", append(propertyNameStrings(req.PropertyNames),
+		clientString{field: "ItemPath", value: deref(req.ItemPath)},
+		clientString{field: "ClientRequestHandle", value: req.ClientRequestHandle},
+		clientString{field: "LocaleID", value: req.LocaleID})...) {
+		return
+	}
 
 	// PropertyNames identifies properties by QName; translate the
 	// standard-namespace ones back to PropertyID for the backend contract.
@@ -73,7 +79,12 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	}
 
 	refs := make([]backend.ItemRef, len(req.ItemIDs))
-	reqs := make([]backend.PropertyRequest, len(req.ItemIDs))
+	reqs := make([]backend.PropertyRequest, 0, len(req.ItemIDs))
+	results := make([]backend.Result[[]backend.Property], len(req.ItemIDs))
+	// reqIdx maps each backend request slot back to its position in
+	// req.ItemIDs: an item this server rejects itself is never sent.
+	reqIdx := make([]int, 0, len(req.ItemIDs))
+	refused := 0
 	for i, id := range req.ItemIDs {
 		ref := backend.ItemRef{ItemName: id.ItemName}
 		switch {
@@ -83,34 +94,39 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 			ref.ItemPath = *req.ItemPath
 		}
 		refs[i] = ref
-		reqs[i] = backend.PropertyRequest{
+		if err := h.itemIdentifierError(id.ItemName, id.ItemPath, "", nil); err != nil {
+			results[i].ResultID = xmlda.ItemResultIDFor(err)
+			refused++
+			continue
+		}
+		reqs = append(reqs, backend.PropertyRequest{
 			Ref:           ref,
 			All:           req.ReturnAllProperties,
 			PropertyIDs:   ids,
 			IncludeValues: req.ReturnPropertyValues,
-		}
+		})
+		reqIdx = append(reqIdx, i)
 	}
+	h.logRefusedItems("GetProperties", refused)
 
-	results, err := observeBackend(ctx, h.metrics, h.clk, "GetProperties", h.cfg.BackendTimeout, func() ([]backend.Result[[]backend.Property], error) {
-		return h.backend.Properties.GetProperties(ctx, reqs)
-	})
-	if err != nil {
-		h.metrics.IncRequestError("GetProperties", "backend_error")
-		writeFault(w, soapVersion(doc), backendErrorFault(err))
-		return
+	if len(reqs) > 0 {
+		backendResults, err := observeBackend(ctx, h.metrics, h.clk, "GetProperties", h.cfg.BackendTimeout, func() ([]backend.Result[[]backend.Property], error) {
+			return h.backend.Properties.GetProperties(ctx, reqs)
+		})
+		if err != nil {
+			h.backendFailed(w, soapVersion(doc), "GetProperties", err)
+			return
+		}
+		backendResults = checkedResults(h, "GetProperties", backendResults, len(reqs))
+		for j, i := range reqIdx {
+			results[i] = backendResults[j]
+		}
 	}
 
 	lists := make([]xmlda.PropertyReplyList, len(req.ItemIDs))
 	var codes []xmlda.ErrorCode
 	for i, id := range req.ItemIDs {
-		// A conforming backend returns exactly one Result per requested
-		// item, in the same order (docs/backend-implementation.md). A
-		// backend that returns fewer resolves the missing tail to E_FAIL
-		// rather than panicking on an out-of-range index.
-		res := backend.Result[[]backend.Property]{ResultID: xmlda.ErrFail}
-		if i < len(results) {
-			res = results[i]
-		}
+		res := results[i]
 		// refs[i] already carries the effective path — the item's own
 		// ItemPath if it had one, the request-level default otherwise
 		// (§3.1.1's hierarchical parameters). Echoing only id.ItemPath
@@ -124,6 +140,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		}
 		for _, p := range res.Value {
 			list.Properties = append(list.Properties, h.toItemProperty(p, req.ReturnPropertyValues))
+			codes = append(codes, p.ResultID)
 		}
 		// Only for an item the backend could resolve at all: an item that
 		// itself failed (e.g. E_UNKNOWNITEMNAME) reports no properties,
@@ -158,7 +175,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		PropertyLists: lists,
 		Errors:        buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(h, w, "GetProperties", soapVersion(doc), resp)
 }
 
 // standardPropertyIDs are the standard property IDs this server can

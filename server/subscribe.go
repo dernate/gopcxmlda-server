@@ -62,6 +62,20 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Subscribe request"))
 		return
 	}
+	if h.rejectOverlongOptions(w, doc, "Subscribe", req.Options,
+		itemParamStrings(req.Params, req.ItemList.Params)...) {
+		return
+	}
+	refused := 0
+	for i := range req.ItemList.Items {
+		it := &req.ItemList.Items[i]
+		if it.DecodeErr == nil {
+			if it.DecodeErr = h.itemIdentifierError(it.ItemName, it.Params.ItemPath, it.ClientItemHandle, it.Params.ReqType); it.DecodeErr != nil {
+				refused++
+			}
+		}
+	}
+	h.logRefusedItems("Subscribe", refused)
 
 	// An item whose own attributes could not be interpreted is never
 	// offered to the subscription engine: it resolves to a per-item
@@ -129,7 +143,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			// as xsd:double silently got unsignedShort back — neither the
 			// conversion it asked for nor the E_BADTYPE that would have
 			// told it so.
-			ReqType: p.ReqType,
+			ReqType: ownedQName(p.ReqType),
 		})
 		engineIdx = append(engineIdx, i)
 	}
@@ -159,8 +173,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 				writeFault(w, soapVersion(doc), fault(xmlda.ErrServerState, xmlda.StandardErrorText(xmlda.ErrServerState)))
 				return
 			}
-			h.metrics.IncRequestError("Subscribe", "backend_error")
-			writeFault(w, soapVersion(doc), backendErrorFault(err))
+			h.backendFailed(w, soapVersion(doc), "Subscribe", err)
 			return
 		}
 	}
@@ -236,7 +249,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		},
 		Errors: buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
-	if !writeResponse(w, h.log, soapVersion(doc), resp) {
+	if !writeResponse(h, w, "Subscribe", soapVersion(doc), resp) {
 		// The subscription exists, but the client never learned its
 		// handle — it can neither poll nor cancel it, and only the
 		// abandonment reaper would eventually collect it (after

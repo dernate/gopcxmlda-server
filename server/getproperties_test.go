@@ -24,8 +24,8 @@ func (shortResultProperties) GetProperties(ctx context.Context, reqs []backend.P
 
 // TestHandleGetProperties_ShortBackendResultSlice_NoPanic reproduces a
 // backend that violates the "exactly one Result per requested item"
-// contract (docs/backend-implementation.md). Must resolve the missing
-// tail to E_FAIL rather than panicking with an out-of-range index.
+// contract (docs/backend-implementation.md). It must not
+// panic; TestWrongResultCount_FailsEveryItem covers what the items report.
 func TestHandleGetProperties_ShortBackendResultSlice_NoPanic(t *testing.T) {
 	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Properties: shortResultProperties{}}
 	h := newTestHandler(t, be, Config{}, clock.Real{})

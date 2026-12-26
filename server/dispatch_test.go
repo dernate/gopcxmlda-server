@@ -83,7 +83,7 @@ func (alwaysFailsMarshal) MarshalXML(e *xml.Encoder, start xml.StartElement) err
 func TestWriteResponse_EncodeFailure_FallsBackToFault(t *testing.T) {
 	rec := httptest.NewRecorder()
 	logged := &recordingLogger{}
-	if writeResponse(rec, logged, soap.Version11, alwaysFailsMarshal{}) {
+	if writeResponse(&Handler{log: logged}, rec, "Read", soap.Version11, alwaysFailsMarshal{}) {
 		t.Fatal("writeResponse reported success for a payload that cannot be marshaled")
 	}
 	if rec.Code != http.StatusInternalServerError {

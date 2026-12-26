@@ -32,6 +32,46 @@ type Config struct {
 	// MaxRequestBodyBytes bounds the size of an incoming HTTP request
 	// body, enforced via http.MaxBytesReader before any XML parsing.
 	MaxRequestBodyBytes int64
+	// MaxIdentifierLength bounds, in bytes, each string a client sends
+	// that the server stores, passes to the backend as an identifier, or
+	// repeats in its reply: ItemPath, ItemName, ClientItemHandle,
+	// ClientRequestHandle, LocaleID, ReqType, property names and the type
+	// names and namespaces a written <Value> refers to. A qualified name
+	// counts as two strings, its local name and its namespace URI.
+	//
+	// MaxRequestBodyBytes does not cover this. An ItemPath given once on
+	// <ItemList> is inherited by every item and, with ReturnItemPath, sent
+	// back once per item, so a 121 KB Read produced a 500 MB response; and
+	// a subscription keeps each item's strings for as long as it lives.
+	//
+	// An over-long string belonging to one item fails that item
+	// (E_INVALIDITEMNAME, E_INVALIDITEMPATH, E_BADTYPE for a type, or
+	// E_OUTOFMEMORY for its ClientItemHandle); one belonging to the whole
+	// request fails the request.
+	//
+	// Not limited here, but only by MaxRequestBodyBytes: the content of a
+	// <Value>; a ServerSubHandle or ContinuationPoint, since one this
+	// server did not issue is invalid whatever its length; and Browse's
+	// ElementNameFilter and VendorFilter, which reach the backend as sent
+	// and are neither stored nor repeated.
+	//
+	// Zero applies the built-in default (1024); a negative value
+	// explicitly requests no limit.
+	MaxIdentifierLength int
+	// MaxResponseBytes bounds the size of an encoded response, enforced
+	// while it is being encoded into memory: a reply that would exceed it
+	// is abandoned at that point, logged, and answered with an
+	// E_OUTOFMEMORY fault.
+	//
+	// It is the backstop for everything the other limits do not describe,
+	// above all what the backend contributes — large arrays, long
+	// diagnostic texts, many properties on many elements. It applies after
+	// the operation has run, so a Write answered this way HAS been
+	// carried out, and buffered changes a SubscriptionPolledRefresh
+	// collected are gone; set it well above the largest reply the
+	// deployment legitimately produces. Zero applies the built-in default
+	// (32 MiB); a negative value explicitly requests no limit.
+	MaxResponseBytes int64
 	// MaxElementDepth bounds how deeply a request document may nest its
 	// elements, checked on the first tokenizer pass — before any protocol
 	// limit, all of which apply only after a full decode.
@@ -114,8 +154,11 @@ type Config struct {
 	// (MaxElementsReturned=0 means "no limit"), and the whole response is
 	// assembled in memory before anything is written. A truncated result
 	// is reported with MoreElements=true, so a client can page through it
-	// normally. Zero applies the built-in default (5000); a negative value
-	// explicitly requests no limit.
+	// normally. A Browse naming more properties than the specification
+	// defines (17) gets proportionally smaller pages, so that elements
+	// times properties stays within what a full page of standard
+	// properties amounts to. Zero applies the built-in default (5000); a
+	// negative value explicitly requests no limit.
 	MaxBrowseElements int
 	// MaxTotalSubscribedItems bounds the number of subscribed items across
 	// all subscriptions at once. Without it, MaxConcurrentSubscriptions
@@ -229,6 +272,52 @@ type Config struct {
 	// caching entirely (a fresh fetch per request, the previous behavior).
 	StatusCacheTTL time.Duration
 
+	// BodyReadTimeout bounds how long the Handler waits for a request's
+	// body, and with it how long a slow or stalled sender can occupy one
+	// of the MaxConcurrentRequests slots. When it elapses the client gets
+	// a 408 and the connection is closed.
+	//
+	// A request passes through up to four phases, each with a bound of
+	// its own, because a slot is held through all of them:
+	//
+	//   - headers: ReadHeaderTimeout (no slot is held yet)
+	//   - body: BodyReadTimeout
+	//   - processing: RequestTimeout and BackendTimeout, or, for a
+	//     SubscriptionPolledRefresh, MaxPolledRefreshWait
+	//   - response: ResponseWriteTimeout
+	//
+	// The body and response deadlines are set by the Handler itself, on
+	// the connection and only for their own phase. They therefore also
+	// work when the Handler is mounted in an application's own
+	// http.Server, and neither shortens a long poll. This one replaces the
+	// server's ReadTimeout once the Handler is running. Both need a
+	// ResponseWriter that http.ResponseController can set deadlines on: a
+	// middleware wrapping it must provide Unwrap, or they have no effect.
+	//
+	// These bounds limit what one request costs, not how many a client may
+	// open: against someone who keeps opening connections, a per-client
+	// limit has to be enforced in front of this server.
+	//
+	// Raise it together with MaxRequestBodyBytes, or for clients on very
+	// slow links. Zero applies the built-in default (30s); a negative
+	// value sets no deadline.
+	BodyReadTimeout time.Duration
+	// ResponseWriteTimeout bounds how long a client may take none of its
+	// response before it is disconnected and its slot is free again. It
+	// counts from the response's first byte rather than from the start of
+	// the request — which is what lets it apply to a long poll's response
+	// without limiting the poll. A client that keeps reading gets more
+	// time, in proportion to the response: this timeout plus the size at
+	// 32 KiB per second in all, which is 46 seconds for half a megabyte and
+	// 17 minutes for the default MaxResponseBytes. A response cut short is
+	// logged as a warning and counted as the request error
+	// "response_not_sent". See BodyReadTimeout for how it relates to the
+	// other timeouts.
+	//
+	// Raise it for clients on links slower than that. Zero applies the built-in default (30s); a negative value
+	// sets no deadline.
+	ResponseWriteTimeout time.Duration
+
 	// ReadHeaderTimeout bounds how long server.NewServer's http.Server
 	// waits to finish reading a request's headers, mitigating a
 	// slow-header ("slowloris") connection. RequestTimeout's
@@ -240,27 +329,22 @@ type Config struct {
 	// timeouts themselves. Zero or negative applies the built-in default
 	// (10s).
 	ReadHeaderTimeout time.Duration
-	// ReadTimeout bounds how long server.NewServer's http.Server waits to
-	// finish reading the full request (headers + body), mitigating a
-	// slow-drip client that trickles bytes just under
-	// MaxRequestBodyBytes to hold a connection (and its handling
-	// goroutine) open indefinitely. If MaxRequestBodyBytes is raised well
-	// above its default for legitimately large requests, raise
-	// ReadTimeout accordingly. Only applies to server.NewServer. Zero or
-	// negative applies the built-in default (30s).
+	// ReadTimeout is the http.Server.ReadTimeout of server.NewServer,
+	// covering a request's headers and body. For the body, the Handler
+	// replaces it with BodyReadTimeout, which is therefore the field to
+	// raise for large or slow requests; this one remains in effect until
+	// the Handler runs. Only applies to server.NewServer. Zero or negative
+	// applies the built-in default (30s).
 	ReadTimeout time.Duration
 	// IdleTimeout bounds how long server.NewServer's http.Server keeps an
 	// idle keep-alive connection open between requests. Only applies to
 	// server.NewServer. Zero or negative applies the built-in default
 	// (120s).
 	//
-	// WriteTimeout is deliberately not configured here: it would bound
-	// the entire response-write window including a long-poll
-	// SubscriptionPolledRefresh's Hold+Wait, which can legitimately run
-	// up to MaxPolledRefreshWait — a fixed WriteTimeout could either cut
-	// those short or, set high enough not to, add no real protection
-	// beyond what RequestTimeout/MaxPolledRefreshWait's context deadlines
-	// already provide for handler execution time.
+	// http.Server.WriteTimeout is deliberately not set: it counts from the
+	// end of the request's headers, so it would include a
+	// SubscriptionPolledRefresh's wait and cut long polls short.
+	// ResponseWriteTimeout covers the writing alone.
 	IdleTimeout time.Duration
 }
 
@@ -312,6 +396,12 @@ func (c Config) WithDefaults() Config {
 	if c.MaxRequestBodyBytes <= 0 {
 		c.MaxRequestBodyBytes = 4 << 20 // 4 MiB
 	}
+	if c.MaxIdentifierLength == 0 {
+		c.MaxIdentifierLength = 1024
+	}
+	if c.MaxResponseBytes == 0 {
+		c.MaxResponseBytes = 32 << 20 // 32 MiB
+	}
 	if c.MaxElementDepth == 0 {
 		c.MaxElementDepth = xmlda.DefaultMaxElementDepth
 	}
@@ -335,6 +425,12 @@ func (c Config) WithDefaults() Config {
 		// actually choose turns every poll into a clamp (or, with
 		// StrictHoldTime, a fault).
 		c.MaxPolledRefreshWait = 120 * time.Second
+	}
+	if c.BodyReadTimeout == 0 {
+		c.BodyReadTimeout = 30 * time.Second
+	}
+	if c.ResponseWriteTimeout == 0 {
+		c.ResponseWriteTimeout = 30 * time.Second
 	}
 	if c.ReadHeaderTimeout <= 0 {
 		c.ReadHeaderTimeout = 10 * time.Second

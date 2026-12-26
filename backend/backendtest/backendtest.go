@@ -158,8 +158,8 @@ func testReadUnknownItemIsPerItem(t *testing.T, f Fixture) {
 func testReadEmptyRequest(t *testing.T, f Fixture) {
 	got, err := f.Backend.Reader.Read(context.Background(), nil)
 	if err != nil {
-		t.Fatalf("Read of an empty item list returned an error: %v — an empty request is legal "+
-			"(both <ItemList> and its <Items> are minOccurs=\"0\") and must yield an empty result", err)
+		t.Fatalf("Read of an empty item list returned an error: %v — the contract is one result per "+
+			"item, so no items must yield an empty result", err)
 	}
 	if len(got) != 0 {
 		t.Errorf("Read of an empty item list returned %d results, want 0", len(got))

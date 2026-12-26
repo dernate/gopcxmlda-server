@@ -22,10 +22,15 @@ func (h *Handler) handleSubscriptionCancel(ctx context.Context, w http.ResponseW
 	}
 	req := env.Body.Content
 
+	if h.rejectOverlong(w, doc, "SubscriptionCancel",
+		clientString{field: "ClientRequestHandle", value: req.ClientRequestHandle}) {
+		return
+	}
+
 	// Idempotent no-op on an unknown or already-cancelled handle —
 	// REQ-SUBSCRIPTION-014; the return value is intentionally not
 	// inspected, since the response has no field to report it in anyway.
 	h.subs.Cancel(subscription.Handle(req.ServerSubHandle))
 
-	writeResponse(w, h.log, soapVersion(doc), xmlda.SubscriptionCancelResponse{ClientRequestHandle: req.ClientRequestHandle})
+	writeResponse(h, w, "SubscriptionCancel", soapVersion(doc), xmlda.SubscriptionCancelResponse{ClientRequestHandle: req.ClientRequestHandle})
 }

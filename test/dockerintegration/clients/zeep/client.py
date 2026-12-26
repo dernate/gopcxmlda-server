@@ -242,9 +242,12 @@ def run():
         svc.Read(Options=opts(client),
                  ItemList=item_list(client, [], "{%s}ReadRequestItemList" % NS,
                                     "{%s}ReadRequestItem" % NS))
-        check("empty-itemlist-is-served", True, "empty request answered without a fault")
+        check("empty-itemlist-faults", False, "empty request answered without a fault")
     except Fault as f:
-        check("empty-itemlist-is-served", False, "faulted: %s" % f)
+        # Spec 3.3.1: "at least one Item is required in the
+        # ReadRequestItemList, else an E_FAIL will be returned".
+        code = str(getattr(f, "code", "")) + " " + str(f)
+        check("empty-itemlist-faults", "E_FAIL" in code, code.strip())
 
 
 def main():

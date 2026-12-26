@@ -48,6 +48,15 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		writeFault(w, soapVersion(doc), limitExceededFault("too many property names in one Browse request"))
 		return
 	}
+	// Unlike Read, Write and Subscribe, Browse addresses one item with the
+	// whole request, and §3.8.2 lists the two item codes among its faults.
+	if h.rejectOverlong(w, doc, "Browse", append(propertyNameStrings(req.PropertyNames),
+		clientString{field: "ItemName", value: req.ItemName, code: xmlda.ErrInvalidItemName},
+		clientString{field: "ItemPath", value: deref(req.ItemPath), code: xmlda.ErrInvalidItemPath},
+		clientString{field: "ClientRequestHandle", value: req.ClientRequestHandle},
+		clientString{field: "LocaleID", value: req.LocaleID})...) {
+		return
+	}
 
 	ref := backend.ItemRef{ItemName: req.ItemName}
 	if req.ItemPath != nil {
@@ -63,6 +72,18 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	requested := int(req.MaxElementsReturned) // negative or 0 both mean "no client limit"
 	if requested > 0 && (maxElements <= 0 || requested < maxElements) {
 		maxElements = requested
+	}
+	// PropertyNames multiplies with the elements: 1000 names on 5000
+	// elements are five million properties. GetProperties refuses such a
+	// product; here a smaller page does the job without refusing anything,
+	// since §3.8.1 lets the server return a continuation point "at a value
+	// less than MaxElementsReturned". The budget is a full page on which
+	// every element carries every standard property, so only a request for
+	// more names than that is affected.
+	if names := len(req.PropertyNames); !req.ReturnAllProperties && h.cfg.MaxBrowseElements > 0 &&
+		names > len(standardPropertyIDs) {
+		page := max(1, h.cfg.MaxBrowseElements*len(standardPropertyIDs)/names)
+		maxElements = min(maxElements, page)
 	}
 
 	breq := backend.BrowseRequest{
@@ -80,35 +101,31 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		return h.backend.Browser.Browse(ctx, breq)
 	})
 	if err != nil {
-		h.metrics.IncRequestError("Browse", "backend_error")
-		writeFault(w, soapVersion(doc), backendErrorFault(err))
+		h.backendFailed(w, soapVersion(doc), "Browse", err)
 		return
 	}
 
-	// A backend that returned more than it was asked for is truncated
-	// here rather than trusted: MoreElements then tells the client the
-	// result set is incomplete, which is exactly what it is. Without this
-	// the ceiling above would be advisory only.
-	moreElements := bres.MoreElements
-	if maxElements > 0 && len(bres.Elements) > maxElements {
-		returned := len(bres.Elements)
+	// A cursor exists to fetch the rest, so there is one, whatever the
+	// backend's own flag says.
+	cursor := bres.ContinuationPoint
+	moreElements := bres.MoreElements || cursor != ""
+
+	// A backend that returned more than it was asked for is truncated here
+	// rather than trusted ("Server must not return any more elements than
+	// this value", §3.8.1), or the ceiling above would be advisory only.
+	// Its cursor goes with the surplus: it points behind everything the
+	// backend returned, so continuing there would skip the elements cut
+	// off here without the client ever knowing. MoreElements without a
+	// continuation point is the reply of a server that cannot page — the
+	// client learns that the result is incomplete and can narrow its
+	// filter or raise its limit.
+	if returned := len(bres.Elements); maxElements > 0 && returned > maxElements {
 		bres.Elements = bres.Elements[:maxElements]
 		moreElements = true
-		if bres.ContinuationPoint == "" {
-			// MoreElements without a continuation point is a dead end: the
-			// client is told the result set is incomplete and given no way
-			// to fetch the rest, and the truncated elements are simply
-			// unreachable. Only a backend that ignored MaxElementsReturned
-			// can produce this, so say so plainly rather than shipping a
-			// silently unpageable response.
-			h.log.Error("backend returned more Browse elements than requested AND no continuation point; "+
-				"the truncated elements are unreachable — honor BrowseRequest.MaxElementsReturned "+
-				"and return a cursor when more elements remain",
-				"requested", maxElements, "returned", returned)
-		} else {
-			h.log.Warn("backend returned more Browse elements than requested; truncating",
-				"requested", maxElements, "returned", returned)
-		}
+		cursor = ""
+		h.log.Error("backend returned more Browse elements than requested; the surplus is unreachable for the client — "+
+			"honor BrowseRequest.MaxElementsReturned and return a cursor when more elements remain",
+			"requested", maxElements, "returned", returned)
 	}
 
 	includeValues := req.ReturnPropertyValues
@@ -151,12 +168,12 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	}
 	resp := xmlda.BrowseResponse{
 		MoreElements:      moreElements,
-		ContinuationPoint: h.buildContinuationToken(*req, bres.ContinuationPoint),
+		ContinuationPoint: h.buildContinuationToken(*req, cursor),
 		Result:            h.replyBase(oc, req.ClientRequestHandle, req.LocaleID),
 		Elements:          elements,
 		Errors:            buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}
-	writeResponse(w, h.log, soapVersion(doc), resp)
+	writeResponse(h, w, "Browse", soapVersion(doc), resp)
 }
 
 // toItemProperty converts a backend.Property to the wire xmlda.ItemProperty
