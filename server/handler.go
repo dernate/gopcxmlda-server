@@ -59,6 +59,9 @@ type Handler struct {
 	statusWarnOnce sync.Once
 	// versionWarnOnce does the same for a missing ProductVersion.
 	versionWarnOnce sync.Once
+	// timestampWarnOnce does the same for items without a timestamp: a
+	// backend that sets none does so for each item, on every request.
+	timestampWarnOnce sync.Once
 	// created stands in for a StartTime the backend does not report.
 	created time.Time
 	// invalidState holds the undefined ServerState the backend last

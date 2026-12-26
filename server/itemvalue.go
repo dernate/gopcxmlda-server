@@ -57,7 +57,15 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 	if opts.ReturnDiagnosticInfoOrDefault() {
 		h.logAlteredText("DiagnosticInfo", diagnosticInfo)
 	}
-	return buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
+	iv := buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
+	if iv.Value != nil && iv.Timestamp == nil && opts.ReturnItemTimeOrDefault() {
+		h.timestampWarnOnce.Do(func() {
+			h.log.Error("the backend's sample for an item has no usable timestamp; clients that ask for one get none "+
+				"(set backend.ItemSample.Timestamp; reported once)",
+				"itemPath", ref.ItemPath, "itemName", ref.ItemName)
+		})
+	}
+	return iv
 }
 
 // logAlteredText tells the operator that a text from the backend does not
@@ -136,8 +144,11 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 	if sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, haveLastKnown) {
 		v := sample.Value
 		iv.Value = &v
-		if opts.ReturnItemTimeOrDefault() {
-			ts := sample.Timestamp
+		// The attribute is optional. A Timestamp that was never set would
+		// say that the value dates from the year 1, and any other time put
+		// in its place would be made up: §3.1.5 (p.31) has it be "the most
+		// accurate time the server is able to associate with a value".
+		if ts := sample.Timestamp; opts.ReturnItemTimeOrDefault() && ts.UTC().Year() > 1 {
 			iv.Timestamp = &ts
 		}
 	}
