@@ -267,27 +267,20 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 	// call actually completes means at most ONE such goroutine exists,
 	// however long the backend stays stuck and however many requests
 	// arrive meanwhile; the rest give up cheaply below.
-	type fetch struct {
-		st  backend.ServerStatus
-		err error
-	}
-	done := make(chan fetch, 1)
+	done := make(chan statusFetch, 1)
 	go func() {
-		var f fetch
+		var f statusFetch
 		// This goroutine is outside ServeHTTP's recover, so a panic in the
 		// backend — which observeBackend re-raises here — would end the
 		// whole process. It becomes an error for whoever is waiting, and
 		// it is logged here because by now that may be nobody. Whatever
-		// happens, the lock is released and the waiter answered, in this
-		// order: the request the waiter serves may be over as soon as it is
-		// answered, and Stats must not find a fetch in flight then.
+		// happens, the lock is released and the waiter answered.
 		defer func() {
 			if rec := recover(); rec != nil {
 				h.logPanic("GetStatus", rec)
-				f = fetch{err: errBackendPanicked}
+				f = statusFetch{err: errBackendPanicked}
 			}
-			<-h.statusLock
-			done <- f
+			h.answerFetch(done, f)
 		}()
 		// Detached from the request's deadline on purpose. This fetch
 		// serves whoever asks next as much as the request that started
@@ -317,6 +310,20 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 	case <-ctx.Done():
 		return backend.ServerStatus{}, ctx.Err()
 	}
+}
+
+// statusFetch is the outcome of one GetStatus call.
+type statusFetch struct {
+	st  backend.ServerStatus
+	err error
+}
+
+// answerFetch ends a fetch: it releases statusLock and answers the waiter,
+// in this order. The request the waiter serves may be over as soon as it is
+// answered, and Stats must not find a fetch in flight then.
+func (h *Handler) answerFetch(done chan<- statusFetch, f statusFetch) {
+	<-h.statusLock
+	done <- f
 }
 
 // storeStatus records st as the current cached status, unless ctx is done
