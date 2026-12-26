@@ -168,33 +168,73 @@ func TestWrite_LiteralOutOfRange(t *testing.T) {
 	}
 }
 
-// TestReqType_DecimalToIntegerIsExact pins that a decimal beyond 2^53 does
-// not take the way through float64, which cannot represent it.
-func TestReqType_DecimalToIntegerIsExact(t *testing.T) {
+// TestReqType_RoundsToTheNearestInteger pins the rounding rule, the same
+// for every type with a fraction, and that a decimal is rounded once, from
+// its own digits: float64 cannot tell 9007199254740990.9 from ...991.
+func TestReqType_RoundsToTheNearestInteger(t *testing.T) {
 	for _, tc := range []struct {
 		decimal, target string
 		want            xmlda.Value
 	}{
 		{"9007199254740993", "long", xmlda.NewInt64(9007199254740993)},
-		{"-9007199254740993.75", "long", xmlda.NewInt64(-9007199254740993)},
+		{"9007199254740990.4", "long", xmlda.NewInt64(9007199254740990)},
+		{"4503599627370497.4999999999999999", "long", xmlda.NewInt64(4503599627370497)},
+		{"-9007199254740993.75", "long", xmlda.NewInt64(-9007199254740994)},
 		{"+9223372036854775807", "long", xmlda.NewInt64(math.MaxInt64)},
-		{"-9223372036854775808", "long", xmlda.NewInt64(math.MinInt64)},
+		{"9223372036854775807.4", "long", xmlda.NewInt64(math.MaxInt64)},
+		{"-9223372036854775808.5", "long", xmlda.NewInt64(math.MinInt64)},
 		{"18446744073709551615.", "unsignedLong", xmlda.NewUint64(math.MaxUint64)},
-		{"0009007199254740993", "unsignedLong", xmlda.NewUint64(9007199254740993)},
-		{"2.7", "int", xmlda.NewInt32(2)},
+		{strings.Repeat("0", 400) + "9007199254740993", "unsignedLong", xmlda.NewUint64(9007199254740993)},
+		{"0.49999999999999999999", "int", xmlda.NewInt32(0)},
+		{"0.50000000000000000001", "int", xmlda.NewInt32(1)},
+		{"127.49999999999999999", "byte", xmlda.NewInt8(127)},
+		{"2.7", "int", xmlda.NewInt32(3)},
 		{".5", "byte", xmlda.NewInt8(0)},
+		{"1.50", "byte", xmlda.NewInt8(2)},
+		{"-2.5", "short", xmlda.NewInt16(-2)},
+		{"-0.4", "unsignedByte", xmlda.NewUint8(0)},
+		{"0.1", "float", xmlda.NewFloat32(0.1)},
+		// Halfway between two floats for a float64, but not in decimal.
+		{"16777217.0000000001", "float", xmlda.NewFloat32(16777218)},
+		{"0.1", "double", xmlda.NewFloat64(0.1)},
 	} {
 		got, ok := coerceToReqType(xmlda.NewDecimalValue(xmlda.Decimal(tc.decimal)), reqTypeOf(tc.target))
 		if !ok || !got.Equal(tc.want) {
 			t.Errorf("%s as %s: got %+v, %v; want %+v", tc.decimal, tc.target, got, ok, tc.want)
 		}
 	}
-	for _, tc := range [][2]string{
-		{"9223372036854775808", "long"}, {"-9223372036854775809", "long"}, {"18446744073709551616", "unsignedLong"},
-		{"9007199254740993", "int"}, {"-9007199254740993", "unsignedLong"},
+	for in, want := range map[float64]int32{0.5: 0, 1.5: 2, 2.5: 2, 2.7: 3, -1.5: -2, -2.4: -2, 41.999999999: 42} {
+		if got, ok := coerceToReqType(xmlda.NewFloat64(in), reqTypeOf("int")); !ok || !got.Equal(xmlda.NewInt32(want)) {
+			t.Errorf("the double %v as int: got %+v, %v; want %d", in, got, ok, want)
+		}
+	}
+	if got, ok := coerceToReqType(xmlda.NewFloat32(2.7), reqTypeOf("unsignedShort")); !ok || !got.Equal(xmlda.NewUint16(3)) {
+		t.Errorf("the float 2.7 as unsignedShort: got %+v, %v; want 3", got, ok)
+	}
+
+	digits := "1" + strings.Repeat("0", 400)
+	for _, tc := range []struct {
+		value  xmlda.Value
+		target string
+	}{
+		{xmlda.NewDecimalValue("9223372036854775807.5"), "long"},
+		{xmlda.NewDecimalValue("-9223372036854775808.51"), "long"},
+		{xmlda.NewDecimalValue("18446744073709551616"), "unsignedLong"},
+		{xmlda.NewDecimalValue("-0.51"), "unsignedLong"},
+		{xmlda.NewDecimalValue("9007199254740993"), "int"},
+		{xmlda.NewDecimalValue(xmlda.Decimal(digits)), "long"},
+		{xmlda.NewDecimalValue(xmlda.Decimal("-" + digits)), "double"},
+		{xmlda.NewDecimalValue(xmlda.Decimal(digits)), "float"},
+		{xmlda.NewDecimalValue("1000000000000000000000000000000000000000"), "float"},
+		{xmlda.NewFloat64(127.5), "byte"},
+		{xmlda.NewFloat64(-0.6), "unsignedByte"},
 	} {
-		if got, ok := coerceToReqType(xmlda.NewDecimalValue(xmlda.Decimal(tc[0])), reqTypeOf(tc[1])); ok {
-			t.Errorf("%s as %s: got %+v, want a failure", tc[0], tc[1], got)
+		got, ok := coerceToReqType(tc.value, reqTypeOf(tc.target))
+		if ok {
+			t.Errorf("%+v as %s: got %+v, want a failure", tc.value, tc.target, got)
+		}
+		if code := coercionError(tc.value, *reqTypeOf(tc.target)); code != xmlda.ErrRange {
+			t.Errorf("%+v as %s: %v, want %v", tc.value, tc.target, code, xmlda.ErrRange)
 		}
 	}
 }

@@ -20,6 +20,14 @@ import (
 // unknown-type values, or a non-numeric source/target) is not supported
 // and fails rather than silently truncating or guessing. Callers map a
 // false return to the code coercionError gives.
+//
+// A number with a fraction is rounded to the nearest integer if the target
+// is an integer type, and one halfway between two to the even one: 2.5
+// becomes 2, 2.7 and 3.5 become 3 and 4. The specification does not say how
+// to round. It refers to the OPC DA Custom Specification for conversions
+// (§3.1.3 p.29), where they are OLE Automation's, which round this way, so
+// an item reads the same through a DA server and through this one. Whether
+// a value is in range is decided after rounding.
 func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if reqType == nil || reqType.IsZero() || reqType.Local == "anyType" {
 		return v, true
@@ -54,15 +62,12 @@ func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 	if isIntegerScalarType(v.Type()) && isIntegerScalarType(target) {
 		return integerToScalar(v, target)
 	}
+	if v.Type() == xmlda.TypeDecimal {
+		return decimalToScalar(v, target)
+	}
 	f, ok := v.NumericAsFloat64()
 	if !ok {
 		return xmlda.Value{}, false
-	}
-	// A decimal has no such inherent imprecision, so one beyond 2^53 is
-	// converted from its digits. Up to there float64 holds the integer
-	// part exactly.
-	if v.Type() == xmlda.TypeDecimal && isIntegerScalarType(target) && math.Abs(f) >= 1<<53 {
-		return decimalToInteger(v, target)
 	}
 	return numericToScalar(f, target)
 }
@@ -74,29 +79,69 @@ func coerceToReqType(v xmlda.Value, reqType *xmlda.QName) (xmlda.Value, bool) {
 // convert at all, which is E_BADTYPE. §3.3.2 p.50 lists both for a Read.
 func coercionError(v xmlda.Value, reqType xmlda.QName) xmlda.ErrorCode {
 	target := xmlda.ScalarType(reqType.Local)
-	if _, numeric := v.NumericAsFloat64(); numeric && reqType.Space == xmlda.XSDNamespace &&
+	if isNumericScalar(v) && reqType.Space == xmlda.XSDNamespace &&
 		(isIntegerScalarType(target) || target == xmlda.TypeFloat || target == xmlda.TypeDouble) {
 		return xmlda.ErrRange
 	}
 	return xmlda.ErrBadType
 }
 
-// decimalToInteger converts the integer part of a decimal to target
-// without a float64 in between. The fraction is dropped, as it is in every
-// other conversion to an integer type here.
-func decimalToInteger(v xmlda.Value, target xmlda.ScalarType) (xmlda.Value, bool) {
+// isNumericScalar reports whether v is a present value of a numeric type.
+func isNumericScalar(v xmlda.Value) bool {
+	if v.Kind() != xmlda.KindScalar || v.IsNil() {
+		return false
+	}
+	switch v.Type() {
+	case xmlda.TypeDecimal, xmlda.TypeFloat, xmlda.TypeDouble:
+		return true
+	default:
+		return isIntegerScalarType(v.Type())
+	}
+}
+
+// decimalToScalar converts a decimal to target, rounding once and from the
+// decimal digits: a float64 in between has rounded already, to 53 bits.
+func decimalToScalar(v xmlda.Value, target xmlda.ScalarType) (xmlda.Value, bool) {
 	d, err := v.Decimal()
 	if err != nil {
 		return xmlda.Value{}, false
 	}
-	digits, _, _ := strings.Cut(strings.TrimPrefix(d.String(), "+"), ".")
-	if i, err := strconv.ParseInt(digits, 10, 64); err == nil {
-		return int64ToScalar(i, target)
+	switch target {
+	case xmlda.TypeFloat:
+		f, err := strconv.ParseFloat(d.String(), 32)
+		return xmlda.NewFloat32(float32(f)), err == nil
+	case xmlda.TypeDouble:
+		f, err := strconv.ParseFloat(d.String(), 64)
+		return xmlda.NewFloat64(f), err == nil
 	}
-	if u, err := strconv.ParseUint(digits, 10, 64); err == nil {
+	if !isIntegerScalarType(target) {
+		return xmlda.Value{}, false
+	}
+	digits := strings.TrimPrefix(d.String(), "+")
+	digits, negative := strings.CutPrefix(digits, "-")
+	digits, fraction, _ := strings.Cut(digits, ".")
+	var u uint64
+	if digits != "" {
+		if u, err = strconv.ParseUint(digits, 10, 64); err != nil {
+			return xmlda.Value{}, false
+		}
+	}
+	// Digits compare like the numbers they stand for if both are fractions,
+	// apart from trailing zeros.
+	fraction = strings.TrimRight(fraction, "0")
+	if fraction > "5" || fraction == "5" && u%2 == 1 {
+		if u++; u == 0 {
+			return xmlda.Value{}, false
+		}
+	}
+	switch {
+	case !negative:
 		return uint64ToScalar(u, target)
+	case u > 1<<63:
+		return xmlda.Value{}, false
+	default:
+		return int64ToScalar(-int64(u), target) // -2^63 is its own negative
 	}
-	return xmlda.Value{}, false
 }
 
 func isIntegerScalarType(t xmlda.ScalarType) bool {
@@ -291,6 +336,7 @@ func numericToScalar(f float64, target xmlda.ScalarType) (xmlda.Value, bool) {
 	if math.IsNaN(f) {
 		return xmlda.Value{}, false
 	}
+	f = math.RoundToEven(f)
 	switch target {
 	case xmlda.TypeLong:
 		// math.MinInt64/MaxInt64, converted to float64 for comparison,
