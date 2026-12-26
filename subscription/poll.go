@@ -89,8 +89,8 @@ func (s *subState) nextWake() (time.Time, bool) {
 		earlier(it.nextDue)
 		it.mu.Unlock()
 	}
-	if !s.testing && s.callGate.repeatPossible() {
-		if _, g, due := s.nextTest(); g != nil {
+	if !s.testing {
+		if items, due := s.nextTest(s.mgr.clock.Now()); items != nil {
 			earlier(due)
 		}
 	}
@@ -237,16 +237,7 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 			}
 		}
 	}
-	var inc *incident
-	var test *suspectGroup
-	if !s.testing && s.callGate.repeatPossible() {
-		if i, g, at := s.nextTest(); g != nil && !now.Before(at) {
-			inc, test, s.testing = i, g, true
-			for _, it := range g.items {
-				it.skipTo(now)
-			}
-		}
-	}
+	test, repeat := s.takeTest(now)
 	s.mu.Unlock()
 
 	// How far past its due time this tick actually ran. A subscription
@@ -263,9 +254,34 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 		m.schedulePoll(s)
 	}
 	if test != nil {
-		m.testSuspects(s, inc, test)
+		// As long as they are answered there is another one to be made at
+		// once, which needs no timer.
+		for test != nil {
+			m.testSuspects(s, test, repeat)
+			s.mu.Lock()
+			test, repeat = s.takeTest(m.clock.Now())
+			s.mu.Unlock()
+		}
 		m.schedulePoll(s)
 	}
+}
+
+// takeTest returns the items of the next test if that is due and none is in
+// flight, for testSuspects. s.mu must be held.
+func (s *subState) takeTest(now time.Time) (items []*itemState, repeat bool) {
+	if s.testing || s.ctx.Err() != nil {
+		return nil, false
+	}
+	items, at := s.nextTest(now)
+	if items == nil || now.Before(at) {
+		return nil, false
+	}
+	s.testing = true
+	for _, it := range items {
+		repeat = repeat || !it.returned
+		it.skipTo(now)
+	}
+	return items, repeat
 }
 
 // earlyFraction of its sampling rate is how much too early an item may be
@@ -305,15 +321,15 @@ func (it *itemState) skipTo(now time.Time) {
 
 // pollItems reads items and records the outcome.
 func (m *Manager) pollItems(s *subState, items []*itemState) {
-	hung := false
+	var hung *pendingCall
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for _, it := range items {
 			it.reading = false
 		}
-		if hung {
-			s.suspect(items, m.clock.Now())
+		if hung != nil {
+			s.suspect(items, hung, m.clock.Now())
 		}
 	}()
 	defer m.recoverBackgroundPanic("pollOnce")
@@ -327,14 +343,15 @@ func (m *Manager) pollItems(s *subState, items []*itemState) {
 	if s.ctx.Err() != nil {
 		// Cancelled meanwhile: whatever the read returned (most likely the
 		// cancellation itself) says nothing about the items.
-		hung = false
+		hung = nil
 		return
 	}
 	m.applyPoll(s, items, results, err)
 }
 
-// testSuspects reads the items of g to find out whether they answer again.
-func (m *Manager) testSuspects(s *subState, inc *incident, g *suspectGroup) {
+// testSuspects reads items to find out whether they answer again. repeat
+// says that an earlier read of one of them is stuck.
+func (m *Manager) testSuspects(s *subState, items []*itemState, repeat bool) {
 	defer func() {
 		s.mu.Lock()
 		s.testing = false
@@ -347,26 +364,26 @@ func (m *Manager) testSuspects(s *subState, inc *incident, g *suspectGroup) {
 	if err != nil {
 		return // cancelled
 	}
-	results, hung, err := m.readForPoll(s, g.items, true)
+	results, hung, err := m.readForPoll(s, items, repeat)
 	release()
 	if s.ctx.Err() != nil {
 		return
 	}
 	// First, so that an item is not read by anybody else until its result
 	// has been recorded.
-	m.applyPoll(s, g.items, results, err)
+	m.applyPoll(s, items, results, err)
 	now := m.clock.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case hung:
-		s.testHung(inc, g, now)
+	case hung != nil:
+		s.testHung(items, hung, now)
 	case errors.Is(err, errCallRefused):
 		// Nothing was learned about the items. Whether the limit across all
 		// subscriptions has room again is cheap to ask.
-		inc.notBefore = now.Add(m.cfg.callTimeout())
+		s.suspects.notBefore = now.Add(m.cfg.callTimeout())
 	default:
-		s.testAnswered(inc, g)
+		s.testAnswered(items)
 	}
 }
 

@@ -347,6 +347,9 @@ type itemState struct {
 	// Guarded by the subState's mu, not by mu above.
 	reading bool // a poll that includes this item is in flight
 	suspect bool // its read hung; read only by testSuspects
+	// dead says that a read of only this suspect hung, returned that a hung
+	// read of it has returned since the last one that is stuck.
+	dead, returned bool
 }
 
 // subState is one subscription's full state.
@@ -380,10 +383,10 @@ type subState struct {
 	// rereads counts the results of rereadWatched that have been dealt with.
 	rereads atomic.Int32
 
-	// incidents are the reads that hung and are not cleared up yet, testing
-	// says that a test of one is in flight (suspects.go).
-	incidents []*incident
-	testing   bool
+	// suspects are the items whose reads hung, testing says that a test of
+	// some is in flight (suspects.go).
+	suspects suspects
+	testing  bool
 	// callGate limits this subscription's own polls inside the backend.
 	callGate *callGate
 

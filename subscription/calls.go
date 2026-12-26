@@ -47,8 +47,8 @@ const (
 	// stuck ones are handed out one at a time.
 	lastRepeats = 16
 	// maxCallsPerSubscription is the limit on one subscription's polls.
-	// Three quarters of it are available to testSuspects, which is enough
-	// to find one dead item among 100 000 (one hung read per halving).
+	// Three quarters of it are available to testSuspects; suspects.go says
+	// what that is enough for.
 	maxCallsPerSubscription = 24
 )
 
@@ -275,6 +275,14 @@ func (c *pendingCall) giveUp() bool {
 	return true
 }
 
+// hasReturned reports whether the backend has returned from the call. If it
+// has not, onLate runs after it has.
+func (c *pendingCall) hasReturned() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.finished
+}
+
 // callBackend runs call on its own goroutine and waits for it until ctx is
 // done, whether or not the backend respects ctx. The call must have been
 // admitted (beginCall).
@@ -363,13 +371,13 @@ func (m *Manager) logResultCount(operation string, requested, returned int) {
 var errPollPanicked = errors.New("subscription: the backend panicked")
 
 // readForPoll makes one Read call for s, bounded by callTimeout. repeat
-// says that the items' previous read is stuck. hung reports that the call
-// ran into the timeout, whether or not it returned just then; err is set
-// in that case.
-func (m *Manager) readForPoll(s *subState, items []*itemState, repeat bool) (results []backend.Result[backend.ItemSample], hung bool, err error) {
+// says that the items' previous read is stuck. If the call ran into the
+// timeout, whether or not it returned just then, it is returned as hung, and
+// err is set.
+func (m *Manager) readForPoll(s *subState, items []*itemState, repeat bool) (results []backend.Result[backend.ItemSample], hung *pendingCall, err error) {
 	c, err := m.beginCall(callKey{}, repeat, func() { s.stuckCallReturned(items) }, s.callGate, m.pollGate)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, m.cfg.callTimeout())
 	defer cancel()
@@ -378,7 +386,7 @@ func (m *Manager) readForPoll(s *subState, items []*itemState, repeat bool) (res
 		// after any other.
 		if r := recover(); r != nil {
 			m.reportPanic("pollOnce", r)
-			results, hung, err = nil, false, errPollPanicked
+			results, hung, err = nil, nil, errPollPanicked
 		}
 	}()
 	readItems := make([]backend.ReadRequestItem, len(items))
@@ -388,7 +396,10 @@ func (m *Manager) readForPoll(s *subState, items []*itemState, repeat bool) (res
 	results, err = callBackend(ctx, c, opPoll, func() ([]backend.Result[backend.ItemSample], error) {
 		return m.backend.Reader.Read(ctx, readItems)
 	})
-	return results, err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded), err
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		hung = c
+	}
+	return results, hung, err
 }
 
 // lendAfter is the fraction of callTimeout after which a read gives back

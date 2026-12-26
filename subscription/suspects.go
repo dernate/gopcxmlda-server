@@ -8,170 +8,235 @@ import (
 // Items whose read hung.
 //
 // A read that runs into its timeout says that at least one of its items is
-// on a device that does not answer, but not which. Its items become
-// suspects: they report the failure and are no longer read together with
-// the others, which keep their sampling rates. Instead, one read at a time
-// tests a group of suspects, halving the group whenever that read hangs
-// too, until the items that do answer have been told apart and are back
-// among the healthy ones.
+// on a device that does not answer, but not which. All its items become
+// suspects: they report the failure and are left out of the normal polls,
+// so that the other items keep their sampling rates. They are then read one
+// by one. An item that answers is healthy and goes back to normal sampling;
+// one that hangs by itself is dead, and is retried from time to time.
 //
-// Every test may cost another call that never returns, so they become
-// rarer: each one that hangs doubles the wait before the next. The wait is
-// deliberately not capped. With calls that never return the number of
-// tests is limited (maxCallsPerSubscription), and doubling is what spreads
-// them over an outage of any length, at a delay after its end of at most
-// about the outage's own duration. When a stuck call does return, that is
-// news about its items, and their tests start over at once.
+// If the backend ignores its context, every test that hangs leaves one more
+// call behind that may never return, and their number is limited. That is
+// why items are tested singly: a test that is answered costs nothing but
+// itself, so d dead items among any number cost d calls, while every test
+// of several items at once costs an extra call for each dead item in it.
+//
+// There is one exception, for an outage that is over. When an item answers
+// after two hung reads in a row, everything that is left is read at once.
+// If that hangs too, the search goes on singly.
+//
+// What holds, with T the call timeout and "stuck" for a call that was given
+// up and has not returned:
+//
+//	(a) An item that has answered is no longer a suspect. It becomes one
+//	    again only if a read that contains it hangs, never because of other
+//	    items or because calls have run out.
+//	(b) Only calls that are stuck count against the limit.
+//	(c) Up to 11 dead items are told apart from all others, however many
+//	    these are, before the limit is reached. With d > 11 dead ones among
+//	    n, the healthy ones left when it is are those that had no turn yet:
+//	    on average at most (n-d) * (1 - 11/(d+1)).
+//	(d) When a hung read returns after all, its items are tested without
+//	    waiting, and from calls reserved for that.
+//	(e) A dead item whose calls return is retried at its sampling rate, for
+//	    ever. If they stay stuck, it is retried after T, 2T, 4T and so on:
+//	    it is good again after at most T plus the length of the outage so
+//	    far, while there are retries left. They are not without limit,
+//	    because each may stay stuck. If one item is dead or all are, they
+//	    last for 32000 T (11 days at 30 s); with 10 dead items among
+//	    healthy ones for 140 T, and with more for no longer than the
+//	    search. After that, only the return of a call helps.
+//	(f) At most maxCallsPerSubscription calls are inside the backend.
+const (
+	// searchCalls is how many calls may be stuck before the first test of an
+	// item has to wait as well. The rest up to callGate.repeatLimit is then
+	// spread over time. So are tests that hang three times in a row: most
+	// likely nothing answers, and calls are better kept for finding out when
+	// that is over.
+	searchCalls = maxCallsPerSubscription / 2
+	// returnedCalls is the limit for testing items whose hung read has
+	// returned. Above callGate.repeatLimit, so that dead items cannot keep
+	// them from being cleared, and below maxCallsPerSubscription, so that
+	// healthy items can still be read.
+	returnedCalls = maxCallsPerSubscription - 3
+)
 
-// incident is what is left of one hung read.
-type incident struct {
-	groups []*suspectGroup
-	// wait is the pause after the latest hung test, notBefore its end.
-	wait      time.Duration
+// suspects are the items of one subscription that are not known to answer.
+// Guarded by the subState's mu.
+type suspects struct {
+	// queue is in the order of testing; what hangs goes to its end.
+	queue []*itemState
+	// hungInRow counts hung reads since the last one that was answered.
+	hungInRow int
+	// all says that the next test is to be one of all suspects.
+	all bool
+	// wait is the pause after the latest hung test. searchAt is when items
+	// that have not been tested yet may be, retryAt when dead ones may.
+	wait              time.Duration
+	searchAt, retryAt time.Time
+	// notBefore is set when a test was refused by the limit for all
+	// subscriptions.
 	notBefore time.Time
 }
 
-// suspectGroup is a set of items that is tested with one read.
-type suspectGroup struct {
-	items []*itemState
-	// wait and notBefore are incident's, for a group of a single item: it
-	// cannot be narrowed down further, so testing it again so soon as the
-	// rest of the incident would be wasted.
-	wait      time.Duration
-	notBefore time.Time
-	// sibling is the other half of the group this one was split from. If
-	// one half answers, the cause is in the other.
-	sibling *suspectGroup
-}
-
-func (g *suspectGroup) split() []*suspectGroup {
-	if len(g.items) < 2 {
-		return []*suspectGroup{g}
+// nextTest returns the items to be read by the next test and when it is
+// due, not before now; no items if there is nothing to test, or no call
+// left for it. s.mu must be held.
+func (s *subState) nextTest(now time.Time) (items []*itemState, due time.Time) {
+	q := &s.suspects
+	running, _ := s.callGate.counts()
+	repeatPossible := s.callGate.repeatPossible()
+	if q.all && len(q.queue) > 1 && running < searchCalls {
+		return slices.Clone(q.queue), latest(now, q.notBefore)
 	}
-	half := len(g.items) / 2
-	a, b := &suspectGroup{items: g.items[:half:half]}, &suspectGroup{items: g.items[half:]}
-	a.sibling, b.sibling = b, a
-	return []*suspectGroup{a, b}
-}
-
-// replace removes g and queues by in its place. At the end, so that the
-// other half of what g was split from is tested before g's own halves: if
-// it answers, one hung test was enough for this step of the search.
-func (inc *incident) replace(g *suspectGroup, by ...*suspectGroup) {
-	groups := make([]*suspectGroup, 0, len(inc.groups)+len(by))
-	for _, other := range inc.groups {
-		if other != g {
-			groups = append(groups, other)
+	var next *itemState
+	for _, it := range q.queue {
+		if possible := repeatPossible || it.returned && running < returnedCalls; !possible {
+			continue
+		}
+		at := latest(now, q.notBefore)
+		switch {
+		case it.dead && it.returned:
+			at = latest(at, it.dueAt())
+		case it.dead:
+			at = latest(at, it.dueAt(), q.retryAt)
+		case !it.returned:
+			at = latest(at, q.searchAt)
+		}
+		if !it.dead && at.Equal(now) {
+			return []*itemState{it}, at // nothing comes before that
+		}
+		if next == nil || at.Before(due) || at.Equal(due) && next.dead && !it.dead {
+			next, due = it, at
 		}
 	}
-	inc.groups = append(groups, by...)
+	if next == nil {
+		return nil, due
+	}
+	return []*itemState{next}, due
 }
 
-// due is when g may be tested: not before its waits are over, and never
-// more often than the sampling rate of its items asks for.
-func (inc *incident) due(g *suspectGroup) time.Time {
-	var due time.Time
-	for i, it := range g.items {
-		it.mu.Lock()
-		if i == 0 || it.nextDue.Before(due) {
-			due = it.nextDue
-		}
-		it.mu.Unlock()
-	}
-	for _, t := range []time.Time{inc.notBefore, g.notBefore} {
-		if t.After(due) {
-			due = t
+func latest(t time.Time, others ...time.Time) time.Time {
+	for _, o := range others {
+		if o.After(t) {
+			t = o
 		}
 	}
-	return due
+	return t
 }
 
-// nextTest returns the group to be tested next and when. s.mu must be held.
-func (s *subState) nextTest() (inc *incident, g *suspectGroup, due time.Time) {
-	for _, i := range s.incidents {
-		for _, candidate := range i.groups {
-			if d := i.due(candidate); g == nil || d.Before(due) {
-				inc, g, due = i, candidate, d
-			}
-		}
+// suspect records that a normal poll of items hung. c is its call. s.mu
+// must be held.
+func (s *subState) suspect(items []*itemState, c *pendingCall, now time.Time) {
+	q := &s.suspects
+	returned := c.hasReturned()
+	for _, it := range spread(items) {
+		it.suspect, it.dead, it.returned = true, false, returned
+		q.queue = append(q.queue, it)
 	}
-	return inc, g, due
-}
-
-// suspect records that a read of items hung. s.mu must be held.
-func (s *subState) suspect(items []*itemState, now time.Time) {
-	for _, it := range items {
-		it.suspect = true
-	}
-	inc := &incident{groups: (&suspectGroup{items: items}).split()}
-	if len(items) == 1 && s.callGate.stuckCalls() > 0 {
-		inc.groups[0].postpone(now, s.mgr.cfg.callTimeout())
-	}
-	s.incidents = append(s.incidents, inc)
-}
-
-func (g *suspectGroup) postpone(now time.Time, base time.Duration) {
-	g.wait = max(base, 2*g.wait)
-	g.notBefore = now.Add(g.wait)
-}
-
-// testHung records that the test of g hung. s.mu must be held.
-func (s *subState) testHung(inc *incident, g *suspectGroup, now time.Time) {
-	inc.replace(g, g.split()...)
-	if s.callGate.stuckCalls() == 0 {
-		return // the backend merely took the whole timeout to give up
-	}
-	base := s.mgr.cfg.callTimeout()
-	inc.wait = max(base, 2*inc.wait)
-	inc.notBefore = now.Add(inc.wait)
-	if len(g.items) == 1 {
-		g.postpone(now, base)
-	}
-}
-
-// testAnswered records that the test of g was answered. s.mu must be held.
-func (s *subState) testAnswered(inc *incident, g *suspectGroup) {
-	for _, it := range g.items {
-		it.suspect = false
-	}
-	inc.replace(g)
-	if g.sibling != nil {
-		for _, other := range inc.groups {
-			if other == g.sibling {
-				inc.replace(other, other.split()...)
-				break
-			}
-		}
-	}
-	inc.wait, inc.notBefore = 0, time.Time{}
-	if len(inc.groups) > 0 {
+	q.searchAt = time.Time{}
+	if len(items) == 1 {
+		s.foundDead(items[0], returned, now)
 		return
 	}
-	for i, other := range s.incidents {
-		if other == inc {
-			s.incidents = append(s.incidents[:i:i], s.incidents[i+1:]...)
-			return
-		}
+	q.hungInRow = 2 // enough for a brief outage to be over with two reads
+}
+
+// testHung records that a test of items hung. c is its call. s.mu must be
+// held.
+func (s *subState) testHung(items []*itemState, c *pendingCall, now time.Time) {
+	q := &s.suspects
+	returned := c.hasReturned()
+	if len(items) == 1 {
+		s.foundDead(items[0], returned, now)
+		return
 	}
+	q.all, q.hungInRow = false, 0
+	for _, it := range items {
+		it.returned = returned
+	}
+}
+
+// foundDead records that a read of nothing but it hung.
+func (s *subState) foundDead(it *itemState, returned bool, now time.Time) {
+	q := &s.suspects
+	// Tests of an item whose call has returned do not wait for retryAt, and
+	// say nothing about when others should be retried.
+	again, waited := it.dead, !it.returned
+	it.dead, it.returned = true, returned
+	i := slices.Index(q.queue, it)
+	q.queue = append(slices.Delete(q.queue, i, i+1), it)
+	q.hungInRow++
+	if returned {
+		return // no call is stuck, nothing has to be saved
+	}
+	if !waited && !q.retryAt.IsZero() {
+		return
+	}
+	// Going on at once is worth it as long as healthy items are found.
+	pause := q.hungInRow > 2 || s.callGate.stuckCalls() >= searchCalls
+	if again || pause {
+		q.wait *= 2
+	}
+	q.wait = max(q.wait, s.mgr.cfg.callTimeout())
+	q.retryAt = now.Add(q.wait)
+	if pause {
+		q.searchAt = q.retryAt
+	}
+}
+
+// testAnswered records that a test of items was answered. s.mu must be
+// held.
+func (s *subState) testAnswered(items []*itemState) {
+	q := &s.suspects
+	for _, it := range items {
+		if it.dead && !it.returned {
+			q.retryAt = time.Time{} // others may be back as well
+		}
+		it.suspect, it.dead, it.returned = false, false, false
+	}
+	q.queue = slices.DeleteFunc(q.queue, func(it *itemState) bool { return !it.suspect })
+	if len(q.queue) == 0 {
+		*q = suspects{}
+		return
+	}
+	q.all = q.hungInRow >= 2
+	q.hungInRow = 0
+	q.searchAt = time.Time{}
 }
 
 // stuckCallReturned makes the suspects among items due for a test: a read of
 // them that was given up has returned. It says nothing about the others,
 // whose waits must not be cut short by it.
 func (s *subState) stuckCallReturned(items []*itemState) {
-	returned := make(map[*itemState]bool, len(items))
-	for _, it := range items {
-		returned[it] = true
-	}
 	s.mu.Lock()
-	for _, inc := range s.incidents {
-		for _, g := range inc.groups {
-			if slices.ContainsFunc(g.items, func(it *itemState) bool { return returned[it] }) {
-				g.wait, g.notBefore = 0, time.Time{}
-				inc.wait, inc.notBefore = 0, time.Time{}
-			}
-		}
+	for _, it := range items {
+		it.returned = it.suspect
 	}
 	s.mu.Unlock()
 	s.mgr.schedulePoll(s)
+}
+
+// spread returns items in an order in which neighbours are far apart, in
+// steps of about the golden section. Dead items often are neighbours, on
+// the same device, or at regular distances. Either way they then come
+// evenly among the others, and do not use up the calls before any healthy
+// item has had its turn.
+func spread(items []*itemState) []*itemState {
+	n := len(items)
+	step := max(1, n*618/1000)
+	for gcd(step, n) > 1 {
+		step++
+	}
+	out := make([]*itemState, n)
+	for i := range out {
+		out[i] = items[i*step%n]
+	}
+	return out
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }

@@ -12,7 +12,6 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
-	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -35,6 +34,7 @@ type stuckReader struct {
 	stuck   atomic.Int64
 	n       atomic.Int64
 	release chan struct{}
+	pause   time.Duration // how long the next read of several items takes
 }
 
 func newStuckReader() *stuckReader {
@@ -55,6 +55,13 @@ func (r *stuckReader) revive() {
 	r.dead = map[string]bool{}
 }
 
+// pauseOnce makes the next read of several healthy items take d.
+func (r *stuckReader) pauseOnce(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pause = d
+}
+
 func (r *stuckReader) count(name string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -68,7 +75,12 @@ func (r *stuckReader) Read(_ context.Context, items []backend.ReadRequestItem) (
 		hang = hang || r.dead[it.Ref.ItemName]
 	}
 	release := r.release
+	var pause time.Duration
+	if !hang && len(items) > 1 {
+		pause, r.pause = r.pause, 0
+	}
 	r.mu.Unlock()
+	time.Sleep(pause)
 	if hang {
 		r.stuck.Add(1)
 		<-release
@@ -368,80 +380,8 @@ func TestStuck_RecoversWithinOnePeriod(t *testing.T) {
 	m.mu.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.incidents) != 0 {
-		t.Errorf("%d incidents are left after the recovery", len(s.incidents))
-	}
-}
-
-// TestSuspects_NarrowDown drives the search for one dead item among a
-// thousand by hand: it must end with every other item cleared, within the
-// number of hung reads one subscription may have.
-func TestSuspects_NarrowDown(t *testing.T) {
-	for _, dead := range []int{0, 1, 499, 500, 777, 999} {
-		m := &Manager{cfg: Config{PollTimeout: time.Second}}
-		s := &subState{mgr: m, callGate: newCallGate("", maxCallsPerSubscription, maxCallsPerSubscription*3/4, 0, 0)}
-		items := make([]*itemState, 1000)
-		for i := range items {
-			items[i] = &itemState{revisedSamplingRate: time.Second}
-		}
-		hang := func(repeat bool) {
-			if _, err := s.callGate.admit(callKey{}, repeat, testEpoch, telemetry.NoopLogger()); err != nil {
-				t.Fatalf("dead item %d: the limit was reached before the search ended", dead)
-			}
-			s.callGate.abandon(callKey{})
-		}
-		hang(false)
-		now := testEpoch
-		s.suspect(items, now)
-		for {
-			inc, g, due := s.nextTest()
-			if len(g.items) == 1 && g.items[0] == items[dead] && len(inc.groups) == 1 {
-				break
-			}
-			if due.After(now) {
-				now = due
-			}
-			answers := true
-			for _, it := range g.items {
-				answers = answers && it != items[dead]
-			}
-			now = now.Add(time.Second)
-			if answers {
-				s.testAnswered(inc, g)
-			} else {
-				hang(true)
-				s.testHung(inc, g, now)
-			}
-		}
-		for i, it := range items {
-			if it.suspect != (i == dead) {
-				t.Fatalf("dead item %d: item %d suspect = %v", dead, i, it.suspect)
-			}
-		}
-		if took := now.Sub(testEpoch); took > time.Minute {
-			t.Errorf("dead item %d: the search took %v of backoff at a timeout of 1s", dead, took)
-		}
-	}
-}
-
-// TestSuspects_LateReturnConcernsItsOwnItems: a slow item whose read
-// returns shortly after its timeout, again and again, must not have a dead
-// one tested each time.
-func TestSuspects_LateReturnConcernsItsOwnItems(t *testing.T) {
-	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
-	defer shutdownManager(t, m)
-	s := &subState{mgr: m, ctx: context.Background(), callGate: newCallGate("", 24, 18, 0, 0)}
-	s.callGate.abandon(callKey{})
-	dead, slow := &itemState{}, &itemState{}
-	s.suspect([]*itemState{dead}, testEpoch)
-	s.suspect([]*itemState{slow}, testEpoch)
-
-	s.stuckCallReturned([]*itemState{slow})
-	if d := s.incidents[0].due(s.incidents[0].groups[0]); !d.After(testEpoch) {
-		t.Error("the dead item's wait was cut short by another item's read")
-	}
-	if d := s.incidents[1].due(s.incidents[1].groups[0]); d.After(testEpoch) {
-		t.Errorf("the slow item is to be tested at %v, want at once", d)
+	if len(s.suspects.queue) != 0 {
+		t.Errorf("%d suspects are left after the recovery", len(s.suspects.queue))
 	}
 }
 
