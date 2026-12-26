@@ -115,11 +115,10 @@ func TestConvertTo_Matrix(t *testing.T) {
 // TestConvertTo_Nil: a missing value has nothing to convert.
 func TestConvertTo_Nil(t *testing.T) {
 	null := NewNil(QName{XSDNamespace, "int"})
-	if got, err := null.ConvertTo(TypeInt); err != nil || !got.IsNil() {
-		t.Errorf("to its own type: %+v, %v", got, err)
-	}
-	if _, err := null.ConvertTo(TypeLong); !errors.Is(err, ErrNotConvertible) {
-		t.Errorf("to another type: %v", err)
+	for _, target := range []ScalarType{TypeInt, TypeLong, TypeString} { // its own type first
+		if got, err := null.ConvertTo(target); !errors.Is(err, ErrNotConvertible) || got.IsValid() {
+			t.Errorf("to %s: %+v, %v; want ErrNotConvertible", target, got, err)
+		}
 	}
 }
 

@@ -55,9 +55,13 @@ func (e *ConversionError) Unwrap() error { return e.Err }
 //		result.ResultID = xmlda.ErrBadType
 //	}
 //
-// A value that has the type t already is returned as it is. Otherwise these
-// conversions exist, "numeric" being the integer types, float, double and
-// decimal:
+// A value that has the type t already is returned as it is, unless it is
+// nil: a nil value is ErrNotConvertible whatever its type, so that without an
+// error there always is a value. A backend for which a client's nil means
+// something, such as clearing the item, has to ask IsNil first.
+//
+// Between different types these conversions exist, "numeric" being the
+// integer types, float, double and decimal:
 //
 //	from \ to            numeric  boolean  string  dateTime, time, date, duration
 //	numeric              yes      yes      yes     no
@@ -112,7 +116,7 @@ func (e *ConversionError) Unwrap() error { return e.Err }
 // a conversion should yield, there is none, because an error is easier to
 // notice than an unexpected value.
 func (v Value) ConvertTo(t ScalarType) (Value, error) {
-	if v.kind == KindScalar && v.typ == t && v.IsValid() {
+	if v.kind == KindScalar && v.typ == t && v.IsValid() && !v.isNil {
 		return v, nil
 	}
 	out, err := v.convertScalar(t)
