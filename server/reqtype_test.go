@@ -129,8 +129,11 @@ func TestReqType_OutOfRange(t *testing.T) {
 		{xmlda.NewFloat64(1e300), "xsd:float", xmlda.ErrRange},
 		{xmlda.NewFloat64(math.NaN()), "xsd:int", xmlda.ErrRange},
 		{xmlda.NewDecimalValue("9223372036854775808"), "xsd:long", xmlda.ErrRange},
-		{xmlda.NewInt32(1), "xsd:string", xmlda.ErrBadType},
-		{xmlda.NewString("300"), "xsd:byte", xmlda.ErrBadType},
+		{xmlda.NewString("300"), "xsd:byte", xmlda.ErrRange},
+		{xmlda.NewString("three"), "xsd:byte", xmlda.ErrBadType},
+		{xmlda.NewInt32(1), "xsd:dateTime", xmlda.ErrBadType},
+		{xmlda.NewBytes([]byte("1")), "xsd:string", xmlda.ErrBadType},
+		{xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{1})), "xsd:string", xmlda.ErrBadType},
 		{xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{300})), "xsd:byte", xmlda.ErrBadType},
 	} {
 		be, _, reader := newMinimalBackend()
@@ -140,6 +143,33 @@ func TestReqType_OutOfRange(t *testing.T) {
 			if got.resultID != tc.want || !got.typeName.IsZero() {
 				t.Errorf("%s of a %s as %s: ResultID %v, value of type %v; want %v and no value",
 					op, tc.value.TypeName(), tc.reqType, got.resultID, got.typeName, tc.want)
+			}
+		}
+	}
+}
+
+// TestReqType_Converts asks for a type that is not numeric, or of a value
+// that is not, in both operations. The whole matrix is tested in xmlda.
+func TestReqType_Converts(t *testing.T) {
+	for _, tc := range []struct {
+		value   xmlda.Value
+		reqType string
+	}{
+		{xmlda.NewInt32(1), "string"},
+		{xmlda.NewInt32(1), "boolean"},
+		{xmlda.NewFloat64(1.5), "decimal"},
+		{xmlda.NewBool(true), "int"},
+		{xmlda.NewString("12"), "double"},
+		{xmlda.NewDateTime(testEpoch), "string"},
+		{xmlda.NewString("2024-01-02T03:04:05Z"), "dateTime"},
+	} {
+		be, _, reader := newMinimalBackend()
+		reader.Set(backend.ItemRef{ItemName: "x"}, tc.value)
+		h := newTestHandler(t, be, Config{}, clock.Real{})
+		for op, got := range requestWithReqType(t, h, "", `ReqType="xsd:`+tc.reqType+`"`) {
+			if !got.resultID.IsZero() || got.typeName != *reqTypeOf(tc.reqType) {
+				t.Errorf("%s of a %s as %s: ResultID %v, value of type %v",
+					op, tc.value.TypeName(), tc.reqType, got.resultID, got.typeName)
 			}
 		}
 	}

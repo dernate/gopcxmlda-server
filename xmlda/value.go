@@ -735,9 +735,7 @@ func (v Value) Uint8() (uint8, error) {
 // accessors, this deliberately loses which exact numeric type v held —
 // callers that need that distinction, or need exact-integer precision
 // beyond float64's 2^53-exact range (int64/uint64), must use Type() plus
-// the specific typed accessor instead (see server/coerce.go's
-// integer-to-integer coercion path, which avoids this method for exactly
-// that reason). Intended for callers that only need an approximate
+// the specific typed accessor instead, or ConvertTo. Intended for callers that only need an approximate
 // numeric comparison, e.g. subscription deadband evaluation.
 func (v Value) NumericAsFloat64() (float64, bool) {
 	if v.isNil || v.kind != KindScalar {

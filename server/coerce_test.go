@@ -30,10 +30,18 @@ func TestCoerceToReqType_SameType_Unchanged(t *testing.T) {
 	}
 }
 
-func TestCoerceToReqType_NonNumericTarget_Fails(t *testing.T) {
+// numericToScalar converts a double, for the tests of the boundaries below.
+func numericToScalar(f float64, target xmlda.ScalarType) (xmlda.Value, bool) {
+	return coerceToReqType(xmlda.NewFloat64(f), reqTypeOf(string(target)))
+}
+
+func TestCoerceToReqType_NonNumericTarget(t *testing.T) {
 	v := xmlda.NewInt32(5)
-	if _, ok := coerceToReqType(v, reqTypeOf("string")); ok {
-		t.Fatalf("expected coercion to a non-numeric target to fail")
+	if got, ok := coerceToReqType(v, reqTypeOf("string")); !ok || !got.Equal(xmlda.NewString("5")) {
+		t.Fatalf("int as string: got (%v, %v), want 5", got, ok)
+	}
+	if _, ok := coerceToReqType(v, reqTypeOf("dateTime")); ok {
+		t.Fatalf("expected int -> dateTime to fail")
 	}
 }
 
@@ -143,9 +151,8 @@ func TestCoerceToReqType_LargeIntegerPrecision(t *testing.T) {
 }
 
 // TestCoerceToReqType_IntegerOutOfRange_Fails exercises the exact-integer
-// range checks in int64ToScalar/uint64ToScalar directly through
-// coerceToReqType (integer -> integer path), independent of the
-// float64-based numericToScalar path already covered above.
+// range checks from integer to integer, independent of the
+// conversion from a double already covered above.
 func TestCoerceToReqType_IntegerOutOfRange_Fails(t *testing.T) {
 	if _, ok := coerceToReqType(xmlda.NewInt64(-1), reqTypeOf("unsignedLong")); ok {
 		t.Fatalf("expected negative long -> unsignedLong to fail")
@@ -233,7 +240,7 @@ func TestNumericToScalar_OtherWidths_RangeChecked(t *testing.T) {
 		{"uint16 just out of range", 65536, xmlda.TypeUnsignedShort, false},
 		{"uint8 in range", 42, xmlda.TypeUnsignedByte, true},
 		{"uint8 just out of range", 256, xmlda.TypeUnsignedByte, false},
-		{"unsupported target", 42, xmlda.TypeString, false},
+		{"unsupported target", 42, xmlda.TypeDate, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,14 +252,9 @@ func TestNumericToScalar_OtherWidths_RangeChecked(t *testing.T) {
 }
 
 // TestIntegerToScalar_EveryTargetWidth_BoundaryChecked directly targets
-// the exact-integer coercion path (integerToScalar/int64ToScalar/
-// uint64ToScalar) — the boundary-heaviest code in this file, per
-// testing-strategy.md's own emphasis on width-boundary coverage, but
-// previously the least-tested part of it (16-29% function coverage):
-// earlier tests only ever exercised a handful of the 8 source types x 8
-// target types this path dispatches across. Every source-type switch
-// branch in integerToScalar, and every target-type range check in
-// int64ToScalar/uint64ToScalar, is hit at least once here, each with a
+// the exact-integer path of xmlda.Value.ConvertTo, per
+// testing-strategy.md's own emphasis on width-boundary coverage. Every
+// source type and every target type is hit at least once here, each with a
 // boundary value one step inside and (where a failure mode exists) one
 // step outside the legal range.
 func TestIntegerToScalar_EveryTargetWidth_BoundaryChecked(t *testing.T) {
