@@ -429,7 +429,7 @@ func applyUpdateMetered(it *itemState, sample backend.ItemSample, resultID xmlda
 		// The server-wide buffered-sample budget is exhausted
 		// (Config.MaxTotalBufferedSamples). Collapse to the Latest Changed
 		// Value — the one entry REQ-SUBSCRIPTION-007 retains regardless of
-		// any limit — and flag the loss so the next reply carries
+		// any limit — and flag any loss so the next reply carries
 		// DataBufferOverflow. Degrading this item rather than refusing the
 		// update keeps change delivery working under memory pressure; the
 		// alternative is a subscription that silently goes stale.
@@ -439,11 +439,15 @@ func applyUpdateMetered(it *itemState, sample backend.ItemSample, resultID xmlda
 		case n == 0:
 			budget.add(1)
 		}
-		if metrics != nil && len(it.buffer) > 0 {
-			metrics.IncDroppedSamples(len(it.buffer))
+		if dropped := len(it.buffer); dropped > 0 {
+			// Only then is anything lost: an item whose buffer was empty
+			// still delivers its one change.
+			it.overflowed = true
+			if metrics != nil {
+				metrics.IncDroppedSamples(dropped)
+			}
 		}
 		it.buffer = []update{u}
-		it.overflowed = true
 	}
 	return true
 }

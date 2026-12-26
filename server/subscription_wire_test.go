@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -118,5 +119,66 @@ func TestHandlePolledRefresh_FailedPollIsReported(t *testing.T) {
 				t.Errorf("after recovery: value %v (err %v), want 7", v, err)
 			}
 		})
+	}
+}
+
+// TestHandlePolledRefresh_OverflowMarksTheAffectedItem pins §3.6.2 (p. 65):
+// next to the response's DataBufferOverflow, "the individual items will
+// indicate whether they were impacted by this resource limitation". The
+// code for it is S_DATAQUEUEOVERFLOW (§3.1.9 p. 37: "Not every detected
+// change has been returned since the server's buffer reached its limit").
+func TestHandlePolledRefresh_OverflowMarksTheAffectedItem(t *testing.T) {
+	fake := clocktest.New(testEpoch)
+	busy, quiet := backend.ItemRef{ItemName: "Busy"}, backend.ItemRef{ItemName: "Quiet"}
+	r := newTestReader()
+	r.Set(busy, xmlda.NewInt32(0))
+	r.Set(quiet, xmlda.NewInt32(0))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+		Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxBufferedSamplesPerItem: 3}, fake)
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+		`<Subscribe xmlns="`+xmlda.Namespace+`" ReturnValuesOnReply="true" SubscriptionPingRate="0">`+
+		`<ItemList EnableBuffering="true"><Items ItemName="Busy" ClientItemHandle="busy"/>`+
+		`<Items ItemName="Quiet" ClientItemHandle="quiet"/></ItemList></Subscribe>`+soapEnvelopeClose))
+
+	for i := int32(1); i <= 5; i++ {
+		r.Set(busy, xmlda.NewInt32(i))
+		if i == 5 {
+			r.Set(quiet, xmlda.NewInt32(i))
+		}
+		fake.Advance(time.Second)
+	}
+	raw, got := refresh(t, h, sub.ServerSubHandle, false)
+	if !got.DataBufferOverflow || len(got.RItemList) != 1 {
+		t.Fatalf("want DataBufferOverflow and one RItemList, got %s", raw)
+	}
+	type entry struct {
+		handle string
+		value  int32
+		code   xmlda.ErrorCode
+	}
+	var entries []entry
+	for _, iv := range got.RItemList[0].Items {
+		if iv.Value == nil || iv.Quality == nil || iv.Quality.QualityField() != xmlda.QualityGood {
+			t.Fatalf("an S_ code must not cost the item its value or quality: %s", raw)
+		}
+		v, _ := iv.Value.Int32()
+		entries = append(entries, entry{iv.ClientItemHandle, v, iv.ResultID})
+	}
+	// The mark sits on the oldest remaining value: the gap is before it.
+	want := []entry{{"busy", 3, xmlda.SuccessDataQueueOverflow}, {"busy", 4, xmlda.ErrorCode{}},
+		{"busy", 5, xmlda.ErrorCode{}}, {"quiet", 5, xmlda.ErrorCode{}}}
+	if !reflect.DeepEqual(entries, want) {
+		t.Errorf("got %+v, want %+v", entries, want)
+	}
+	if len(got.Errors) != 1 || got.Errors[0].ID != xmlda.SuccessDataQueueOverflow {
+		t.Errorf("Errors = %+v, want the code's text once", got.Errors)
+	}
+
+	// Reported once: the next overflow-free refresh carries neither.
+	r.Set(busy, xmlda.NewInt32(6))
+	fake.Advance(time.Second)
+	raw, got = refresh(t, h, sub.ServerSubHandle, false)
+	if got.DataBufferOverflow || len(got.RItemList) != 1 || !got.RItemList[0].Items[0].ResultID.IsZero() {
+		t.Errorf("the overflow is still reported after its delivery: %s", raw)
 	}
 }

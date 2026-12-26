@@ -217,8 +217,8 @@ func TestSampleBudget_ExhaustedWithAnEmptyBuffer(t *testing.T) {
 	if len(it.buffer) != 1 {
 		t.Fatalf("buffer holds %d entries, want the single retained value", len(it.buffer))
 	}
-	if !it.overflowed {
-		t.Error("the loss was not flagged, so the next reply will not carry DataBufferOverflow")
+	if it.overflowed {
+		t.Error("an overflow was flagged although the only change so far is still there to be delivered")
 	}
 	if got := budget.count(); got != before+1 {
 		t.Errorf("budget count = %d, want %d — the retained value must be charged exactly once",
@@ -232,6 +232,9 @@ func TestSampleBudget_ExhaustedWithAnEmptyBuffer(t *testing.T) {
 		xmlda.ErrorCode{}, "", 100, budget)
 	if len(it.buffer) != 1 {
 		t.Errorf("buffer holds %d entries after a second update, want 1", len(it.buffer))
+	}
+	if !it.overflowed {
+		t.Error("the loss of the first change was not flagged, so the next reply will not carry DataBufferOverflow")
 	}
 	if got := budget.count(); got != charged {
 		t.Errorf("budget count moved from %d to %d while the buffer stayed at one entry", charged, got)
@@ -320,5 +323,44 @@ func TestManagerCount(t *testing.T) {
 	m.Cancel(res.Handle)
 	if got := m.Count(); got != 0 {
 		t.Errorf("Count = %d after Cancel, want 0", got)
+	}
+}
+
+// TestSnapshot_OverflowMarkSparesOtherCodes: an entry has room for one
+// result code only, and a condition the backend reported must not be
+// replaced by the overflow mark. It moves on to the next free entry; if
+// there is none, DataBufferOverflow alone reports the loss.
+func TestSnapshot_OverflowMarkSparesOtherCodes(t *testing.T) {
+	sample := func(v int32) backend.ItemSample {
+		return backend.ItemSample{Value: xmlda.NewInt32(v), Quality: xmlda.NewGoodQuality()}
+	}
+	bad, clamp, none := xmlda.ErrTimedOut, xmlda.SuccessClamp, xmlda.ErrorCode{}
+	over := xmlda.SuccessDataQueueOverflow
+	for _, tc := range []struct{ codes, want []xmlda.ErrorCode }{
+		{[]xmlda.ErrorCode{none, none, none}, []xmlda.ErrorCode{over, none}},
+		{[]xmlda.ErrorCode{none, bad, none}, []xmlda.ErrorCode{bad, over}},
+		{[]xmlda.ErrorCode{none, bad, clamp}, []xmlda.ErrorCode{bad, clamp}},
+	} {
+		r := newFakeReader()
+		ref := backend.ItemRef{ItemName: "A"}
+		r.Set(ref, xmlda.NewInt32(0))
+		m := newTestManager(r, clocktest.New(testEpoch), longPollCfg())
+		h := createOneItem(t, m, ref, time.Hour, true)
+		m.mu.RLock()
+		it := m.subs[h].items[0]
+		m.mu.RUnlock()
+		for i, code := range tc.codes {
+			applyUpdate(it, sample(int32(i+1)), code, "", 2, nil)
+		}
+		res, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{h}})
+		if err != nil || !res.DataBufferOverflow || len(res.Subscriptions) != 1 {
+			t.Fatalf("%v: got %+v (err %v), want an overflow", tc.codes, res, err)
+		}
+		for i, entry := range res.Subscriptions[0].Items {
+			if entry.ResultID != tc.want[i] {
+				t.Errorf("%v: entry %d carries %v, want %v", tc.codes, i, entry.ResultID, tc.want[i])
+			}
+		}
+		shutdownManager(t, m)
 	}
 }

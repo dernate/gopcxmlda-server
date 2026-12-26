@@ -68,6 +68,9 @@ type RefreshSubscriptionResult struct {
 
 // RefreshResult is the outcome of PolledRefresh.
 type RefreshResult struct {
+	// DataBufferOverflow reports that changes were purged from at least
+	// one item's buffer. The items concerned carry
+	// xmlda.SuccessDataQueueOverflow on one of their entries.
 	DataBufferOverflow bool
 	InvalidHandles     []Handle
 	Subscriptions      []RefreshSubscriptionResult
@@ -319,7 +322,17 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 			if returnAllItems {
 				updates = it.withCurrent(pushed, m.clock.Now())
 			}
+			unmarked := it.overflowed
 			for _, u := range updates {
+				if unmarked && u.resultID.IsZero() {
+					// "The individual items will indicate whether they were
+					// impacted by this resource limitation" (§3.6.2). On
+					// the oldest entry left, because that is where the
+					// purged ones are missing — or on the first one after
+					// it that does not already carry a condition.
+					u.resultID = xmlda.SuccessDataQueueOverflow
+					unmarked = false
+				}
 				itemResults = append(itemResults, RefreshItemResult{
 					Ref:              it.ref,
 					ClientItemHandle: it.clientItemHandle,
