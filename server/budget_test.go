@@ -2,7 +2,10 @@ package server
 
 import (
 	"bytes"
+	"encoding/xml"
+	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -151,6 +154,94 @@ func TestMemoryBudget_Decoding(t *testing.T) {
 	}
 }
 
+// TestMemoryBudget_TextIsNotMarkup: characters in a value that mean
+// something in a tag cost no more than others. A string of 1.4 MB of "="
+// was refused by an idle server, however often it was sent.
+func TestMemoryBudget_TextIsNotMarkup(t *testing.T) {
+	const size = 1_400_000
+	for name, value := range map[string]string{
+		"equals signs":     strings.Repeat("=", size),
+		"base64":           strings.Repeat("QUJDRA==", size/8),
+		"settings":         strings.Repeat("a=1;", size/4),
+		"XML in a CDATA":   "<![CDATA[" + strings.Repeat(`<a b="1"/>`, size/10) + "]]>",
+		"a comment beside": "<!--" + strings.Repeat("<a b='", size/6) + "-->x",
+	} {
+		h := newTestHandler(t, amplifyingBackend(), Config{MaxBufferedBytes: 48 << 20}, nil)
+		if f := decodeFault(t, postSOAP(t, h, writeRequestBody("A", "string", value, false))); f != nil {
+			t.Errorf("%s: %v", name, f)
+		}
+	}
+}
+
+// TestMemoryBudget_NeverEnough: a request the whole budget is too small for
+// must not be told to try again later.
+func TestMemoryBudget_NeverEnough(t *testing.T) {
+	for name, body := range map[string]string{
+		// 240 KB take 5 MB once decoded, and there are 3.
+		"decoding": opElement("Read", "", "<ItemList>"+strings.Repeat("<Items/>", 25_000)+"</ItemList>"),
+		// Some 2 MB decoded beside a response of 1.4, both within limits.
+		"response": strings.Replace(readRequestBody([]string{"Big"}), "<ItemList>",
+			strings.Repeat("<x/>", 10_000)+"<ItemList>", 1),
+	} {
+		h, metrics, log := budgetHandler(t)
+		f := decodeFault(t, postSOAP(t, h, body))
+		if f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+			t.Fatalf("%s: fault %v, want E_OUTOFMEMORY", name, f)
+		}
+		if strings.Contains(f.Text, "later") || !strings.Contains(f.Text, "larger") {
+			t.Errorf("%s: the client is told %q", name, f.Text)
+		}
+		if n := metrics.count("unknown:request_too_large") + metrics.count("Read:request_too_large"); n != 1 {
+			t.Errorf("%s: counted %v", name, metrics.causes)
+		}
+		if !strings.Contains(strings.Join(log.Lines(), "\n"), "Config.MaxBufferedBytes") {
+			t.Errorf("%s: the log does not name the limit: %v", name, log.Lines())
+		}
+	}
+}
+
+// TestDecodeCost_CoversMarkup compares the estimate with what encoding/xml
+// finds, on documents made up of whatever could mislead a scanner.
+func TestDecodeCost_CoversMarkup(t *testing.T) {
+	pieces := []string{"<a>", "</a>", "<a/>", "<a b='=' c=\"'>\">", "<a b = '1'>", "<!--", "-->", "<!-- ' -->", "<![CDATA[", "]]>",
+		"<![CDATA[<a b=''>\"]]>", "<?p ", "?>", "<?p '?>", "<!D '", ">", "<!D [<!E '>'>]>", "'", "\"", "=", "x", "&lt;", " ", "<", "é"}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	compared := 0
+	for range 200_000 {
+		var doc strings.Builder
+		for range 1 + rnd.IntN(12) {
+			doc.WriteString(pieces[rnd.IntN(len(pieces))])
+		}
+		d, nodes := xml.NewDecoder(strings.NewReader(doc.String())), int64(0)
+		for {
+			tok, err := d.RawToken()
+			if err != nil {
+				break
+			}
+			if e, ok := tok.(xml.StartElement); ok {
+				nodes += 1 + int64(len(e.Attr))
+			}
+		}
+		compared += int(nodes)
+		if got := markupNodes([]byte(doc.String())); got < nodes {
+			t.Fatalf("%q: counted %d, encoding/xml found %d", doc.String(), got, nodes)
+		}
+	}
+	if compared < 100_000 {
+		t.Errorf("only %d elements and attributes were compared", compared)
+	}
+	for doc, want := range map[string]int64{
+		`<a b="1" c='='>x=y</a>`:     3,
+		`<a><![CDATA[<a b=""]]></a>`: 1,
+		`<!-- <a b=""> --><a/>`:      1,
+		"<\x00a\x00 \x00b\x00=\x00":  2, // UTF-16
+	} {
+		if got := markupNodes([]byte(doc)); got != want {
+			t.Errorf("%q: counted %d, want %d", doc, got, want)
+		}
+	}
+}
+
 // TestMemoryBudget_ReturnedAfterPanic: the account is closed however a
 // request ends.
 func TestMemoryBudget_ReturnedAfterPanic(t *testing.T) {
@@ -165,16 +256,19 @@ func TestMemoryBudget_ReturnedAfterPanic(t *testing.T) {
 func TestRequestMemory(t *testing.T) {
 	b := &memoryBudget{limit: 100}
 	m, other := &requestMemory{budget: b}, &requestMemory{budget: b}
-	if !m.reserve(requestAllowance) || b.used.Load() != 0 {
+	if m.reserve(requestAllowance) != nil || b.used.Load() != 0 {
 		t.Fatalf("the allowance draws on the budget: %d", b.used.Load())
 	}
-	if !m.reserve(60) || b.used.Load() != 60 {
+	if m.reserve(60) != nil || b.used.Load() != 60 {
 		t.Fatalf("used %d, want 60", b.used.Load())
 	}
-	if other.reserve(requestAllowance+41) || b.used.Load() != 60 || other.held != 0 {
+	if !errors.Is(other.reserve(requestAllowance+41), errBudgetExhausted) || b.used.Load() != 60 || other.held != 0 {
 		t.Fatalf("41 more fit into 40, or left a trace: used %d, held %d", b.used.Load(), other.held)
 	}
-	if !other.reserve(requestAllowance + 40) {
+	if !errors.Is(other.reserve(requestAllowance+100), errBudgetExhausted) || !errors.Is(other.reserve(requestAllowance+101), errBudgetTooSmall) {
+		t.Fatal("what fits alone is not told from what never does")
+	}
+	if other.reserve(requestAllowance+40) != nil {
 		t.Fatal("40 more do not fit into 40")
 	}
 	m.release(70)
@@ -187,7 +281,7 @@ func TestRequestMemory(t *testing.T) {
 		t.Fatalf("used %d at the end", b.used.Load())
 	}
 	off := &requestMemory{budget: &memoryBudget{limit: -1}}
-	if !off.reserve(1 << 50) {
+	if off.reserve(1<<50) != nil {
 		t.Error("a negative limit must mean none")
 	}
 }

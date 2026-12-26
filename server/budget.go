@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync/atomic"
@@ -30,9 +31,14 @@ const (
 	minBufferChunk = 4 << 10
 )
 
-// errBudgetExhausted reports that Config.MaxBufferedBytes has no room for
-// what a request needs next.
-var errBudgetExhausted = errors.New("server: Config.MaxBufferedBytes is used up")
+var (
+	// errBudgetExhausted reports that Config.MaxBufferedBytes has no room
+	// for what a request needs next, because of other requests.
+	errBudgetExhausted = errors.New("server: Config.MaxBufferedBytes is used up")
+	// errBudgetTooSmall reports that it never has, even for this request
+	// alone.
+	errBudgetTooSmall = errors.New("server: the request needs more than Config.MaxBufferedBytes")
+)
 
 // memoryBudget is the server-wide count behind Config.MaxBufferedBytes.
 type memoryBudget struct {
@@ -61,19 +67,23 @@ type requestMemory struct {
 }
 
 // reserve accounts for n more bytes, which must happen before they are
-// allocated. It reports false, and changes nothing, if there is no room.
-func (m *requestMemory) reserve(n int64) bool {
+// allocated. If there is no room it changes nothing, and returns
+// errBudgetExhausted or errBudgetTooSmall.
+func (m *requestMemory) reserve(n int64) error {
 	if m == nil || m.budget.limit <= 0 {
-		return true
+		return nil
 	}
 	if more := m.held + n - requestAllowance - m.drawn; more > 0 {
+		if m.drawn+more > m.budget.limit {
+			return errBudgetTooSmall
+		}
 		if !m.budget.take(more) {
-			return false
+			return errBudgetExhausted
 		}
 		m.drawn += more
 	}
 	m.held += n
-	return true
+	return nil
 }
 
 // release gives back n bytes reserved earlier.
@@ -129,8 +139,8 @@ func readAccounted(r io.Reader, size int64, mem *requestMemory) ([]byte, error) 
 				grown = min(grown, size+1)
 			}
 			grown = max(grown, int64(len(buf))+1)
-			if !mem.reserve(grown) {
-				return buf, errBudgetExhausted
+			if err := mem.reserve(grown); err != nil {
+				return buf, err
 			}
 			old := buf
 			buf = append(make([]byte, 0, grown), old...)
@@ -151,8 +161,66 @@ func readAccounted(r io.Reader, size int64, mem *requestMemory) ([]byte, error) 
 // itself. The size alone does not tell: 4 MiB are one long string or half a
 // million elements, and those take 100 MiB.
 func decodeCost(body []byte) int64 {
-	nodes := bytes.Count(body, []byte("<")) - bytes.Count(body, []byte("</")) + bytes.Count(body, []byte("="))
-	return int64(len(body))*decodedTextFactor + int64(nodes)*decodedNodeSize
+	return int64(len(body))*decodedTextFactor + markupNodes(body)*decodedNodeSize
+}
+
+// markupNodes counts the elements and attributes in body, and nothing in
+// text, which can be megabytes of base64 or of another XML document. It
+// reads quotes, comments and CDATA sections the way encoding/xml does. Where
+// body is not well-formed it may count too many, but not fewer than
+// encoding/xml finds before it gives up.
+func markupNodes(body []byte) int64 {
+	everywhere := func(b []byte) int64 {
+		return int64(bytes.Count(b, []byte("<")) + bytes.Count(b, []byte("=")))
+	}
+	if bytes.IndexByte(body, 0) >= 0 {
+		// UTF-16, in which half of a character can look like a delimiter.
+		return everywhere(body)
+	}
+	var nodes int64
+	for {
+		_, rest, found := bytes.Cut(body, []byte("<"))
+		if !found {
+			return nodes
+		}
+		body = rest
+		var end string
+		switch {
+		case bytes.HasPrefix(body, []byte("/")):
+			continue
+		case bytes.HasPrefix(body, []byte("!--")):
+			body, end = body[len("!--"):], "-->"
+		case bytes.HasPrefix(body, []byte("![CDATA[")):
+			end = "]]>"
+		case bytes.HasPrefix(body, []byte("?")):
+			end = "?>"
+		case bytes.HasPrefix(body, []byte("!")):
+			// A DOCTYPE, with a syntax of its own. No request needs one.
+			return nodes + everywhere(body)
+		}
+		if end != "" {
+			if _, body, found = bytes.Cut(body, []byte(end)); !found {
+				return nodes
+			}
+			continue
+		}
+		nodes++
+		var quote byte
+		i := 0
+		for ; i < len(body) && (quote != 0 || body[i] != '>'); i++ {
+			switch c := body[i]; {
+			case quote != 0:
+				if c == quote {
+					quote = 0
+				}
+			case c == '"' || c == '\'':
+				quote = c
+			case c == '=':
+				nodes++
+			}
+		}
+		body = body[i:]
+	}
 }
 
 // responseBuffer collects a response in pieces. Unlike a bytes.Buffer it
@@ -162,8 +230,8 @@ type responseBuffer struct {
 	mem    *requestMemory
 	chunks [][]byte
 	size   int
-	// exhausted is set once the budget refused a piece.
-	exhausted bool
+	// refused is why the budget refused a piece, for refuseMemory.
+	refused error
 }
 
 func (b *responseBuffer) Len() int { return b.size }
@@ -174,9 +242,9 @@ func (b *responseBuffer) Write(p []byte) (int, error) {
 		last := len(b.chunks) - 1
 		if last < 0 || len(b.chunks[last]) == cap(b.chunks[last]) {
 			n := min(max(minBufferChunk, b.size), maxBufferChunk)
-			if !b.mem.reserve(int64(n)) {
-				b.exhausted = true
-				return written, errBudgetExhausted
+			if err := b.mem.reserve(int64(n)); err != nil {
+				b.refused = err
+				return written, err
 			}
 			b.chunks = append(b.chunks, make([]byte, 0, n))
 			last++
@@ -214,6 +282,21 @@ func (b *responseBuffer) discard() {
 	b.chunks, b.size = nil, 0
 }
 
+// refuseMemory answers a request for which requestMemory.reserve returned
+// err. One that would not fit into an idle server either is not told to try
+// again.
+func (h *Handler) refuseMemory(w http.ResponseWriter, version soap.Version, opName string, err error) {
+	h.log.Warn("request refused by a configured limit", "operation", opName,
+		"limit", "Config.MaxBufferedBytes", "value", h.cfg.MaxBufferedBytes, "reason", err.Error())
+	if !errors.Is(err, errBudgetTooSmall) {
+		h.refuseOverload(w, version, opName, "memory_budget")
+		return
+	}
+	h.metrics.IncRequestError(opName, "request_too_large")
+	writeFault(w, version, limitExceededFault(fmt.Sprintf(
+		"the request, with its response, is larger than the %d bytes of memory this server is configured to use", h.cfg.MaxBufferedBytes)))
+}
+
 // refuseOverload answers a request the server has no capacity for at the
 // moment. Every such answer is given here. cause is the one counted:
 // "busy" for a lack of request slots, "memory_budget" for one of memory.
@@ -224,9 +307,5 @@ func (b *responseBuffer) discard() {
 // (§3.1.9), and a client that believes this looks for a poll of its own.
 func (h *Handler) refuseOverload(w http.ResponseWriter, version soap.Version, opName, cause string) {
 	h.metrics.IncRequestError(opName, cause)
-	if cause == "memory_budget" {
-		h.log.Warn("request refused by a configured limit", "operation", opName,
-			"limit", "Config.MaxBufferedBytes", "value", h.cfg.MaxBufferedBytes)
-	}
 	writeFault(w, version, fault(xmlda.ErrOutOfMemory, "the server is at the limit of its capacity; try again later"))
 }

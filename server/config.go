@@ -106,7 +106,8 @@ type Config struct {
 	// It is reserved as it grows, not when a request arrives. A request
 	// that would exceed the budget is answered with an E_OUTOFMEMORY fault,
 	// a warning in the log and the error cause "memory_budget"; the client
-	// can repeat it later. As with MaxResponseBytes, a Write whose response
+	// can repeat it later. One that would exceed it on an idle server is
+	// refused for good, with the cause "request_too_large". As with MaxResponseBytes, a Write whose response
 	// does not fit HAS been carried out.
 	//
 	// The first 128 KiB of each request are free, so that small ones, such

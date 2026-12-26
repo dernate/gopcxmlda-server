@@ -603,8 +603,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
 	body, err := readAccounted(r.Body, r.ContentLength, mem)
-	if errors.Is(err, errBudgetExhausted) {
-		h.refuseOverload(w, apparentVersion(r, body), opName, "memory_budget")
+	if errors.Is(err, errBudgetExhausted) || errors.Is(err, errBudgetTooSmall) {
+		h.refuseMemory(w, apparentVersion(r, body), opName, err)
 		return
 	}
 	if err != nil {
@@ -631,8 +631,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// What decoding takes is reserved at once, before it starts. The
 	// request keeps it to the end, as it does what was decoded.
-	if !mem.reserve(decodeCost(body)) {
-		h.refuseOverload(w, apparentVersion(r, body), opName, "memory_budget")
+	if err := mem.reserve(decodeCost(body)); err != nil {
+		h.refuseMemory(w, apparentVersion(r, body), opName, err)
 		return
 	}
 
@@ -989,8 +989,8 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 		// Before the fault is sent, which a slow client can delay.
 		out.buf.discard()
 	}
-	if out.buf.exhausted {
-		h.refuseOverload(w, version, opName, "memory_budget")
+	if out.buf.refused != nil {
+		h.refuseMemory(w, version, opName, out.buf.refused)
 		return false
 	}
 	if out.exceeded {
