@@ -255,6 +255,28 @@ func TestDockerServer_AllOperations(t *testing.T) {
 		}
 	})
 
+	t.Run("WriteScalarThenReadBack", func(t *testing.T) {
+		const item = "Plant/BuildingA/Line1/Motor1/Speed"
+		crh, cih := newHandles(t, 1)
+		items := []gopcxmlda.TItem{{ItemName: item, Value: gopcxmlda.TValue{Value: 1234.5}}}
+		if _, err := client.Write(ctx, items, &crh, &cih, "", clientOptions()); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+
+		crhRead, cihRead := newHandles(t, 1)
+		got, err := client.Read(ctx, []gopcxmlda.TItem{{ItemName: item}}, &crhRead, &cihRead, "", clientOptions())
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if len(got.Response.ItemList.Items) != 1 {
+			t.Fatalf("got %d items, want 1", len(got.Response.ItemList.Items))
+		}
+		value := got.Response.ItemList.Items[0].Value
+		if value.Type != "double" || value.Value != 1234.5 {
+			t.Errorf("got %s %#v, want double 1234.5", value.Type, value.Value)
+		}
+	})
+
 	t.Run("WriteUnknownItem_ReportsResultID", func(t *testing.T) {
 		crh, cih := newHandles(t, 1)
 		items := []gopcxmlda.TItem{{ItemName: "Plant/NoSuchItem", Value: gopcxmlda.TValue{Value: []bool{true}}}}
