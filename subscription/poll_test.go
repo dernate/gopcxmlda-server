@@ -565,3 +565,57 @@ func TestSampleChanged_DeadbandAppliesToArrays(t *testing.T) {
 		t.Error("an unchanged string array was reported as changed")
 	}
 }
+
+// TestPoll_ArrayWithNaNIsNotAConstantChange: NaN never equals itself, so an
+// array holding one failed analog input used to be delivered as a change on
+// every single poll.
+func TestPoll_ArrayWithNaNIsNotAConstantChange(t *testing.T) {
+	nan := math.NaN()
+	f64 := func(v ...float64) xmlda.Value { return xmlda.NewArrayValue(xmlda.NewFloat64Array(v)) }
+	f32 := func(v ...float32) xmlda.Value { return xmlda.NewArrayValue(xmlda.NewFloat32Array(v)) }
+	for _, tc := range []struct {
+		name     string
+		deadband float64
+		value    func() xmlda.Value // a fresh array per read, as a backend returns it
+		changed  xmlda.Value
+	}{
+		{"double", 0, func() xmlda.Value { return f64(1, nan) }, f64(nan, 1)},
+		{"float", 0, func() xmlda.Value { return f32(1, float32(nan)) }, f32(1, 2)},
+		{"double with deadband", 10, func() xmlda.Value { return f64(1, nan) }, f64(1, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(testEpoch)
+			r := newFakeReader()
+			ref := backend.ItemRef{ItemName: "Analogs"}
+			r.Set(ref, tc.value())
+			m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+			defer shutdownManager(t, m)
+			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{
+				{Ref: ref, RequestedSamplingRate: time.Second, Deadband: tc.deadband},
+			}})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			changes := func() int {
+				t.Helper()
+				got, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
+				if err != nil {
+					t.Fatalf("PolledRefresh: %v", err)
+				}
+				return len(got.Subscriptions)
+			}
+			for range 3 {
+				r.Set(ref, tc.value())
+				fake.Advance(time.Second)
+				if changes() != 0 {
+					t.Fatal("an unchanged array containing NaN was reported as a change")
+				}
+			}
+			r.Set(ref, tc.changed)
+			fake.Advance(time.Second)
+			if changes() != 1 {
+				t.Error("a real change of the array was not reported")
+			}
+		})
+	}
+}
