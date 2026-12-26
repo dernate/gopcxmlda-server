@@ -239,6 +239,9 @@ type writeReply struct {
 	values  []writtenValue
 	// timedOut is what to add to the text of E_TIMEDOUT, if anything.
 	timedOut string
+	// withoutErrors is set where the Errors are not needed, which
+	// Config.ErrorText would be asked for.
+	withoutErrors bool
 }
 
 // response builds the response from what r holds.
@@ -287,6 +290,9 @@ func (r writeReply) response() xmlda.WriteResponse {
 		items[i], codes[i] = iv, resultID
 	}
 	textOf := r.h.errorTextFunc(r.req.Options, r.oc)
+	if r.withoutErrors {
+		textOf = nil
+	}
 	if textOf != nil && r.timedOut != "" {
 		plain := textOf
 		textOf = func(c xmlda.ErrorCode) string {
@@ -333,15 +339,11 @@ func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 			data, err = encodeResponse(h, version, resp)
 		}
 	}
-	if err != nil {
-		// The texts are what remains that has no bound. resultsFit made
-		// sure of the rest.
-		resp.Errors = nil
-		for i := range resp.RItemList.Items {
-			if d := &resp.RItemList.Items[i].DiagnosticInfo; *d != nil {
-				*d = new(string)
-			}
+	for _, reduce := range []func(*xmlda.WriteResponse){dropTexts, dropQualities, h.dropLongCodes} {
+		if err == nil {
+			break
 		}
+		reduce(&resp)
 		data, err = encodeResponse(h, version, resp)
 	}
 	if err != nil {
@@ -354,9 +356,61 @@ func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 	sendResponse(w, version, data)
 }
 
+// The steps in which writeReply.send makes a response smaller. After the last
+// one, what is left of an item is what resultsFit reckoned with.
+
+// dropTexts removes the texts, which have no bound. A DiagnosticInfo that was
+// asked for stays, as the "blank string" of §3.1.6 (p.34).
+func dropTexts(resp *xmlda.WriteResponse) {
+	resp.Errors = nil
+	for i := range resp.RItemList.Items {
+		if d := &resp.RItemList.Items[i].DiagnosticInfo; *d != nil {
+			*d = new(string)
+		}
+	}
+}
+
+// dropQualities leaves each item with its ResultID, like the reply to a Write
+// that asks for no values. The "bad" of a failed item repeats what its code
+// says, and takes three times the space; the nil Value of a write-only item
+// likewise.
+func dropQualities(resp *xmlda.WriteResponse) {
+	for i := range resp.RItemList.Items {
+		iv := &resp.RItemList.Items[i]
+		iv.Value, iv.Quality, iv.Timestamp = nil, nil, nil
+	}
+}
+
+// longestCode is the longest code the reply to a Write is sure to have room
+// for. None of those §3.4.2 (pp. 54-55) lists is longer.
+var longestCode = xmlda.ErrUnknownItemName
+
+// dropLongCodes replaces codes there may be no room for, the vendor's above
+// all, by what they say about the write: E_FAIL or nothing.
+func (h *Handler) dropLongCodes(resp *xmlda.WriteResponse) {
+	replaced := 0
+	for i := range resp.RItemList.Items {
+		id := &resp.RItemList.Items[i].ResultID
+		switch {
+		case id.IsZero(), xmlda.StandardErrorText(*id) != "" && len(id.Local) <= len(longestCode.Local):
+			continue
+		case id.IsSuccess():
+			*id = xmlda.ErrorCode{}
+		default:
+			*id = xmlda.ErrFail
+		}
+		replaced++
+	}
+	if replaced == 0 {
+		return
+	}
+	h.log.Warn("result codes of a Write replaced by E_FAIL or none to stay below the response limit", "items", replaced)
+}
+
 // resultsFit reports whether a response with nothing but the results of the
-// writes stays below Config.MaxResponseBytes. It is asked before anything is
-// written, when the request can still be refused.
+// writes stays below Config.MaxResponseBytes, whichever they are. It is asked
+// before anything is written, when the request can still be refused, and
+// send relies on the answer.
 func (r writeReply) resultsFit(version soap.Version) bool {
 	limit := r.h.cfg.MaxResponseBytes
 	if limit <= 0 {
@@ -365,19 +419,18 @@ func (r writeReply) resultsFit(version soap.Version) bool {
 	// Encoding costs time, so not for a request that is far from the limit.
 	// Escaping makes at most six bytes of one.
 	const perItem, envelope, escaped = 512, 4096, 6
-	size := int64(envelope + escaped*len(r.req.Options.ClientRequestHandle))
+	size := int64(envelope + escaped*(len(r.req.Options.ClientRequestHandle)+len(reviseLocale(r.req.Options.LocaleID, r.oc.status.SupportedLocaleIDs))))
 	for i, it := range r.req.ItemList.Items {
 		size += int64(perItem + escaped*(len(it.ClientItemHandle)+len(r.refs[i].ItemName)+len(r.refs[i].ItemPath)))
 	}
 	if size <= limit {
 		return true
 	}
-	r.results = make([]backend.Result[backend.WriteOutcome], len(r.refs))
-	for i := range r.results {
-		r.results[i].ResultID = xmlda.ErrUnknownItemName // as long as any
-	}
+	r.results = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: longestCode}}, len(r.refs))
+	r.withoutErrors = true
 	resp := r.response()
-	resp.Errors = nil
+	dropTexts(&resp)
+	dropQualities(&resp)
 	_, err := encodeResponse(r.h, version, resp)
 	return !errors.Is(err, errResponseTooLarge)
 }

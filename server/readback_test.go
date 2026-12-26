@@ -381,3 +381,97 @@ func TestWriteOnlyItem_HasANilValue(t *testing.T) {
 		t.Errorf("a Value that was not asked for: %s", raw)
 	}
 }
+
+// longCode is a vendor code far longer than any of the specification's.
+var longCode = xmlda.QName{Space: "http://vendor.example/" + strings.Repeat("n", 300), Local: "_" + strings.Repeat("X", 200)}
+
+// TestHandleWrite_SizeLimitIsSettledBeforeWriting: whatever the backend
+// answers, a request it was given is answered with the result of each item,
+// and only one whose results might not fit is refused.
+func TestHandleWrite_SizeLimitIsSettledBeforeWriting(t *testing.T) {
+	const limit = 10_000
+	vendor := func(prefix string) xmlda.ErrorCode {
+		return xmlda.ErrorCode{QName: xmlda.QName{Space: longCode.Space, Local: prefix + longCode.Local}}
+	}
+	for name, tc := range map[string]struct {
+		code     xmlda.ErrorCode // of the write
+		readBack xmlda.ErrorCode
+		options  string
+		failed   bool
+	}{
+		"written":            {},
+		"standard error":     {code: xmlda.ErrUnknownItemPath, failed: true},
+		"vendor error":       {code: vendor("E"), failed: true},
+		"vendor success":     {code: vendor("S")},
+		"without namespace":  {code: xmlda.ErrorCode{QName: xmlda.QName{Local: "E" + longCode.Local}}, failed: true},
+		"long code of OPC's": {code: xmlda.ErrorCode{QName: xmlda.QName{Space: xmlda.Namespace, Local: "E" + longCode.Local}}, failed: true},
+		"write-only":         {readBack: xmlda.ErrWriteOnly, failed: true},
+		"not readable":       {readBack: xmlda.ErrAccessDenied},
+		"all options": {code: vendor("E"), failed: true,
+			options: `<Options ReturnDiagnosticInfo="true" ReturnItemName="true" ReturnItemPath="true" ReturnItemTime="true" ClientRequestHandle="&lt;&quot;&amp;"/>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wrote := 0
+			be := backend.Backend{Status: newTestStatus(),
+				Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+					wrote += len(items)
+					return slices.Repeat(writeResults{{ResultID: tc.code, DiagnosticInfo: strings.Repeat("d", 50)}}, len(items)), nil
+				}),
+				Reader: funcReader(func(_ context.Context, items []backend.ReadRequestItem) (readResults, error) {
+					return slices.Repeat(readResults{{ResultID: tc.readBack, Value: goodSample(xmlda.NewInt32(1))}}, len(items)), nil
+				})}
+			bounded := newTestHandler(t, be, Config{MaxResponseBytes: limit}, nil)
+			unbounded := newTestHandler(t, be, Config{MaxResponseBytes: -1}, nil)
+			const item = "&amp;&quot;"
+			written, refused := 0, 0
+			for n := 1; n <= 160; n++ {
+				list := `<ItemList ItemPath="P">` + strings.Repeat(writeItem(item, intValue), n) + `</ItemList>`
+				wrote = 0
+				resp := postSOAP(t, bounded, opElement("Write", `ReturnValuesOnReply="true"`, tc.options+list))
+				if wrote == 0 {
+					if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" || !strings.Contains(f.Text, "nothing was written") {
+						t.Fatalf("%d items: not written, and the answer is %+v", n, f)
+					}
+					refused = n
+					break
+				}
+				written = n
+				raw := readBody(t, resp)
+				if len(raw) > limit {
+					t.Fatalf("%d items: %d bytes", n, len(raw))
+				}
+				items := decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items
+				if len(items) != n {
+					t.Fatalf("%d items written and %d reported", n, len(items))
+				}
+				for _, iv := range items {
+					if iv.ResultID.IsError() != tc.failed || iv.ClientItemHandle != `&"` {
+						t.Fatalf("%d items: got %+v, want a failure: %v", n, iv, tc.failed)
+					}
+				}
+			}
+			if refused == 0 {
+				t.Fatal("no number of items is refused")
+			}
+
+			// The boundary is where the results alone, with a code for each
+			// item, reach the limit.
+			be.Writer = outcomeWriter{backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrUnknownItemName}}
+			unbounded.backend = be
+			smallest := func(n int) int {
+				list := `<ItemList ItemPath="P">` + strings.Repeat(writeItem(item, intValue), n) + `</ItemList>`
+				raw := readBody(t, postSOAP(t, unbounded, opElement("Write", "", strings.Replace(tc.options+list, "<Options ", `<Options ReturnErrorText="false" `, 1))))
+				if tc.options == "" {
+					raw = readBody(t, postSOAP(t, unbounded, opElement("Write", "", `<Options ReturnErrorText="false"/>`+list)))
+				}
+				return len(strings.ReplaceAll(raw, `<Quality xsi:type="opc:OPCQuality" QualityField="bad" LimitField="none"></Quality>`, ""))
+			}
+			if a, b := smallest(written), smallest(refused); a > limit || b <= limit {
+				t.Errorf("%d items written and %d refused, whose results take up to %d and %d bytes", written, refused, a, b)
+			}
+			if tc.options == "" && written < 60 {
+				t.Errorf("only %d items accepted", written)
+			}
+		})
+	}
+}
