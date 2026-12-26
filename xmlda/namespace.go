@@ -58,12 +58,23 @@ type QName struct {
 func (q QName) IsZero() bool { return q.Space == "" && q.Local == "" }
 
 // String returns a Clark-notation representation ("{space}local") suitable
-// for logging and error messages. It is never used for equality checks.
+// for logging and error messages. It is never used for equality checks: a
+// namespace of more than 256 bytes is shortened, because one declaration in
+// a request can turn up in the message about each of its items.
 func (q QName) String() string {
 	if q.Space == "" {
 		return q.Local
 	}
-	return "{" + q.Space + "}" + q.Local
+	return "{" + shortened(q.Space) + "}" + q.Local
+}
+
+// shortened returns the beginning of s, of at most 256 bytes.
+func shortened(s string) string {
+	const limit = 256
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "..."
 }
 
 // prefixScope is one decoded document's namespace-prefix context, used

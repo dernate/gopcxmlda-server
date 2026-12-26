@@ -72,9 +72,14 @@ type Config struct {
 	//
 	// Zero applies the built-in default (1024); a negative value
 	// explicitly requests no limit, neither on namespace URIs nor on the
-	// rest. That is for trusted clients only: a request can then use a URI
-	// of megabytes any number of times, at the price of that many bytes of
-	// memory and time each.
+	// rest. That is for trusted clients only. What one request can make of
+	// this server's memory stays bounded by the other limits: its strings
+	// are held once however often it uses them, so by MaxRequestBodyBytes;
+	// diagnostic texts shorten a namespace; and what a reply repeats counts
+	// towards MaxResponseBytes and MaxBufferedBytes. No longer bounded are
+	// the time this server and the backend spend on a string of megabytes,
+	// once per item that uses it, and what a subscription keeps of its request, up to
+	// MaxRequestBodyBytes for each of MaxConcurrentSubscriptions.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
 	// while it is being encoded into memory: a reply that would exceed it

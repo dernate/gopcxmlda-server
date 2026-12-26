@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"unicode/utf8"
+	"unique"
 
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -157,12 +157,13 @@ func (h *Handler) valueNamesFit(v xmlda.Value) bool {
 // ownedQName returns a copy of q for a subscription to keep. A decoded
 // name is a slice of the attribute value it was read from, and so would
 // keep that alive: a megabyte of prefix or white space for a type name of
-// three letters.
+// three letters. Equal names share one copy, or each item of a request
+// would have its own of a namespace that the request contains once.
 func ownedQName(q *xmlda.QName) *xmlda.QName {
 	if q == nil {
 		return nil
 	}
-	return &xmlda.QName{Space: strings.Clone(q.Space), Local: strings.Clone(q.Local)}
+	return &xmlda.QName{Space: unique.Make(q.Space).Value(), Local: unique.Make(q.Local).Value()}
 }
 
 func (h *Handler) overlongItemField(field string, code xmlda.ErrorCode) error {

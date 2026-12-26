@@ -88,10 +88,16 @@ type QName struct {
 // IsZero reports whether q is the zero QName.
 func (q QName) IsZero() bool { return q.Space == "" && q.Local == "" }
 
-// String returns a Clark-notation representation, for logging.
+// String returns a Clark-notation representation, for logging. A namespace
+// of more than 256 bytes is shortened, because one declaration in an
+// envelope can turn up in the message about each of its header blocks.
 func (q QName) String() string {
-	if q.Space == "" {
+	const limit = 256
+	switch {
+	case q.Space == "":
 		return q.Local
+	case len(q.Space) > limit:
+		return "{" + strings.ToValidUTF8(q.Space[:limit], "") + "...}" + q.Local
 	}
 	return "{" + q.Space + "}" + q.Local
 }
