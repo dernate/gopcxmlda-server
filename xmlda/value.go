@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -289,6 +290,12 @@ func (v Value) IsValid() bool { return !v.typeName.IsZero() }
 // only supported way to compare two Values — their fields are
 // unexported specifically so callers cannot depend on their internal
 // representation, only on typed accessors and this method.
+//
+// Two values of a type this package does not know are equal if their content
+// has the same bytes and the prefixes of the names in it stand for the same
+// namespaces. The same content written with another prefix is therefore a
+// different value. What a prefix within text stands for is not compared: only
+// the vendor's type tells that it is one, and RawValue does not record it.
 func (v Value) Equal(other Value) bool {
 	if v.kind != other.kind || v.typ != other.typ || v.isNil != other.isNil {
 		return false
@@ -297,7 +304,11 @@ func (v Value) Equal(other Value) bool {
 	case KindArray:
 		return v.array.equal(other.array)
 	case KindUnknown:
-		return v.typeName == other.typeName && bytes.Equal(v.raw.InnerXML, other.raw.InnerXML)
+		// The bytes mean the same only with the same namespaces for their
+		// prefixes. Namespaces has the bindings the content uses from
+		// around it, and no others; its own declarations are in the bytes.
+		return v.typeName == other.typeName && bytes.Equal(v.raw.InnerXML, other.raw.InnerXML) &&
+			maps.Equal(v.raw.Namespaces, other.raw.Namespaces)
 	case KindQuality:
 		// Compared through the accessors, not field by field: OPCQuality
 		// holds its enum fields as pointers so an absent attribute is

@@ -299,3 +299,40 @@ func FuzzRawValue(f *testing.F) {
 		}
 	})
 }
+
+// TestRawValue_EqualIncludesNamespaces: the same bytes are another value if
+// a prefix in them stands for another namespace.
+func TestRawValue_EqualIncludesNamespaces(t *testing.T) {
+	decode := func(attrs, content string) Value {
+		iv := decodeVendorItem(t, vendorItem(attrs, content))
+		if iv.DecodeErr != nil {
+			t.Fatal(iv.DecodeErr)
+		}
+		return *iv.Value
+	}
+	const used, attr, typed, plain = `<p:a/>`, `<a xmlns="" p:b="1"/>`, `<a xmlns="" xsi:type="p:T"/>`, `<a/>`
+	for name, tc := range map[string]struct {
+		a, b Value
+		want bool
+	}{
+		"same binding":               {decode(`xmlns:p="urn:1"`, used), decode(`xmlns:p="urn:1"`, used), true},
+		"prefix of an element":       {decode(`xmlns:p="urn:1"`, used), decode(`xmlns:p="urn:2"`, used), false},
+		"prefix of an attribute":     {decode(`xmlns:p="urn:1"`, attr), decode(`xmlns:p="urn:2"`, attr), false},
+		"prefix in xsi:type":         {decode(`xmlns:p="urn:1"`, typed), decode(`xmlns:p="urn:2"`, typed), false},
+		"default namespace":          {decode(`xmlns="urn:1"`, plain), decode(`xmlns="urn:2"`, plain), false},
+		"default namespace and none": {decode(`xmlns="urn:1"`, plain), decode(``, plain), false},
+		"no default namespace":       {decode(``, plain), decode(`xmlns=""`, plain), true},
+		"binding that is not used":   {decode(`xmlns:p="urn:1"`, plain), decode(`xmlns:p="urn:2"`, plain), true},
+		"declared inside":            {decode(`xmlns:p="urn:1"`, `<p:a xmlns:p="urn:3"/>`), decode(``, `<p:a xmlns:p="urn:3"/>`), true},
+		"text only":                  {decode(``, "x"), decode(`xmlns:p="urn:2"`, "x"), true},
+		"in an array": {NewArrayValue(NewAnyArray([]Value{decode(`xmlns:p="urn:1"`, used)})),
+			NewArrayValue(NewAnyArray([]Value{decode(`xmlns:p="urn:2"`, used)})), false},
+	} {
+		if got := tc.a.Equal(tc.b); got != tc.want {
+			t.Errorf("%s: Equal = %v, want %v", name, got, tc.want)
+		}
+		if got := tc.b.Equal(tc.a); got != tc.want {
+			t.Errorf("%s, reversed: Equal = %v, want %v", name, got, tc.want)
+		}
+	}
+}
