@@ -23,8 +23,10 @@ import (
 // MaxConcurrentRequests, and one that no longer reads would keep them, see
 // Config.ResponseWriteTimeout.
 //
-// The fields must be set before Start or Serve is called and not be
-// changed afterwards.
+// A Server serves once: one call of Start or Serve, on one listener, until
+// Shutdown. That call reads the fields below; changing them later has no
+// effect, and doing so while it is being made is a data race. To serve on
+// several listeners, use several http.Servers with the one Handler.
 type Server struct {
 	// TLSConfig, if not nil, makes Start and Serve speak HTTPS. It needs a
 	// certificate (Certificates, GetCertificate or GetConfigForClient). To
@@ -32,8 +34,8 @@ type Server struct {
 	// ClientAuth; Middleware then finds it in http.Request.TLS.
 	TLSConfig *tls.Config
 
-	// Middleware, if not nil, is called once, with the Handler, and what it
-	// returns serves all requests. It is the place for authentication, and
+	// Middleware, if not nil, is called when the server starts, with the
+	// Handler, and what it returns serves all requests. It is the place for authentication, and
 	// for a mux if this server is to answer on more than one path:
 	//
 	//	srv.Middleware = func(opc http.Handler) http.Handler {
@@ -71,9 +73,12 @@ type Server struct {
 	httpServer *http.Server
 	handler    *Handler
 
-	prepareOnce sync.Once
-	prepareErr  error
+	mu      sync.Mutex
+	started bool // guarded by mu
 }
+
+// errStarted is returned by every call of Start and Serve but the first.
+var errStarted = errors.New("server: Start or Serve has been called before; a Server serves only once")
 
 // NewServer constructs a Server listening on addr, in the form
 // http.Server.Addr takes: "127.0.0.1:8080" accepts connections from the
@@ -140,51 +145,81 @@ func (s *Server) Stats() Stats { return s.handler.Stats() }
 // server stops (typically via Shutdown) or a listener error occurs. A
 // graceful Shutdown is reported as a nil error, not http.ErrServerClosed;
 // Start then returns at once, while Shutdown may still be waiting for
-// requests to finish.
+// requests to finish. If Shutdown was called first, Start returns nil
+// without listening.
+//
+// A call after or beside another one of Start or Serve returns an error and
+// does nothing to the server that runs. Only if the earlier call failed
+// before it served, because the address was in use or a field unusable, can
+// it be repeated.
 func (s *Server) Start() error {
-	if err := s.prepare(); err != nil {
-		return err
-	}
-	if s.httpServer.TLSConfig != nil {
-		return closedIsNil(s.httpServer.ListenAndServeTLS("", ""))
-	}
-	return closedIsNil(s.httpServer.ListenAndServe())
+	return s.serve(func() (net.Listener, error) {
+		addr := s.httpServer.Addr
+		if addr == "" {
+			// What net/http makes of it.
+			addr = ":http"
+			if s.TLSConfig != nil {
+				addr = ":https"
+			}
+		}
+		return (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
+	})
 }
 
 // Serve is Start on a listener the caller created, such as one on a port
 // chosen by the system or one passed on by a service manager. The address
 // given to NewServer is not used. If TLSConfig is set, ln must be a plain
-// listener, not one of crypto/tls. Serve closes ln.
+// listener, not one of crypto/tls. Serve closes ln, also when it returns an
+// error.
 func (s *Server) Serve(ln net.Listener) error {
-	if err := s.prepare(); err != nil {
-		_ = ln.Close()
-		return err
+	defer func() { _ = ln.Close() }()
+	return s.serve(func() (net.Listener, error) { return ln, nil })
+}
+
+func (s *Server) serve(listen func() (net.Listener, error)) error {
+	useTLS, ln, err := s.begin(listen)
+	if err != nil {
+		return closedIsNil(err)
 	}
-	if s.httpServer.TLSConfig != nil {
+	// Not by httpServer.TLSConfig: net/http may set that itself.
+	if useTLS {
 		return closedIsNil(s.httpServer.ServeTLS(ln, "", ""))
 	}
 	return closedIsNil(s.httpServer.Serve(ln))
 }
 
-// prepare applies the exported fields.
-func (s *Server) prepare() error {
-	s.prepareOnce.Do(func() {
-		if c := s.TLSConfig; c != nil {
-			if len(c.Certificates) == 0 && c.GetCertificate == nil && c.GetConfigForClient == nil {
-				s.prepareErr = errors.New("server: Server.TLSConfig has no certificate")
-				return
-			}
-			s.httpServer.TLSConfig = http1Config(c)
+// begin makes the one start a Server has: it applies the exported fields
+// and listens. The start is not used up if that fails.
+func (s *Server) begin(listen func() (net.Listener, error)) (useTLS bool, ln net.Listener, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started {
+		return false, nil, errStarted
+	}
+	if s.handler.shuttingDown.Load() {
+		s.started = true
+		return false, nil, http.ErrServerClosed
+	}
+	var tlsConfig *tls.Config
+	if c := s.TLSConfig; c != nil {
+		if len(c.Certificates) == 0 && c.GetCertificate == nil && c.GetConfigForClient == nil {
+			return false, nil, errors.New("server: Server.TLSConfig has no certificate")
 		}
-		if s.Middleware != nil {
-			s.httpServer.Handler = s.Middleware(s.handler)
-			if s.httpServer.Handler == nil {
-				// net/http would serve http.DefaultServeMux.
-				s.prepareErr = errors.New("server: Server.Middleware returned no handler")
-			}
+		tlsConfig = http1Config(c)
+	}
+	var handler http.Handler = s.handler
+	if s.Middleware != nil {
+		if handler = s.Middleware(s.handler); handler == nil {
+			// net/http would serve http.DefaultServeMux.
+			return false, nil, errors.New("server: Server.Middleware returned no handler")
 		}
-	})
-	return s.prepareErr
+	}
+	if ln, err = listen(); err != nil {
+		return false, nil, err
+	}
+	s.httpServer.TLSConfig, s.httpServer.Handler = tlsConfig, handler
+	s.started = true
+	return tlsConfig != nil, ln, nil
 }
 
 // http1Config returns a copy of c that never agrees on HTTP/2 with a client.
@@ -221,6 +256,9 @@ func closedIsNil(err error) error {
 // in-flight handlers, so shutdown does not hang for the duration of a
 // client's requested Hold+Wait window. See
 // docs/architecture/subscription-model.md.
+//
+// It may be called more than once, also concurrently. A Server that was
+// shut down cannot be started again.
 //
 // When ctx ends first, the connections still open are closed, whatever is
 // happening on them, and the error is that of ctx.
