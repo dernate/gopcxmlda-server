@@ -53,11 +53,6 @@ func newTestServer(t *testing.T) (*gopcxmlda.Server, *memorybackend.Backend) {
 	if err != nil {
 		t.Fatalf("url.Parse: %v", err)
 	}
-	// Timeout must be set explicitly: gopcxmlda.Server's zero value causes
-	// its internal send() to substitute a literal 10 (time.Duration(10) is
-	// 10 *nanoseconds*, not 10 seconds — confirmed by reading
-	// github.com/dernate/gopcxmlda's client_helper.go — every request would
-	// then time out almost instantly).
 	client := &gopcxmlda.Server{Url: u, LocaleID: "en-US", Timeout: 10 * time.Second}
 	return client, be
 }
@@ -74,10 +69,8 @@ func newTestServer(t *testing.T) (*gopcxmlda.Server, *memorybackend.Backend) {
 // "ReturnItemName" — it is an unknown attribute, silently ignored, and
 // the option falls back to its false default. TestRealClient_RequestOptionsAreCaseSensitive pins that down.
 //
-// It returns a fresh map on every call rather than exposing one shared
-// value: the reference client writes ClientRequestHandle into the map it
-// is handed, so a single map shared across concurrent calls is a data
-// race.
+// It returns a fresh map on every call, so that a caller can change its
+// copy without affecting anyone else.
 func clientOptions() map[string]any {
 	return map[string]any{
 		"ReturnItemTime": true,
@@ -183,23 +176,12 @@ func TestRealClient_ReadInitialValue(t *testing.T) {
 	}
 }
 
-// TestRealClient_WriteScalar_TypeNamespaceMismatch documents a real
-// interoperability finding, found by reading the client's source and
-// confirmed here by actually running it: github.com/dernate/gopcxmlda's
-// Write path builds a scalar Value's xsi:type as "<opc-ns-prefix>:<xsd
-// type local name>" (e.g. xsi:type="ns0:boolean", ns0 bound to the OPC
-// XML-DA namespace) instead of the specification's xsi:type="xsd:boolean"
-// (XSD namespace) — see getOpcXmlDaType/buildWriteItems in the client's
-// client_helper.go/types_helper.go. This library resolves xsi:type by
-// namespace URI, not by local name alone (ADR-004), so it correctly
-// treats this as an unrecognized type (Kind: Unknown, per ADR-003) rather
-// than crashing or guessing — but the practical effect is that a scalar
-// value written by this client is stored as an opaque, uninterpreted
-// blob, not as a typed boolean. Array values are unaffected (see the next
-// test): the client happens to use the OPC namespace prefix for
-// "ArrayOfX" names too, which is where the specification actually expects
-// them.
-func TestRealClient_WriteScalar_TypeNamespaceMismatch(t *testing.T) {
+// TestRealClient_WriteScalar_DecodesCorrectly confirms that a scalar value
+// written by the real client arrives typed. The client names it
+// xsi:type="xsd:boolean"; this library resolves xsi:type by namespace URI,
+// not by local name alone (ADR-004), so anything else would be stored as
+// an uninterpreted blob (Kind: Unknown, ADR-003).
+func TestRealClient_WriteScalar_DecodesCorrectly(t *testing.T) {
 	client, be := newTestServer(t)
 	crh, cih := newHandles(t, 1)
 
@@ -209,10 +191,8 @@ func TestRealClient_WriteScalar_TypeNamespaceMismatch(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 
-	// Verify what actually landed, via this library's own (already
-	// extensively tested) Read path rather than the same client's Read —
-	// isolates whether the value was stored as a proper bool or as the
-	// unrecognized-type blob the source analysis above predicts.
+	// Verify what actually landed via the backend rather than the same
+	// client's Read, so a symmetric encode/decode mistake cannot hide.
 	got, err := be.Read(context.Background(), []backend.ReadRequestItem{{Ref: backend.ItemRef{ItemName: "Demo/Switch"}}})
 	if err != nil {
 		t.Fatalf("backend.Read: %v", err)
@@ -221,27 +201,19 @@ func TestRealClient_WriteScalar_TypeNamespaceMismatch(t *testing.T) {
 		t.Fatalf("got %d results, want 1", len(got))
 	}
 	v := got[0].Value.Value
-	if v.Kind() == xmlda.KindUnknown {
-		t.Logf("confirmed: real client's scalar Write decoded as Kind=Unknown, TypeName=%s, raw=%q — "+
-			"the client's known xsi:type namespace mismatch, not a bug in this server", v.TypeName(), func() string {
-			raw, _ := v.Raw()
-			return string(raw.InnerXML)
-		}())
-		return
-	}
-	// If a future client release fixes this, the value should now be a
-	// proper bool — update this test rather than leaving it stale.
 	b, err := v.Bool()
 	if err != nil {
-		t.Fatalf("value decoded as Kind=%s, neither Unknown (documented finding) nor a proper bool: %v", v.Kind(), err)
+		t.Fatalf("value decoded as Kind=%s, want a bool: %v", v.Kind(), err)
 	}
-	t.Logf("client's scalar Write now decodes as a proper bool (%v) — the documented namespace mismatch appears fixed upstream", b)
+	if !b {
+		t.Fatalf("got Switch=%v, want true (the value written)", b)
+	}
 }
 
-// TestRealClient_WriteArray_DecodesCorrectly confirms the control case for
-// the finding above: an array value's xsi:type ("ArrayOfInt" etc.) is
-// correctly placed in the OPC XML-DA namespace by the client (matching
-// the specification), so it decodes as a proper typed array.
+// TestRealClient_WriteArray_DecodesCorrectly is the array counterpart: an
+// array value's xsi:type ("ArrayOfInt" etc.) is in the OPC XML-DA
+// namespace, matching the specification, so it decodes as a proper typed
+// array.
 func TestRealClient_WriteArray_DecodesCorrectly(t *testing.T) {
 	client, be := newTestServer(t)
 	crh, cih := newHandles(t, 1)
@@ -432,14 +404,9 @@ func TestRealClient_RequestOptionsAreCaseSensitive(t *testing.T) {
 	})
 }
 
-// TestRealClient_SubscriptionCancel documents a second real
-// interoperability finding: github.com/dernate/gopcxmlda's
-// SubscriptionCancel unconditionally returns (true, nil) — its last
-// statement ignores the accumulated errReturn entirely (confirmed by
-// reading client.go). Independently of that client-side quirk, this test
-// verifies this server's actual SubscriptionCancel behavior by polling
-// the same handle again afterward and confirming the server now reports
-// it invalid.
+// TestRealClient_SubscriptionCancel cancels a subscription and, since a
+// cancel that merely reports success proves little, polls the same handle
+// again to confirm the server now reports it invalid.
 func TestRealClient_SubscriptionCancel(t *testing.T) {
 	client, _ := newTestServer(t)
 	crh, cih := newHandles(t, 1)
@@ -460,7 +427,7 @@ func TestRealClient_SubscriptionCancel(t *testing.T) {
 		t.Fatalf("SubscriptionCancel: %v", err)
 	}
 	if !ok {
-		t.Fatalf("SubscriptionCancel reported failure — if this ever happens, the client's own success-swallowing bug (see doc comment) no longer applies and this assertion is now meaningful")
+		t.Fatalf("SubscriptionCancel reported failure")
 	}
 
 	crh3, _ := newHandles(t, 0)

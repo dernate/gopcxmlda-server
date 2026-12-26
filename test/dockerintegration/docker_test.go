@@ -93,9 +93,6 @@ func newDockerServerWithContainer(t *testing.T) (*gopcxmlda.Server, testcontaine
 	if err != nil {
 		t.Fatalf("url.Parse: %v", err)
 	}
-	// Timeout must be set explicitly — see test/clientintegration's
-	// identical note: gopcxmlda.Server's zero value makes every request
-	// time out almost instantly (10 nanoseconds, not 10 seconds).
 	return &gopcxmlda.Server{Url: u, LocaleID: "en-US", Timeout: 10 * time.Second}, container
 }
 
@@ -111,10 +108,8 @@ func newDockerServerWithContainer(t *testing.T) (*gopcxmlda.Server, testcontaine
 // "ReturnItemName" — it is an unknown attribute, silently ignored, and
 // the option falls back to its false default. test/clientintegration's TestRealClient_RequestOptionsAreCaseSensitive pins that down.
 //
-// It returns a fresh map on every call rather than exposing one shared
-// value: the reference client writes ClientRequestHandle into the map it
-// is handed, so a single map shared across concurrent calls is a data
-// race.
+// It returns a fresh map on every call, so that a caller can change its
+// copy without affecting anyone else.
 func clientOptions() map[string]any {
 	return map[string]any{
 		"ReturnItemTime": true,
@@ -229,12 +224,7 @@ func TestDockerServer_AllOperations(t *testing.T) {
 	})
 
 	t.Run("WriteThenReadBack", func(t *testing.T) {
-		// See test/clientintegration's documented finding: the real
-		// client's array-typed Write payloads decode correctly (unlike
-		// its scalar Writes, which hit a known client-side xsi:type
-		// namespace mismatch), so this uses an array to actually observe
-		// a genuine value change end to end rather than an opaque-blob
-		// write.
+		// An array value changed end to end over real HTTP.
 		//
 		// The target is the ArrayOfInt item, not the scalar Speed. It
 		// used to be Speed, and passed only because the fixture stored

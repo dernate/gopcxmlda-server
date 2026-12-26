@@ -70,14 +70,11 @@ func soakDuration(t *testing.T) time.Duration {
 	return d
 }
 
-// soakClient returns an independent client value for one worker. The
-// reference client stores no per-request state, but it does write to
-// Server.Timeout when it is zero and it mutates the options map it is
-// handed, so each concurrent worker gets its own Server value and every
-// call below gets a freshly allocated options map.
+// soakClient returns an independent client for one worker, with its own
+// HTTP client and connection pool. A gopcxmlda.Server must not be copied
+// (it holds a mutex), so the fields that configure it are carried over.
 func soakClient(base *gopcxmlda.Server) *gopcxmlda.Server {
-	c := *base
-	return &c
+	return &gopcxmlda.Server{Url: base.Url, LocaleID: base.LocaleID, Timeout: base.Timeout}
 }
 
 // soakLog collects failures from worker goroutines, which must not call
@@ -278,14 +275,10 @@ func TestDockerServer_SteadyState(t *testing.T) {
 	// Level and Sensors items), so the value read back must match the
 	// value just written, every time, for the whole window.
 	//
-	// The item is the ArrayOfInt one, and the payload is an array, for
-	// the reason WriteThenReadBack documents: the reference client's
-	// scalar Write payloads carry an xsi:type this server cannot resolve,
-	// so a scalar round trip here would be measuring that client bug
-	// rather than the server. This used to write the same array into the
-	// scalar Motor1/Speed, which worked only while the fixture stored
-	// whatever arrived; now that each item has one canonical type, that
-	// is the E_BADTYPE it always should have been.
+	// The item is the ArrayOfInt one, and the payload is an array, matching
+	// WriteThenReadBack. Writing an array into the scalar Motor1/Speed, as
+	// this once did, is an E_BADTYPE now that each item has one canonical
+	// type.
 	wg.Go(func() {
 		c := soakClient(client)
 		const item = "Plant/BuildingB/Tank1/Setpoints"

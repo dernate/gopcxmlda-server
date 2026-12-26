@@ -5,7 +5,7 @@ go 1.26.7
 replace github.com/dernate/gopcxmlda-server => ../..
 
 require (
-	github.com/dernate/gopcxmlda v1.1.4
+	github.com/dernate/gopcxmlda v1.4.0
 	github.com/dernate/gopcxmlda-server v0.0.0-20260823180928-6b76ba3b3bf2
 	github.com/testcontainers/testcontainers-go v0.44.0
 )
