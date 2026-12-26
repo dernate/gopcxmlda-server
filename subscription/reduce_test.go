@@ -78,3 +78,38 @@ func TestReduce_SharesTheRoom(t *testing.T) {
 		}
 	}
 }
+
+// TestReduce_CountsTheMark: S_DATAQUEUEOVERFLOW takes room in the reply too.
+func TestReduce_CountsTheMark(t *testing.T) {
+	it := &itemState{}
+	res := RefreshResult{Subscriptions: []RefreshSubscriptionResult{{Items: []RefreshItemResult{{item: it}, {item: it}, {item: it}}}}}
+	size := func(e RefreshItemResult) int64 {
+		if e.ResultID == xmlda.SuccessDataQueueOverflow {
+			return 6
+		}
+		return 1
+	}
+	if !res.Reduce(7, size) {
+		t.Fatal("nothing was left out")
+	}
+	total := int64(0)
+	for _, e := range res.Subscriptions[0].Items {
+		total += size(e)
+	}
+	if total != 7 {
+		t.Errorf("the entries kept take %d, want the 7 there is room for", total)
+	}
+}
+
+// TestReduce_MarksOnce: an item whose buffer has overflowed already is
+// marked, not necessarily on its oldest entry, and keeps that mark.
+func TestReduce_MarksOnce(t *testing.T) {
+	it := &itemState{}
+	res := RefreshResult{Subscriptions: []RefreshSubscriptionResult{{Items: []RefreshItemResult{
+		{item: it, ResultID: xmlda.ErrAccessDenied}, {item: it, ResultID: xmlda.ErrTimedOut}, {item: it, ResultID: xmlda.SuccessDataQueueOverflow}, {item: it}}}}}
+	res.Reduce(3, func(RefreshItemResult) int64 { return 1 })
+	got := res.Subscriptions[0].Items
+	if len(got) != 3 || got[0].ResultID != xmlda.ErrTimedOut || got[1].ResultID != xmlda.SuccessDataQueueOverflow || !got[2].ResultID.IsZero() {
+		t.Errorf("got %+v, want the last three as they were", got)
+	}
+}

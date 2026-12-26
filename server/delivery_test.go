@@ -301,3 +301,23 @@ func TestAnswerFetch_ReleasesTheLockFirst(t *testing.T) {
 	}
 	<-done
 }
+
+// TestPolledRefresh_FaultKeepsTheSubscription: a client whose refreshes are
+// refused for their size is still there, and has been told what to do.
+func TestPolledRefresh_FaultKeepsTheSubscription(t *testing.T) {
+	fake, r := clocktest.New(testEpoch), newTestReader()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+		Config{ReapInterval: time.Second, ReapGraceMultiplier: 1, MaxResponseBytes: 4000}, fake)
+	handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
+		`ReturnValuesOnReply="true" SubscriptionPingRate="5000"`, `<ItemList><Items ItemName="A"/></ItemList>`))).ServerSubHandle
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(strings.Repeat("v", 5000)))
+	for range 5 {
+		for range 3 {
+			fake.Advance(time.Second)
+		}
+		if f := decodeFault(t, postSOAP(t, h, refreshBody("true", handle))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+			t.Fatalf("got %+v, want E_OUTOFMEMORY", f)
+		}
+	}
+}
