@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 )
 
@@ -15,6 +16,12 @@ import (
 // Applications that already have an http.Server or need control over more
 // of it than the fields below can instead call New directly and mount the
 // resulting Handler wherever they choose.
+//
+// It speaks HTTP/1.1 only, as OPC XML-DA clients do, whatever TLSConfig
+// names in NextProtos. The limits of Config are made for one request at a
+// time on a connection: with HTTP/2 a few connections can take up all of
+// MaxConcurrentRequests, and one that no longer reads would keep them, see
+// Config.ResponseWriteTimeout.
 //
 // The fields must be set before Start or Serve is called and not be
 // changed afterwards.
@@ -78,9 +85,12 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
 	return &Server{
 		httpServer: &http.Server{
 			Addr:              addr,
+			Protocols:         &protocols,
 			Handler:           h,
 			ReadHeaderTimeout: h.cfg.ReadHeaderTimeout,
 			ReadTimeout:       h.cfg.ReadTimeout,
@@ -164,8 +174,7 @@ func (s *Server) prepare() error {
 				s.prepareErr = errors.New("server: Server.TLSConfig has no certificate")
 				return
 			}
-			// net/http adds its protocols to the config it is given.
-			s.httpServer.TLSConfig = c.Clone()
+			s.httpServer.TLSConfig = http1Config(c)
 		}
 		if s.Middleware != nil {
 			s.httpServer.Handler = s.Middleware(s.handler)
@@ -176,6 +185,27 @@ func (s *Server) prepare() error {
 		}
 	})
 	return s.prepareErr
+}
+
+// http1Config returns a copy of c that never agrees on HTTP/2 with a client.
+// For c itself, net/http sees to that (http.Server.Protocols), but not for
+// what GetConfigForClient returns: a client would be told that it can speak
+// HTTP/2 and then be disconnected.
+func http1Config(c *tls.Config) *tls.Config {
+	c = c.Clone()
+	if choose := c.GetConfigForClient; choose != nil {
+		c.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			chosen, err := choose(hello)
+			if err != nil || chosen == nil || !slices.Contains(chosen.NextProtos, "h2") {
+				return chosen, err
+			}
+			chosen = chosen.Clone()
+			chosen.NextProtos = append(slices.DeleteFunc(slices.Clone(chosen.NextProtos),
+				func(p string) bool { return p == "h2" || p == "http/1.1" }), "http/1.1")
+			return chosen, nil
+		}
+	}
+	return c
 }
 
 func closedIsNil(err error) error {

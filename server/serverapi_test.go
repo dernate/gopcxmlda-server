@@ -95,8 +95,8 @@ func TestServer_TLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.ProtoMajor != 2 {
-		t.Errorf("served over %s, want HTTP/2", resp.Proto)
+	if resp.ProtoMajor != 1 {
+		t.Errorf("served over %s, want HTTP/1.1", resp.Proto)
 	}
 	handle := decodeResponseBody[xmlda.SubscribeResponse](t, resp).ServerSubHandle
 

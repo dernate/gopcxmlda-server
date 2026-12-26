@@ -436,6 +436,14 @@ type Config struct {
 	// (net.TCPConn.SetWriteBuffer). With the buffer Linux chooses, of up to
 	// 4 MiB, a client needs more than twice the rate.
 	//
+	// All of this is about HTTP/1.1, the only version Server speaks. Over
+	// HTTP/2 this timeout does not free the slots of a client that has
+	// stopped reading its connection: net/http ends the response, but then
+	// waits without limit to tell the client. An application whose own
+	// http.Server offers HTTP/2, the default with TLS, has to set
+	// http.HTTP2Config.WriteByteTimeout there, to this same value, or
+	// switch HTTP/2 off with http.Server.Protocols.
+	//
 	// Raise it for clients on links slower than that. Zero applies the
 	// built-in default (30s); a negative value sets no deadline.
 	ResponseWriteTimeout time.Duration

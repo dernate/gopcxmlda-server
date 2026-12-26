@@ -116,7 +116,7 @@ func TestConfig_Contradictions(t *testing.T) {
 
 // TestLongPoll_OutlastsEveryTimeout shows why no timeout is checked against
 // MaxPolledRefreshWait: none of them runs while a poll waits, whatever
-// combination is configured and in both versions of HTTP.
+// combination is configured, with and without TLS.
 func TestLongPoll_OutlastsEveryTimeout(t *testing.T) {
 	const short, wait = time.Second, 3 * time.Second
 	cert, pool := testCertificate(t)

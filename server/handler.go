@@ -29,6 +29,13 @@ import (
 )
 
 // Handler is an http.Handler implementing the OPC XML-DA SOAP endpoint.
+//
+// Server is the simplest way to serve it. An application that mounts it in
+// an http.Server of its own has to provide what Server does beside: the
+// timeouts for headers and idle connections (Config.ReadHeaderTimeout,
+// Config.IdleTimeout), and what Config.ResponseWriteTimeout says about the
+// send buffer and HTTP/2, which net/http offers over TLS unless
+// http.Server.Protocols says otherwise.
 type Handler struct {
 	cfg     Config
 	backend backend.Backend
