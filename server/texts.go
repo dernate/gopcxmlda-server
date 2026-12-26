@@ -15,13 +15,27 @@ import (
 // "for each OPCError there will be a Text element" (§3.1.9, p.37).
 func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
 	builtIn := builtInText(code)
-	if h.cfg.ErrorText != nil {
-		if text := h.cfg.ErrorText(code, locale); text != "" && text != builtIn {
-			return text
-		}
+	if text := h.hookText(code, locale); text != "" && text != builtIn {
+		return text
 	}
 	h.noteUntranslated(locale)
 	return builtIn
+}
+
+// hookText returns what Config.ErrorText answers, and "" if there is none or
+// it panics: a missing text must not change what a response reports, least of
+// all that of a Write, which has taken effect by then.
+func (h *Handler) hookText(code xmlda.ErrorCode, locale string) (text string) {
+	if h.cfg.ErrorText == nil {
+		return ""
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			h.logPanic("Config.ErrorText", rec)
+			text = ""
+		}
+	}()
+	return h.cfg.ErrorText(code, locale)
 }
 
 // builtInText is the English text for code, whatever code it is.
@@ -107,19 +121,10 @@ func (w *faultWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // localize returns f with the text for its code. A text of its own that f
 // has, naming the limit or the attribute it is about, is technical and in
 // English; it is kept, behind the text from Config.ErrorText if there is one.
-//
-// It does not panic if Config.ErrorText does: the fault ServeHTTP answers a
-// panic with comes through here too.
-func (w *faultWriter) localize(f *soap.Fault) (localized *soap.Fault) {
+func (w *faultWriter) localize(f *soap.Fault) *soap.Fault {
 	if f == nil || f.Code.Space == soap.NS11 || f.Code.Space == soap.NS12 {
 		return f
 	}
-	defer func() {
-		if rec := recover(); rec != nil {
-			w.h.logPanic("Config.ErrorText", rec)
-			localized = f
-		}
-	}()
 	code := xmlda.ErrorCode{QName: xmlda.QName{Space: f.Code.Space, Local: f.Code.Local}}
 	out := *f
 	detail := f.Text

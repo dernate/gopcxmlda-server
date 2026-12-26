@@ -101,15 +101,38 @@ func TestFaultText_WithoutHook(t *testing.T) {
 // standardTextHook is a hook that has nothing to add to the standard texts.
 func standardTextHook(c xmlda.ErrorCode, _ string) string { return xmlda.StandardErrorText(c) }
 
-// TestFaultText_PanickingHook: the answer to a panic is a fault, whose text
-// comes from the hook that panicked.
-func TestFaultText_PanickingHook(t *testing.T) {
-	be, _, _ := newRWBackend(t)
-	h := newTestHandler(t, be, Config{ErrorText: func(xmlda.ErrorCode, string) string { panic("no text") }}, nil)
-	for name, body := range map[string]string{"in a response": readRequestBody([]string{"unknown"}), "in a fault": opElement("Read", "", "")} {
-		if f := decodeFault(t, postSOAP(t, h, body)); f == nil || f.Code.Local != "E_FAIL" || f.Text == "" {
-			t.Errorf("%s: got %+v, want E_FAIL", name, f)
+// TestErrorText_PanickingHook: a text that cannot be had costs the text.
+// The result stands, above all that of a Write: the items are written by the
+// time anybody asks for texts.
+func TestErrorText_PanickingHook(t *testing.T) {
+	st := newTestStatus()
+	st.SetLocales([]string{"de-DE"})
+	h, log := newLoggedHandler(t, backend.Backend{Status: st, Reader: conditionBackend{}, Writer: conditionBackend{}})
+	h.cfg.ErrorText = func(xmlda.ErrorCode, string) string { panic("no text") }
+	list := `<ItemList>` + writeItem("fine", intValue) + writeItem("unknown", intValue) + `</ItemList>`
+	check := func(op string, items []xmlda.ItemValue, errs xmlda.Errors) {
+		t.Helper()
+		if got := itemByHandle(t, items, "fine").ResultID; !got.IsZero() {
+			t.Errorf("%s: the good item reports %v", op, got)
 		}
+		if got := itemByHandle(t, items, "unknown").ResultID; got != xmlda.ErrUnknownItemName {
+			t.Errorf("%s: the unknown item reports %v", op, got)
+		}
+		if len(errs) != 1 || errs[0].Text != xmlda.StandardErrorText(xmlda.ErrUnknownItemName) {
+			t.Errorf("%s: Errors %+v, want the built-in text", op, errs)
+		}
+		if logged := strings.Join(log.Lines(), "\n"); !strings.Contains(logged, "panic recovered") || !strings.Contains(logged, "no text") {
+			t.Errorf("%s: the panic was not logged: %s", op, logged)
+		}
+		log.lines = nil
+	}
+	read := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "", list)))
+	check("Read", read.RItemList.Items, read.Errors)
+	write := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", "", list)))
+	check("Write", write.RItemList.Items, write.Errors)
+
+	if f := decodeFault(t, postSOAP(t, h, opElement("Read", "", ""))); f == nil || f.Code.Local != "E_FAIL" || f.Text != "at least one item is required" {
+		t.Errorf("fault %+v, want the one there would be without a hook", f)
 	}
 }
 
