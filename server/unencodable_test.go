@@ -216,7 +216,7 @@ func TestAlteredTexts_LogIsBounded(t *testing.T) {
 	if !strings.Contains(lines[0], `K\xf6ln 0`) {
 		t.Errorf("the entry does not name the item: %s", lines[0])
 	}
-	fake.Advance(alteredTextLogInterval)
+	fake.Advance(repeatedLogInterval)
 	browse()
 	lines = log.Lines()[2:]
 	if len(lines) != 2 || !strings.Contains(lines[0], " 2000") {

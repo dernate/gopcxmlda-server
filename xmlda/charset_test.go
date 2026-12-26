@@ -1,6 +1,7 @@
 package xmlda
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,17 @@ func TestWindows1252(t *testing.T) {
 	var got string
 	if err := Decode([]byte(doc), &got); err != nil || got != want+"\u00a0ü" {
 		t.Errorf("got %q, %v; want %q", got, err, want+"\u00a0ü")
+	}
+}
+
+// TestDocumentCharset_Explained: a refusal keeps its type when it also says
+// how the document was read.
+func TestDocumentCharset_Explained(t *testing.T) {
+	doc := []byte("<Envelope><Body><Read a=\"\xF6\"><ItemList>" + strings.Repeat("<Items/>", 3) + "</ItemList></Read></Body></Envelope>")
+	_, err := NewDocumentWithCharset(doc, "iso_8859_1", DocumentLimits{MaxItems: 2})
+	var refused *DocumentError
+	var tooMany *TooManyItemsError
+	if !errors.As(err, &refused) || !errors.As(err, &tooMany) || !strings.Contains(err.Error(), "read as ISO-8859-1") {
+		t.Errorf("got %v", err)
 	}
 }

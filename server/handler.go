@@ -67,6 +67,8 @@ type Handler struct {
 	droppedValueWarnOnce sync.Once
 	// alteredTexts limits what logAlteredText writes.
 	alteredTexts repeatedEvents
+	// doubtfulCharsets does the same for logDoubtfulCharset.
+	doubtfulCharsets repeatedEvents
 	// created stands in for a StartTime the backend does not report.
 	created time.Time
 	// invalidState holds the undefined ServerState the backend last
@@ -647,6 +649,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// client handed a 1.1 envelope discards it, losing the very payload or
 	// error code it was waiting for.
 	version = soapVersion(doc)
+	h.logDoubtfulCharset(doc)
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
 		h.metrics.IncParseError()

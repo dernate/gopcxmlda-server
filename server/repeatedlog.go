@@ -8,9 +8,9 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// alteredTextLogInterval is how long after an entry about one kind of text
-// the next one about it is written, if it still occurs.
-const alteredTextLogInterval = time.Hour
+// repeatedLogInterval is how long after an entry about one kind of event the
+// next one about it is written, if it still occurs.
+const repeatedLogInterval = time.Hour
 
 // logAlteredText tells the operator that a text from the backend or the
 // application does not reach clients as it is, because XML cannot contain it:
@@ -22,12 +22,12 @@ const alteredTextLogInterval = time.Hour
 // it belongs to. The text itself is not logged, only its length: it can
 // contain process data. As one backend tends to do this for all of its names
 // and in every reply, there is one entry for the first text of a kind and
-// then at most one per alteredTextLogInterval, with the number since.
+// then at most one per repeatedLogInterval, with the number since.
 func (h *Handler) logAlteredText(field, subject, text string) {
 	if xmlda.ValidText(text) {
 		return
 	}
-	since, due := h.alteredTexts.add(field, h.clk.Now(), alteredTextLogInterval)
+	since, due := h.alteredTexts.add(field, h.clk.Now(), repeatedLogInterval)
 	if !due {
 		return
 	}
@@ -41,6 +41,22 @@ func (h *Handler) logAlteredText(field, subject, text string) {
 func (h *Handler) logAlteredCode(field, subject string, code xmlda.ErrorCode) {
 	h.logAlteredText(field, subject, code.Local)
 	h.logAlteredText(field, subject, code.Space)
+}
+
+// logDoubtfulCharset tells the operator about a client whose Content-Type
+// header names another encoding than it uses. The header decides, so the
+// request is served, but names with other characters than ASCII do not mean
+// what the client wanted, and all it sees is that there is no such item.
+func (h *Handler) logDoubtfulCharset(doc *xmlda.Document) {
+	charset := doc.DoubtfulCharset()
+	if charset == "" {
+		return
+	}
+	if since, due := h.doubtfulCharsets.add(charset, h.clk.Now(), repeatedLogInterval); due {
+		h.log.Warn("a request was read in the encoding its Content-Type header names, but seems to be in another one; "+
+			"names in it will not match (further ones are only counted)",
+			"charset", charset, "requestsSinceLastEntry", since)
+	}
 }
 
 // quotedName returns a name for the log, without what a log cannot show.

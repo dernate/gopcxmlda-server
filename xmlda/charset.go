@@ -43,7 +43,9 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 //
 // maxSize bounds the size of the result, which can be up to three times that
 // of raw; zero or less disables the check.
-func normalizeDocument(raw []byte, charset string, maxSize int64) ([]byte, error) {
+//
+// use tells what charset did, also next to an error.
+func normalizeDocument(raw []byte, charset string, maxSize int64) (doc []byte, use charsetUse, err error) {
 	// The byte-order mark, or the bytes themselves, already settle the
 	// encoding in these two cases. The label is then redundant — and in a
 	// UTF-16 document it could not even be read before transcoding.
@@ -56,32 +58,61 @@ func normalizeDocument(raw []byte, charset string, maxSize int64) ([]byte, error
 	}
 	length, label, err := readXMLDeclaration(raw)
 	if err != nil {
-		return nil, err
+		return nil, use, err
 	}
 	raw = raw[length:]
-	if label == "" {
+	if label == "" && !knownEncoding {
 		switch normalizeCharsetLabel(charset) {
-		case "iso88591", "windows1252":
-			label = charset
+		case "iso88591":
+			label = "ISO-8859-1"
+		case "windows1252":
+			label = "Windows-1252"
+		}
+		if label != "" && bytes.ContainsFunc(raw, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			use = charsetUse{name: label, doubtful: utf8.Valid(raw)}
 		}
 	}
 	if label != "" && !knownEncoding {
 		if strings.HasPrefix(normalizeCharsetLabel(label), "utf16") {
-			return nil, fmt.Errorf("xmlda: the document declares encoding %q but is not encoded in it", label)
+			return nil, use, fmt.Errorf("xmlda: the document declares encoding %q but is not encoded in it", label)
 		}
 		r, err := newCharsetReader(label, bytes.NewReader(raw))
 		if err != nil {
-			return nil, err
+			return nil, use, err
 		}
 		if raw, err = io.ReadAll(r); err != nil {
-			return nil, err
+			return nil, use, err
 		}
 	}
+	if use.name != "" && bytes.ContainsFunc(raw, func(r rune) bool { return 0x80 <= r && r <= 0x9F }) {
+		use.doubtful = true
+	}
 	if maxSize > 0 && int64(len(raw)) > maxSize {
-		return nil, fmt.Errorf("xmlda: the document has %d bytes once decoded to UTF-8, more than the maximum of %d",
+		return nil, use, fmt.Errorf("xmlda: the document has %d bytes once decoded to UTF-8, more than the maximum of %d",
 			len(raw), maxSize)
 	}
-	return raw, nil
+	return raw, use, nil
+}
+
+// charsetUse is what the transport's charset meant for a document.
+type charsetUse struct {
+	// name is the encoding the document was read in because of it; "" if
+	// something else decided, or if the document is ASCII and it made no
+	// difference.
+	name string
+	// doubtful reports that the encoding is probably another one: the
+	// document is valid UTF-8, which text in a single-byte encoding hardly
+	// ever is by accident, or it has control characters now (U+0080 to
+	// U+009F), which no text contains.
+	doubtful bool
+}
+
+// explain adds to err, which reading the document led to, how it was read.
+func (u charsetUse) explain(err error) error {
+	if u.name == "" {
+		return err
+	}
+	return fmt.Errorf("%w (the document was read as %s, as its Content-Type header says)", err, u.name)
 }
 
 // readXMLDeclaration reports the length of the XML declaration raw begins

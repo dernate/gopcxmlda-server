@@ -533,6 +533,8 @@ type Document struct {
 	// the same pass. It is what tells a caller which SOAP version the
 	// peer spoke; this package does not interpret it.
 	envelopeNS string
+	// charset is what the encoding named by the transport meant for raw.
+	charset charsetUse
 }
 
 // EnvelopeNamespace returns the namespace URI of the document's root
@@ -664,19 +666,32 @@ func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error)
 // document has neither a byte-order mark nor an encoding declaration, and
 // names ISO-8859-1 or Windows-1252; otherwise it is ignored.
 func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (*Document, error) {
-	raw, err := normalizeDocument(raw, charset, limits.MaxSize)
+	raw, use, err := normalizeDocument(raw, charset, limits.MaxSize)
 	if err != nil {
-		return nil, &DocumentError{Err: err}
+		return nil, &DocumentError{Err: use.explain(err)}
 	}
 	table, op, envNS, err := buildPrefixTable(raw, limits)
 	if err != nil {
 		return nil, &DocumentError{
 			EnvelopeNamespace: envNS,
 			Operation:         operations[QName{Space: op.Space, Local: op.Local}],
-			Err:               err,
+			Err:               use.explain(err),
 		}
 	}
-	return &Document{raw: raw, table: table, operation: op, envelopeNS: envNS}, nil
+	return &Document{raw: raw, table: table, operation: op, envelopeNS: envNS, charset: use}, nil
+}
+
+// DoubtfulCharset reports whether the charset given to
+// NewDocumentWithCharset decided how doc was read and is probably wrong,
+// because the document is valid UTF-8 or got control characters by it. It
+// returns the encoding used, or "" if there is nothing to doubt. Such a
+// document decodes without an error, but names in it are not what the client
+// meant, so this is for a log entry about it.
+func (doc *Document) DoubtfulCharset() string {
+	if !doc.charset.doubtful {
+		return ""
+	}
+	return doc.charset.name
 }
 
 // Decode decodes doc into v, with doc's prefix scope available to every
