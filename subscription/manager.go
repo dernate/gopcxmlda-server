@@ -90,7 +90,8 @@ type Config struct {
 // (Config.MaxTotalBufferedSamples).
 //
 // It counts entries held in the buffers of items that have
-// EnableBuffering set — and only those. A non-buffering item's single
+// EnableBuffering set, or taken from there by a refresh whose delivery is
+// not decided yet — and only those. A non-buffering item's single
 // latest-value slot is deliberately outside the budget: it is bounded by
 // the item count, which MaxTotalSubscribedItems already governs, and
 // making it compete for this budget would let buffered history starve the
@@ -129,6 +130,11 @@ func (b *sampleBudget) release(n int64) {
 		return
 	}
 	b.n.Add(-n)
+}
+
+// exceeded reports whether add has gone past the budget.
+func (b *sampleBudget) exceeded() bool {
+	return b != nil && b.max > 0 && b.n.Load() > b.max
 }
 
 // count reports the slots currently held. Test/diagnostic use only.
@@ -298,6 +304,9 @@ type itemState struct {
 	// so recovering from one is evaluated against the last value the
 	// client actually saw rather than against a synthetic blank.
 	//
+	// last only moves to a value that a ReturnAllItems refresh reported once
+	// the client is known to have it (settle).
+	//
 	// last is the reference a new sample is compared with to decide
 	// whether it is a change, and what a deadband is measured from. It is
 	// therefore NOT necessarily the item's present value; cached is.
@@ -357,7 +366,10 @@ type subState struct {
 	items        []*itemState
 	pingRate     time.Duration
 	lastPolledAt time.Time
-	changedCh    chan struct{}
+	// answeredAt is lastPolledAt from before the refresh in progress, set
+	// and used only by the holder of busyFlag.
+	answeredAt time.Time
+	changedCh  chan struct{}
 	// timer is the pending poll-mode timer, stopped on cancellation so a
 	// terminated subscription is not kept reachable until its next tick
 	// (see schedulePoll/stopPolling in poll.go). armed says that there is

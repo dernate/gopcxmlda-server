@@ -2,6 +2,8 @@ package subscription
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +15,8 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
+var errLost = errors.New("connection reset")
+
 type dropCounter struct {
 	telemetry.Metrics
 	dropped int
@@ -20,7 +24,7 @@ type dropCounter struct {
 
 func (c *dropCounter) IncDroppedSamples(n int) { c.dropped += n }
 
-// TestPolledRefreshFunc_PutsBackWhatIsNotDelivered covers what putBack has to
+// TestPolledRefreshFunc_PutsBackWhatIsNotDelivered covers what settle has to
 // reconcile: the limits, what arrived during the delivery, and the reference
 // a deadband is measured from. Values are listed oldest first, "!" marks
 // S_DATAQUEUEOVERFLOW.
@@ -43,17 +47,23 @@ func TestPolledRefreshFunc_PutsBackWhatIsNotDelivered(t *testing.T) {
 		"over the item's limit":   {cfg: Config{MaxBufferedSamplesPerItem: 3}, before: []int32{1, 2, 3}, during: []int32{4, 5}, want: "!3 4 5", overflow: true, dropped: 2},
 		"no room at all":          {cfg: Config{MaxBufferedSamplesPerItem: 2}, before: []int32{1, 2}, during: []int32{3, 4}, want: "!3 4", overflow: true, dropped: 2},
 		"overflow reported again": {cfg: Config{MaxBufferedSamplesPerItem: 2}, before: []int32{1, 2, 3}, want: "!2 3", overflow: true, dropped: 1},
-		"budget partly taken":     {cfg: Config{MaxTotalBufferedSamples: 4}, before: []int32{1, 2, 3}, during: []int32{other, other + 1}, want: "!2 3", overflow: true, dropped: 1},
-		"budget taken":            {cfg: Config{MaxTotalBufferedSamples: 2}, before: []int32{1, 2}, during: []int32{other, other + 1}, want: "!2", overflow: true, dropped: 1},
-		"budget taken, something new": {cfg: Config{MaxTotalBufferedSamples: 2}, before: []int32{1, 2}, during: []int32{other, other + 1, 3},
-			want: "!3", overflow: true, dropped: 2},
-		"unbuffered":                {unbuffered: true, before: []int32{1, 2}, want: "2"},
-		"unbuffered, something new": {unbuffered: true, before: []int32{1, 2}, during: []int32{3}, want: "3"},
+		// The undelivered samples keep their slots, so it is the other
+		// subscription that has to make do with one.
+		"budget taken": {cfg: Config{MaxTotalBufferedSamples: 2}, before: []int32{1, 2}, during: []int32{other, other + 1}, want: "1 2", overflow: true, dropped: 1},
+		// 3 has no slot but is kept, being the latest value; 4 replaces it,
+		// and 1 makes room for it.
+		"budget taken, something new": {cfg: Config{MaxTotalBufferedSamples: 2}, before: []int32{1, 2}, during: []int32{3, 4}, want: "!2 4", overflow: true, dropped: 2},
+		"unbuffered":                  {unbuffered: true, before: []int32{1, 2}, want: "2"},
+		"unbuffered, something new":   {unbuffered: true, before: []int32{1, 2}, during: []int32{3}, want: "3"},
 		// 105 is within 10 % of 100, 112 of 105 but not of 100.
 		"deadband":                       {deadband: 10, all: true, before: []int32{100, 105}, during: []int32{112}, want: "100 112"},
 		"deadband, unchanged":            {deadband: 10, all: true, before: []int32{100, 105}, want: "100"},
 		"deadband, nothing else pending": {deadband: 10, all: true, delivered: []int32{100}, before: []int32{105}, during: []int32{112}, want: "112"},
-		"cancelled":                      {cfg: Config{MaxTotalBufferedSamples: 9}, before: []int32{1, 2}, cancel: true},
+		// The band is around what the client has seen, 100, until it has seen
+		// something else.
+		"deadband, there and back":  {deadband: 10, all: true, delivered: []int32{100}, before: []int32{105}, during: []int32{112, 104}, want: "112"},
+		"deadband, one more change": {deadband: 10, all: true, delivered: []int32{100}, before: []int32{105}, during: []int32{112, 130}, want: "112 130"},
+		"cancelled":                 {cfg: Config{MaxTotalBufferedSamples: 9}, before: []int32{1, 2}, cancel: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, fake, metrics := newFakeReader(), clocktest.New(testEpoch), &dropCounter{Metrics: telemetry.NoopMetrics()}
@@ -83,12 +93,12 @@ func TestPolledRefreshFunc_PutsBackWhatIsNotDelivered(t *testing.T) {
 				}
 			}
 			feed(tc.before)
-			err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}, ReturnAllItems: tc.all}, func(*RefreshResult) bool {
+			err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}, ReturnAllItems: tc.all}, func(*RefreshResult) error {
 				feed(tc.during)
 				if tc.cancel {
 					m.Cancel(h)
 				}
-				return false
+				return errLost
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -145,7 +155,7 @@ func TestReduce_ToTheLatest(t *testing.T) {
 	fake.Advance(time.Second)
 
 	for _, delivered := range []bool{false, true} {
-		err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}}, func(res *RefreshResult) bool {
+		err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}}, func(res *RefreshResult) error {
 			size := func(RefreshItemResult) int64 { return 1 }
 			if !res.Reduce(0, size) || res.Reduce(0, size) {
 				t.Error("Reduce must have an effect once")
@@ -158,13 +168,196 @@ func TestReduce_ToTheLatest(t *testing.T) {
 				got["twice"] != xmlda.SuccessDataQueueOverflow || !got["once"].IsZero() || !got["fails"].IsError() {
 				t.Errorf("got %+v", res)
 			}
-			return delivered
+			if !delivered {
+				return errLost
+			}
+			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := map[bool]int{true: 2}[delivered]; metrics.dropped != want {
 			t.Errorf("delivered=%v: %d samples counted as dropped, want %d", delivered, metrics.dropped, want)
+		}
+	}
+}
+
+// TestPolledRefreshFunc_DeliveredValueIsTheNewReference: once the client has
+// a value from a ReturnAllItems refresh, a deadband is measured from it,
+// beginning with what the item came to during the delivery.
+func TestPolledRefreshFunc_DeliveredValueIsTheNewReference(t *testing.T) {
+	for during, want := range map[int32]int{94: 1, 97: 0} { // 94 is within 10 % of 100, but not of the 105 sent
+		r, fake := newFakeReader(), clocktest.New(testEpoch)
+		m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+		ref := backend.ItemRef{ItemName: "it"}
+		set := func(v int32) { r.Set(ref, xmlda.NewInt32(v)); fake.Advance(time.Second) }
+		r.Set(ref, xmlda.NewInt32(100))
+		h := subscribe(t, m, CreateItemRequest{Ref: ref, RequestedSamplingRate: time.Second, Deadband: 10, EnableBuffering: true})
+		set(105)
+		if err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}, ReturnAllItems: true},
+			func(*RefreshResult) error { set(during); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		res, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{h}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Subscriptions) != want {
+			t.Errorf("from 105 to %d: %d changes reported, want %d", during, len(res.Subscriptions), want)
+		}
+		shutdownManager(t, m)
+	}
+}
+
+// TestPolledRefreshFunc_SamplesBeingSentCountAgainstTheBudget: a client that
+// does not read must not get to hold samples that no limit covers.
+func TestPolledRefreshFunc_SamplesBeingSentCountAgainstTheBudget(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		cancel bool
+		after  int64
+	}{{nil, false, 0}, {errLost, false, 3}, {nil, true, 0}, {errLost, true, 0}} {
+		r, fake := newFakeReader(), clocktest.New(testEpoch)
+		m := newTestManager(r, fake, Config{ReapInterval: time.Hour, MaxTotalBufferedSamples: 5})
+		ref := backend.ItemRef{ItemName: "it"}
+		r.Set(ref, xmlda.NewInt32(0))
+		h := subscribe(t, m, CreateItemRequest{Ref: ref, RequestedSamplingRate: time.Second, EnableBuffering: true})
+		for v := range int32(3) {
+			r.Set(ref, xmlda.NewInt32(v+1))
+			fake.Advance(time.Second)
+		}
+		if err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{h}}, func(*RefreshResult) error {
+			if tc.cancel {
+				m.Cancel(h)
+			}
+			if n := m.budget.count(); n != 3 {
+				t.Errorf("%+v: %d slots taken during the delivery, want 3", tc, n)
+			}
+			return tc.err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n := m.budget.count(); n != tc.after {
+			t.Errorf("%+v: %d slots taken after the delivery, want %d", tc, n, tc.after)
+		}
+		shutdownManager(t, m)
+	}
+}
+
+// TestPolledRefreshFunc_OnlyAnAnswerKeepsTheSubscription: a subscription may
+// end when its ping rate "has elapsed since the last response to a refresh
+// service call" (§2.5.4). A fault is a response, a lost reply is not.
+func TestPolledRefreshFunc_OnlyAnAnswerKeepsTheSubscription(t *testing.T) {
+	for name, tc := range map[string]struct {
+		deliver error
+		alive   bool
+	}{
+		"delivered": {nil, true},
+		"faulted":   {ErrFaulted, true},
+		"lost":      {errLost, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, fake := newFakeReader(), clocktest.New(testEpoch)
+			m := newTestManager(r, fake, Config{ReapInterval: time.Second, ReapGraceMultiplier: 1})
+			defer shutdownManager(t, m)
+			ref := backend.ItemRef{ItemName: "it"}
+			r.Set(ref, xmlda.NewInt32(1))
+			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{Ref: ref}}, SubscriptionPingRate: 10 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seconds := func(n int) {
+				for range n {
+					fake.Advance(time.Second)
+				}
+			}
+			seconds(5)
+			err = m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}}, func(*RefreshResult) error {
+				seconds(4) // the time of the answer counts, not of the request
+				return tc.deliver
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seconds(9) // 18 after the Subscribe, 13 after the request, 9 after the answer
+			if alive := m.Count() == 1; alive != tc.alive {
+				t.Errorf("subscription alive: %v, want %v", alive, tc.alive)
+			}
+			if seconds(3); m.Count() != 0 {
+				t.Error("the subscription is still there, 12 s after the last answer")
+			}
+		})
+	}
+}
+
+// TestPolledRefreshFunc_NothingWaitsDuringTheDelivery: the goroutines that
+// watch several subscriptions during the hold and the wait are not needed
+// any more, and a delivery may take minutes.
+func TestPolledRefreshFunc_NothingWaitsDuringTheDelivery(t *testing.T) {
+	r := newFakeReader()
+	m := NewManager(backend.Backend{Reader: r}, nil, nil, nil, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	ref := backend.ItemRef{ItemName: "it"}
+	r.Set(ref, xmlda.NewInt32(1))
+	for _, cancelled := range []bool{false, true} {
+		handles := []Handle{subscribe(t, m, item("it", time.Hour)), subscribe(t, m, item("it", time.Hour))}
+		hold := time.Now()
+		if cancelled { // both, which ends the hold
+			hold = hold.Add(time.Hour)
+			s := m.subs[handles[0]]
+			go func() {
+				for !s.isBusy() {
+					time.Sleep(time.Millisecond)
+				}
+				time.Sleep(20 * time.Millisecond)
+				m.Cancel(handles[0])
+				m.Cancel(handles[1])
+			}()
+		}
+		err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: handles, HoldTime: &hold, WaitTime: time.Millisecond},
+			func(res *RefreshResult) error {
+				if (len(res.InvalidHandles) == 2) != cancelled {
+					t.Errorf("invalid handles: %v", res.InvalidHandles)
+				}
+				eventually(t, 10*time.Second, "the watching goroutines to end", func() bool {
+					buf := make([]byte, 1<<20)
+					stacks := string(buf[:runtime.Stack(buf, true)])
+					return !strings.Contains(stacks, "subscription.fanIn") && !strings.Contains(stacks, "subscription.allClosed")
+				})
+				return nil
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestPolledRefresh_AbandonedCallIsNoAnswer: the same for a client that is
+// gone before there is anything to deliver.
+func TestPolledRefresh_AbandonedCallIsNoAnswer(t *testing.T) {
+	r, fake := newFakeReader(), clocktest.New(testEpoch)
+	m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	ref := backend.ItemRef{ItemName: "it"}
+	r.Set(ref, xmlda.NewInt32(1))
+	h := subscribe(t, m, item("it", time.Hour))
+	fake.Advance(time.Second)
+	for name, hold := range map[string]time.Duration{"holding": time.Hour, "waiting": 0} {
+		ctx, cancel := context.WithCancel(context.Background())
+		until := fake.Now().Add(hold)
+		done := make(chan error, 1)
+		go func() {
+			_, err := m.PolledRefresh(ctx, RefreshRequest{Handles: []Handle{h}, HoldTime: &until, WaitTime: time.Hour})
+			done <- err
+		}()
+		eventually(t, 10*time.Second, "the refresh to begin", func() bool { return m.subs[h].isBusy() })
+		fake.Advance(time.Millisecond) // ends a hold of 0
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if at := m.subs[h].lastPolledAt; !at.Equal(testEpoch) {
+			t.Errorf("%s: the abandoned call counts as answered, at %v", name, at)
 		}
 	}
 }

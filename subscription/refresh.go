@@ -22,6 +22,10 @@ var ErrBusy = errors.New("subscription: one or more requested subscriptions are 
 // (E_NOSUBSCRIPTION) at the server layer.
 var ErrNoSubscription = errors.New("subscription: none of the requested handles are valid")
 
+// ErrFaulted is what the function passed to PolledRefreshFunc returns if it
+// has answered the client with a fault instead of the result.
+var ErrFaulted = errors.New("subscription: the client was answered with a fault")
+
 // RefreshRequest is the input to Manager.PolledRefresh.
 type RefreshRequest struct {
 	Handles []Handle
@@ -77,41 +81,45 @@ type RefreshResult struct {
 	InvalidHandles     []Handle
 	Subscriptions      []RefreshSubscriptionResult
 
-	drained []drainedItem // to be put back if r is not delivered
+	sending []sendingItem // what settle needs
 	purged  int           // changes left out by Reduce
 }
 
 // PolledRefresh is PolledRefreshFunc for a caller that cannot fail to
 // deliver the result.
 func (m *Manager) PolledRefresh(ctx context.Context, req RefreshRequest) (RefreshResult, error) {
-	return m.polledRefresh(ctx, req, func(*RefreshResult) bool { return true })
+	return m.polledRefresh(ctx, req, func(*RefreshResult) error { return nil })
 }
 
 // PolledRefreshFunc implements SubscriptionPolledRefresh (§3.6). It passes
-// the result to deliver, which reports whether the client has got it.
+// the result to deliver, which returns nil if the client has got it.
 //
-// If it has not, or if deliver panics, the changes are put back, in front of
-// what has been recorded since, so that the client's next refresh reports
-// them. Where the buffer limits do not allow that, the oldest are purged,
-// which that refresh reports like any other overflow.
+// If it returns an error, or panics, the client's next refresh reports the
+// same changes again, followed by those recorded since. Where the buffer
+// limits have no room for both, the oldest are purged, which that refresh
+// reports like any other overflow. ErrFaulted as the
+// error says that the client did get an answer, only not this one: an
+// answer keeps a subscription alive ("since the last response to a refresh
+// service call", §2.5.4), a lost one does not.
 //
 // The subscriptions count as being polled until deliver returns: another
 // refresh in between gets ErrBusy, rather than later changes without the
-// earlier ones.
+// earlier ones. deliver therefore must not let the client see the end of
+// the reply before it returns. The result must not be used afterwards if it
+// was not delivered.
 //
-// It blocks
-// according to req.HoldTime/WaitTime/ReturnAllItems
+// It blocks according to req.HoldTime/WaitTime/ReturnAllItems
 // (docs/architecture/subscription-model.md), and unblocks immediately once
 // the last of the requested subscriptions has been cancelled or the server
 // shuts down (REQ-SUBSCRIPTION-010), or if ctx is done. As long as one of
 // them is still active, cancelling others does not cut the call short
 // (§3.7.1); they are reported in InvalidHandles.
-func (m *Manager) PolledRefreshFunc(ctx context.Context, req RefreshRequest, deliver func(*RefreshResult) bool) error {
+func (m *Manager) PolledRefreshFunc(ctx context.Context, req RefreshRequest, deliver func(*RefreshResult) error) error {
 	_, err := m.polledRefresh(ctx, req, deliver)
 	return err
 }
 
-func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver func(*RefreshResult) bool) (RefreshResult, error) {
+func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver func(*RefreshResult) error) (RefreshResult, error) {
 	if len(req.Handles) == 0 {
 		return RefreshResult{}, ErrNoSubscription
 	}
@@ -146,16 +154,23 @@ func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver
 	// release whatever was acquired on any failure or on return
 	// (REQ-SUBSCRIPTION-009).
 	acquired := make([]*subState, 0, len(subs))
+	unanswered := false // the client gets no reply to this call
+	now := m.clock.Now()
 	defer func() {
-		for _, s := range acquired {
+		for _, a := range acquired {
 			// lastPolledAt is refreshed on the way out as well as on the
 			// way in: the specification measures abandonment "since the
 			// last response to a refresh service call" (§2.5.4), not
 			// since the request arrived. For a long Hold+Wait the two are
 			// a minute or more apart, and only the later one reflects
-			// when the client actually got its answer.
-			s.touchPolledAt(m.clock.Now())
-			atomic.StoreInt32(&s.busyFlag, 0)
+			// when the client actually got its answer. If it got none, the
+			// time of the last one that it did get counts again.
+			if unanswered {
+				a.touchPolledAt(a.answeredAt)
+			} else {
+				a.touchPolledAt(m.clock.Now())
+			}
+			atomic.StoreInt32(&a.busyFlag, 0)
 		}
 	}()
 	for _, s := range subs {
@@ -163,9 +178,10 @@ func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver
 			return RefreshResult{}, ErrBusy
 		}
 		acquired = append(acquired, s)
+		s.mu.Lock()
+		s.answeredAt = s.lastPolledAt
+		s.mu.Unlock()
 	}
-
-	now := m.clock.Now()
 	for _, s := range subs {
 		s.touchPolledAt(now)
 	}
@@ -185,9 +201,9 @@ func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver
 		case <-m.clock.After(holdDur):
 		case <-cancelled:
 			// Nothing left to wait for.
-			callCancel()
-			return m.deliver(m.snapshotResult(subs, invalid, req.ReturnAllItems), deliver), nil
+			return m.deliver(subs, m.snapshotResult(subs, invalid, req.ReturnAllItems), deliver, &unanswered), nil
 		case <-ctx.Done():
+			unanswered = errors.Is(ctx.Err(), context.Canceled)
 			return RefreshResult{}, ctx.Err()
 		}
 
@@ -222,6 +238,7 @@ func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver
 				case <-m.clock.After(req.WaitTime):
 				case <-cancelled:
 				case <-ctx.Done():
+					unanswered = errors.Is(ctx.Err(), context.Canceled)
 					return RefreshResult{}, ctx.Err()
 				}
 			}
@@ -230,84 +247,103 @@ func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver
 	// HoldTime == nil: return immediately, no waiting at all.
 
 	callCancel() // delivering may take long
-	return m.deliver(m.snapshotResult(subs, invalid, req.ReturnAllItems), deliver), nil
+	return m.deliver(subs, m.snapshotResult(subs, invalid, req.ReturnAllItems), deliver, &unanswered), nil
 }
 
-// deliver passes res to f and puts its changes back if f does not deliver
-// them. The busy flags of all of its subscriptions must be held.
-func (m *Manager) deliver(res RefreshResult, f func(*RefreshResult) bool) RefreshResult {
-	delivered := false
+// deliver passes res to f and settles what becomes of its changes. The busy
+// flags of all of its subscriptions must be held.
+func (m *Manager) deliver(subs []*subState, res RefreshResult, f func(*RefreshResult) error, unanswered *bool) RefreshResult {
+	err := errDeliveryPanicked
 	defer func() {
-		if !delivered {
-			for _, d := range res.drained {
-				m.putBack(d)
+		changes := 0
+		for _, si := range res.sending {
+			changes += len(si.updates)
+			m.settle(si, err == nil)
+		}
+		if err == nil {
+			if res.purged > 0 {
+				m.metrics.IncDroppedSamples(res.purged)
 			}
 			return
 		}
-		if res.purged > 0 {
-			m.metrics.IncDroppedSamples(res.purged)
-		}
+		*unanswered = !errors.Is(err, ErrFaulted)
+		m.metrics.IncSubscriptionError("refresh_not_delivered")
+		m.log.Info("a refresh was not delivered; its changes are kept for the next one",
+			"handle", subs[0].handle.Short(), "subscriptions", len(subs), "changes", changes, "error", err.Error())
 	}()
-	delivered = f(&res)
+	err = f(&res)
 	return res
 }
 
-// drainedItem is what snapshotResult took from an item.
-type drainedItem struct {
+var errDeliveryPanicked = errors.New("subscription: building the reply panicked")
+
+// Short returns enough of h to tell subscriptions apart in a log. The whole
+// of it is all that a client needs to poll or cancel one.
+func (h Handle) Short() string {
+	if len(h) <= 8 {
+		return string(h)
+	}
+	return string(h[:8]) + "..."
+}
+
+// sendingItem is what a refresh took from an item, until it is known
+// whether the client has got it. Its updates go on counting against the
+// sample budget: they are still held in memory.
+type sendingItem struct {
 	it         *itemState
 	updates    []update
 	overflowed bool
-	last       backend.ItemSample
+	// current is set for a ReturnAllItems refresh, which reports the item's
+	// present value whether or not that counts as a change.
+	current *backend.ItemSample
 }
 
-// putBack undoes the draining of an item whose changes were not delivered.
+// settle ends the delivery of si.
 //
-// Nobody can be waiting for them: only another refresh of the subscription
-// would, and that is refused while its busy flag is held.
-func (m *Manager) putBack(d drainedItem) {
-	it := d.it
+// Nobody can be waiting for the changes that it makes available: only
+// another refresh of the subscription would, and that is refused while its
+// busy flag is held.
+func (m *Manager) settle(si sendingItem, delivered bool) {
+	it := si.it
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	if it.released {
-		return
+	held := 0 // budget slots of si.updates
+	if it.enableBuffering {
+		held = len(si.updates)
 	}
-	newer := len(it.buffer) > 0
-	it.overflowed = it.overflowed || d.overflowed
 	switch {
-	case len(d.updates) == 0:
+	case delivered:
+		m.budget.release(int64(held))
+		if si.current != nil && len(it.buffer) == 0 {
+			// Only now does the client have this value, so only now is the
+			// next change measured from it (it.last), beginning with what
+			// the item has come to in the meantime.
+			it.last = *si.current
+			it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
+		}
+	case it.released:
+		m.budget.release(int64(held))
 	case !it.enableBuffering:
-		if !newer { // only the latest value
-			it.buffer = d.updates
+		if len(it.buffer) == 0 { // only the latest value
+			it.buffer = si.updates
 		}
 	default:
-		room := min(len(d.updates), m.cfg.MaxBufferedSamplesPerItem-len(it.buffer))
-		kept := 0
-		for kept < room && m.budget.acquire() {
-			kept++
+		it.overflowed = it.overflowed || si.overflowed
+		all := append(si.updates[:len(si.updates):len(si.updates)], it.buffer...)
+		over := len(all) - m.cfg.MaxBufferedSamplesPerItem
+		if over <= 0 && len(si.updates) > 0 && len(it.buffer) > 0 && m.budget.exceeded() {
+			// With its buffer taken away, the item was entitled to a slot
+			// for its latest change even beyond the budget. Kept, there
+			// would be another one for each reply that gets lost.
+			over = 1
 		}
-		if kept == 0 && !newer {
-			// The Latest Changed Value is retained regardless of any limit
-			// (REQ-SUBSCRIPTION-007).
-			m.budget.add(1)
-			kept = 1
-		}
-		purged := len(d.updates) - kept
-		it.buffer = append(d.updates[purged:len(d.updates):len(d.updates)], it.buffer...)
-		if purged > 0 {
+		if over > 0 {
+			all = all[over:]
+			m.budget.release(int64(over))
 			it.overflowed = true
-			m.metrics.IncDroppedSamples(purged)
+			m.metrics.IncDroppedSamples(over)
 		}
-	}
-	if newer {
-		return // it.last is the newest change's
-	}
-	// The client has not seen the value withCurrent took as the reference
-	// for the next change. What was compared with it in the meantime, and
-	// suppressed by a deadband, is a change if it differs enough from the
-	// one the client did see.
-	it.last = d.last
-	if it.haveLast && !it.lastResultID.IsError() {
-		it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
+		it.buffer = all
 	}
 }
 
@@ -399,8 +435,9 @@ func allClosed(callCtx context.Context, chans []<-chan struct{}) <-chan struct{}
 	return out
 }
 
-// snapshotResult drains each subscription's changed/buffered items (or,
-// if returnAllItems, every item's current value) into a RefreshResult.
+// snapshotResult takes each subscription's changed/buffered items (or, if
+// returnAllItems, every item's current value) into a RefreshResult, for
+// deliver to settle.
 //
 // A subscription cancelled while this very call was blocked (ctx.Err() !=
 // nil) is reported in InvalidHandles, exactly as a handle that was
@@ -427,12 +464,17 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 		overflow := false
 		for _, it := range items {
 			it.mu.Lock()
-			if len(it.buffer) > 0 || returnAllItems {
-				result.drained = append(result.drained, drainedItem{it, it.buffer, it.overflowed, it.last})
-			}
+			si := sendingItem{it: it, updates: it.buffer, overflowed: it.overflowed}
 			updates := it.buffer
 			if returnAllItems {
 				updates = it.withCurrent(pushed, m.clock.Now())
+				if it.haveLast {
+					current := it.cached
+					si.current = &current
+				}
+			}
+			if len(it.buffer) > 0 || returnAllItems {
+				result.sending = append(result.sending, si)
 			}
 			unmarked := it.overflowed
 			for _, u := range updates {
@@ -456,7 +498,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 					item:             it,
 				})
 			}
-			m.releaseItemBuffer(it)
+			it.buffer = nil
 			if it.overflowed {
 				overflow = true
 				it.overflowed = false
@@ -503,9 +545,6 @@ func (it *itemState) withCurrent(pushed bool, now time.Time) []update {
 		if pushed && len(it.buffer) == 0 {
 			current.sample.Timestamp = now
 		}
-		// The client now has this value, so the next change is measured
-		// from it.
-		it.last = it.cached
 	}
 	if !it.enableBuffering || len(it.buffer) == 0 {
 		return []update{current}
@@ -516,18 +555,4 @@ func (it *itemState) withCurrent(pushed bool, now time.Time) []update {
 		return it.buffer
 	}
 	return append(it.buffer[:len(it.buffer):len(it.buffer)], current)
-}
-
-// releaseItemBuffer empties it's delivered buffer and returns its slots to
-// the server-wide budget. it.mu must be held.
-//
-// Only a buffering item's entries were ever counted (see sampleBudget), so
-// only those are returned; miscounting here is how a budget starts
-// refusing buffering to live items on behalf of samples that were
-// delivered long ago.
-func (m *Manager) releaseItemBuffer(it *itemState) {
-	if it.enableBuffering {
-		m.budget.release(int64(len(it.buffer)))
-	}
-	it.buffer = nil
 }

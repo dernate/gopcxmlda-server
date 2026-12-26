@@ -66,7 +66,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 		HoldTime:       holdTime,
 		WaitTime:       waitTime,
 		ReturnAllItems: req.ReturnAllItems,
-	}, func(res *subscription.RefreshResult) bool {
+	}, func(res *subscription.RefreshResult) error {
 		if holdTime != nil {
 			oc.status.State = h.stateNow(ctx, oc.status.State)
 		}
@@ -92,7 +92,8 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 	}
 }
 
-// deliverRefresh sends res and reports whether the client got it.
+// deliverRefresh sends res, and returns an error for PolledRefreshFunc if the
+// client did not get it.
 //
 // A reply that would exceed Config.MaxResponseBytes is made to fit by
 // leaving out the oldest changes. A fault instead would hit the same client
@@ -103,7 +104,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // each item". Only if not even that fits is there a fault, and the changes
 // stay available to a refresh that asks for less.
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
-	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) bool {
+	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) error {
 	const opName = "SubscriptionPolledRefresh"
 	resp := h.refreshResponse(res, opts, oc)
 	out, err := encodeResponse(h, version, resp)
@@ -125,9 +126,12 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 	if err != nil {
 		refuseResponse(h, w, opName, version, resp, err, ", even with only the latest value of each item; "+
 			"ask for fewer ServerSubHandles at once, or subscribe fewer items per subscription")
-		return false
+		return subscription.ErrFaulted
 	}
-	return sendConfirmed(ctx, w, version, out)
+	if !sendConfirmed(ctx, w, version, out) {
+		return errors.New("the connection to the client is broken")
+	}
+	return nil
 }
 
 // roomForItems returns how many bytes of Config.MaxResponseBytes are left
