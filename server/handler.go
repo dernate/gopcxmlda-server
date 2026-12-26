@@ -587,6 +587,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		MaxElementDepth:    h.cfg.MaxElementDepth,
 		MaxSize:            h.cfg.MaxRequestBodyBytes,
 		MaxNamespaceLength: h.cfg.MaxIdentifierLength,
+		MaxItems:           h.cfg.MaxItemsPerRequest,
 	})
 	if err != nil {
 		var refused *xmlda.DocumentError
@@ -595,15 +596,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// behind it.
 			version = soap.VersionOf(refused.EnvelopeNamespace)
 		}
+		var tooMany *xmlda.TooManyItemsError
 		var tooLong *xmlda.NamespaceTooLongError
-		if errors.As(err, &tooLong) {
-			// Not a malformed document but one of the strings
-			// Config.MaxIdentifierLength is about. Checking it there, once,
-			// covers every place a name can be used in.
+		if errors.As(err, &tooMany) || errors.As(err, &tooLong) {
+			// Not a malformed document but one over a configured limit.
 			if name := refused.Operation.Name.Local; name != "" {
 				opName = name
 				h.metrics.IncRequest(opName)
 			}
+			if tooMany != nil {
+				// The handlers check the decoded lists as well, but by then
+				// the memory the limit is there to save has been used.
+				h.metrics.IncRequestError(opName, "limit_exceeded")
+				writeFault(w, version, limitExceededFault(fmt.Sprintf(
+					"too many <%s> in one %s request (maximum %d)", tooMany.Element, opName, tooMany.Limit)))
+				return
+			}
+			// One of the strings Config.MaxIdentifierLength is about.
+			// Checking it there, once, covers every place a name can be
+			// used in.
 			h.refuseOverlong(w, version, opName, "namespace name", xmlda.ErrOutOfMemory)
 			return
 		}

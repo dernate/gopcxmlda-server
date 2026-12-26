@@ -191,6 +191,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 	// compare attribute names any more, which takes time proportional to
 	// the namespace names in them.
 	var tooLong error
+	items := map[string]int{} // by the element name of the list's entries
 	for {
 		if tooLong != nil && op.Local != "" {
 			return nil, op, envNS, tooLong
@@ -260,6 +261,21 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 		// the default ceiling.
 		if limits.MaxElementDepth > 0 && depth > limits.MaxElementDepth {
 			return nil, op, envNS, fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", limits.MaxElementDepth)
+		}
+		if limits.MaxItems > 0 && len(path) >= 3 && path[1].local == "Body" {
+			name := se.Name.Local
+			isItem := false
+			switch name {
+			case "Items":
+				isItem = len(path) == 4 && path[3].local == "ItemList"
+			case "ItemIDs", "PropertyNames", "ServerSubHandles":
+				isItem = len(path) == 3
+			}
+			if isItem {
+				if items[name]++; items[name] > limits.MaxItems {
+					return nil, op, envNS, &TooManyItemsError{Element: name, Limit: limits.MaxItems}
+				}
+			}
 		}
 		if tooLong == nil {
 			tooLong = limits.checkNamespaces(se)
@@ -568,6 +584,13 @@ type DocumentLimits struct {
 	// The namespaces of SOAP, XML Schema and OPC XML-DA are exempt. A
 	// document over this limit is refused with a *NamespaceTooLongError.
 	MaxNamespaceLength int
+	// MaxItems bounds each list a request can have: the Items of an
+	// ItemList, and ItemIDs, PropertyNames and ServerSubHandles. A decoded
+	// item takes about a hundred times the memory of the shortest element
+	// that is one, so counting the decoded ones would be too late. A
+	// document over this limit is refused with a *TooManyItemsError at the
+	// first item too many, without reading on.
+	MaxItems int
 }
 
 // checkNamespaces checks the namespaces se declares.
@@ -595,6 +618,18 @@ type NamespaceTooLongError struct {
 // Error implements the error interface.
 func (e *NamespaceTooLongError) Error() string {
 	return fmt.Sprintf("xmlda: a namespace name has %d bytes, more than the maximum of %d", e.Length, e.Limit)
+}
+
+// TooManyItemsError reports a document with a list that has more entries than
+// DocumentLimits.MaxItems.
+type TooManyItemsError struct {
+	Element string // the name of the list's entries, e.g. "Items"
+	Limit   int
+}
+
+// Error implements the error interface.
+func (e *TooManyItemsError) Error() string {
+	return fmt.Sprintf("xmlda: more than the maximum of %d <%s> elements", e.Limit, e.Element)
 }
 
 // DocumentError is the error of NewDocumentWithLimits and the functions
