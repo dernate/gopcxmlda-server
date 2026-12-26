@@ -1272,6 +1272,9 @@ func numericAnyAsFloat64(e any) (float64, bool) {
 		return float64(v), true
 	case float64:
 		return v, true
+	case Decimal:
+		f, err := v.Float64()
+		return f, err == nil
 	default:
 		return 0, false
 	}
