@@ -259,7 +259,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			iv.Timestamp = &t
 		}
 	}
-	if raw, ok := attrValue(start.Attr, xml.Name{Local: "ResultID"}); ok {
+	if raw, ok := presentAttr(start.Attr, "ResultID"); ok {
 		rid, err := resolveQNameIn(d, start.Attr, raw)
 		if err != nil {
 			record("ResultID", ErrFail, err)
@@ -269,7 +269,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	}
 	// Resolved here, once, because an item may have any number of <Value>
 	// children and of attributes to look for the prefix in.
-	qualifierRaw, hasQualifier := attrValue(start.Attr, xml.Name{Local: "ValueTypeQualifier"})
+	qualifierRaw, hasQualifier := presentAttr(start.Attr, "ValueTypeQualifier")
 	var qualifier QName
 	var qualifierErr error
 	if hasQualifier {

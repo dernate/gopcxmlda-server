@@ -15,6 +15,23 @@ type GetStatusRequest struct {
 	XMLName             xml.Name `xml:"GetStatus"`
 	LocaleID            string   `xml:"LocaleID,attr,omitempty"`
 	ClientRequestHandle string   `xml:"ClientRequestHandle,attr,omitempty"`
+
+	localeIDSet bool // the attribute was there, if only blank
+}
+
+// RequestedLocaleID is RequestOptions.RequestedLocaleID for this request.
+func (r GetStatusRequest) RequestedLocaleID() (id string, ok bool) {
+	return requestedLocale(r.LocaleID, r.localeIDSet)
+}
+
+// UnmarshalXML implements xml.Unmarshaler, to notice a blank LocaleID.
+func (r *GetStatusRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type plain GetStatusRequest // without this method
+	if err := d.DecodeElement((*plain)(r), &start); err != nil {
+		return err
+	}
+	_, r.localeIDSet = attrValue(start.Attr, xml.Name{Local: "LocaleID"})
+	return nil
 }
 
 // Status is the server status reported by GetStatus (§3.2.2, pp.44-45).

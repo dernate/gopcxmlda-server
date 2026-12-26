@@ -689,6 +689,38 @@ func presentAttr(attrs []xml.Attr, local string) (string, bool) {
 	return v, v != ""
 }
 
+// boolAttr and int32Attr return the attribute local as the type the schema
+// declares, nil if it is missing or blank.
+func boolAttr(attrs []xml.Attr, local string) (*bool, error) {
+	v, ok := presentAttr(attrs, local)
+	if !ok {
+		return nil, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:boolean: %w", local, v, err)
+	}
+	return &b, nil
+}
+
+func int32Attr(attrs []xml.Attr, local string) (*int32, error) {
+	v, ok := presentAttr(attrs, local)
+	if !ok {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:int: %w", local, v, err)
+	}
+	n32 := int32(n)
+	return &n32, nil
+}
+
+// requestedLocale is the result of the RequestedLocaleID methods.
+func requestedLocale(id string, set bool) (string, bool) {
+	return id, set || id != ""
+}
+
 // qnameAttr renders qn as a plain (non-namespace-prefixed-by-Go) attribute
 // named local, e.g. ID="opc:E_FAIL". It always locally declares whatever
 // namespace prefix it uses — the same self-contained, conventional-prefix
@@ -852,28 +884,21 @@ func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, e
 
 // decodeReturnFlags reads the ReturnAllProperties/ReturnPropertyValues/
 // ReturnErrorText boolean attributes shared by BrowseRequest and
-// GetPropertiesRequest. errText is a *bool (not bool, unlike all/values)
-// because RequestOptions.ReturnErrorText's documented default is true —
-// an absent attribute must be distinguishable from an explicit "false" so
-// the default can actually apply, the same reason RequestOptions itself
-// uses *bool fields.
+// GetPropertiesRequest. For all three, missing and blank mean false here:
+// unlike in RequestOptions, the schema gives ReturnErrorText that default on
+// these two elements. errText still tells the two cases apart, because the
+// field it is for does.
 func decodeReturnFlags(attrs []xml.Attr) (all, values bool, errText *bool, err error) {
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReturnAllProperties"}); ok {
-		if all, err = strconv.ParseBool(strings.TrimSpace(v)); err != nil {
-			return false, false, nil, fmt.Errorf("xmlda: invalid ReturnAllProperties %q: %w", v, err)
-		}
+	allPtr, err := boolAttr(attrs, "ReturnAllProperties")
+	if err != nil {
+		return false, false, nil, err
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReturnPropertyValues"}); ok {
-		if values, err = strconv.ParseBool(strings.TrimSpace(v)); err != nil {
-			return false, false, nil, fmt.Errorf("xmlda: invalid ReturnPropertyValues %q: %w", v, err)
-		}
+	valuesPtr, err := boolAttr(attrs, "ReturnPropertyValues")
+	if err != nil {
+		return false, false, nil, err
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReturnErrorText"}); ok {
-		b, perr := strconv.ParseBool(strings.TrimSpace(v))
-		if perr != nil {
-			return false, false, nil, fmt.Errorf("xmlda: invalid ReturnErrorText %q: %w", v, perr)
-		}
-		errText = &b
+	if errText, err = boolAttr(attrs, "ReturnErrorText"); err != nil {
+		return false, false, nil, err
 	}
-	return all, values, errText, nil
+	return boolOrDefault(allPtr, false), boolOrDefault(valuesPtr, false), errText, nil
 }

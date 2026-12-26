@@ -66,8 +66,6 @@ func (r SubscriptionPolledRefreshRequest) MarshalXML(e *xml.Encoder, start xml.S
 func (r *SubscriptionPolledRefreshRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var shadow struct {
 		HoldTime         *wireTime      `xml:"HoldTime,attr"`
-		WaitTime         int32          `xml:"WaitTime,attr"`
-		ReturnAllItems   bool           `xml:"ReturnAllItems,attr"`
 		Options          RequestOptions `xml:"Options"`
 		ServerSubHandles []string       `xml:"ServerSubHandles"`
 	}
@@ -76,8 +74,18 @@ func (r *SubscriptionPolledRefreshRequest) UnmarshalXML(d *xml.Decoder, start xm
 	}
 	r.XMLName = start.Name
 	r.HoldTime = shadow.HoldTime.timePtr()
-	r.WaitTime = shadow.WaitTime
-	r.ReturnAllItems = shadow.ReturnAllItems
+	waitTime, err := int32Attr(start.Attr, "WaitTime")
+	if err != nil {
+		return err
+	}
+	if waitTime != nil {
+		r.WaitTime = *waitTime
+	}
+	returnAll, err := boolAttr(start.Attr, "ReturnAllItems")
+	if err != nil {
+		return err
+	}
+	r.ReturnAllItems = boolOrDefault(returnAll, false)
 	r.Options = shadow.Options
 	r.ServerSubHandles = shadow.ServerSubHandles
 	return nil
