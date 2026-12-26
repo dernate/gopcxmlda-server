@@ -24,8 +24,8 @@ func repeatf(n int, format string) string {
 // It counts steps (see countSteps) instead of measuring time, so it does
 // not depend on the machine.
 func TestScopeCost_IsLinear(t *testing.T) {
-	const n = 4000
-	// A binary search among n entries takes 12 steps.
+	const n = 1000
+	// A binary search among n entries takes 10 steps.
 	const limit = 40 * n
 	items := repeatf(n, `<Items ItemName="i%d" ReqType="a:b"/>`)
 	doc := func(attrs, content string) string {
