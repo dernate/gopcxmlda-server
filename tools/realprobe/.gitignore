@@ -1,0 +1,8 @@
+# Results describe somebody's plant server. They never belong in this
+# public repository.
+realprobe-result-*
+*.zip
+# Binaries of "go build" on any platform.
+/realprobe
+/realprobe-*
+*.exe
