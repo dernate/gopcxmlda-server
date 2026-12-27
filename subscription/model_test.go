@@ -35,6 +35,18 @@ func (s modelState) sample(now time.Time) backend.ItemSample {
 	return backend.ItemSample{Value: xmlda.NewInt32(s.val), Quality: q, Timestamp: now}
 }
 
+// visible is what a client sees of s: neither a value nor a quality with a
+// critical code, and no value with a bad quality.
+func (s modelState) visible() modelState {
+	if s.code.IsError() {
+		return modelState{code: s.code}
+	}
+	if s.bad {
+		s.val = 0
+	}
+	return s
+}
+
 // modelItem is the reference: how the changes of an item follow from the
 // samples, without any limit, buffer or lost reply. changes[:inFlight] are
 // part of a refresh that is being delivered.
@@ -51,8 +63,8 @@ type modelItem struct {
 func (it *modelItem) observe(s modelState) {
 	prev := it.state
 	it.state = s
+	s = s.visible()
 	if s.code.IsError() {
-		s.val, s.bad = 0, false
 		if prev.code != s.code {
 			it.changes = append(it.changes, s)
 		}
@@ -72,10 +84,7 @@ func (it *modelItem) observe(s modelState) {
 // report is what a refresh returns if there are no limits.
 func (it *modelItem) report(all bool) []modelState {
 	out := it.changes
-	current := it.state
-	if current.code.IsError() {
-		current.val, current.bad = 0, false
-	}
+	current := it.state.visible()
 	switch {
 	case !it.buffered && all:
 		return []modelState{current}
@@ -284,6 +293,7 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 					st.val, _ = e.Sample.Value.Int32()
 					st.bad = e.Sample.Quality.QualityField() != xmlda.QualityGood
 				}
+				st = st.visible()
 				got[e.Ref.ItemName] = append(got[e.Ref.ItemName], st)
 			}
 		}
@@ -357,7 +367,7 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 				if polled[handles[i/2]] {
 					it.inFlight = len(it.changes)
 					if all {
-						s := it.state
+						s := it.state.visible()
 						sent[it] = &s
 					}
 				}

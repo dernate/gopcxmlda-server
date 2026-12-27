@@ -180,6 +180,36 @@ func TestSampleChanged_NaNTransition(t *testing.T) {
 	}
 }
 
+// TestSampleChanged_HiddenValue: with a bad quality "the server will NOT
+// return a value" (§3.1.5, p.32) unless it is the last known one, so a
+// client cannot see such a value change.
+func TestSampleChanged_HiddenValue(t *testing.T) {
+	sample := func(v xmlda.Value, field xmlda.QualityField) backend.ItemSample {
+		return backend.ItemSample{Value: v, Quality: xmlda.NewQuality(field, xmlda.LimitNone, 0)}
+	}
+	one, two, array := xmlda.NewInt32(1), xmlda.NewInt32(2), xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{1}))
+	null := xmlda.NewNil(one.TypeName())
+	for name, tc := range map[string]struct {
+		prev, next backend.ItemSample
+		want       bool
+	}{
+		"hidden":               {sample(one, xmlda.QualityBadCommFailure), sample(two, xmlda.QualityBadCommFailure), false},
+		"hidden array":         {sample(one, xmlda.QualityBad), sample(array, xmlda.QualityBad), false},
+		"hidden, now none":     {sample(one, xmlda.QualityBad), sample(xmlda.Value{}, xmlda.QualityBad), false},
+		"the quality":          {sample(one, xmlda.QualityBad), sample(one, xmlda.QualityBadCommFailure), true},
+		"last known":           {sample(one, xmlda.QualityBadLastKnownValue), sample(two, xmlda.QualityBadLastKnownValue), true},
+		"last known, now none": {sample(one, xmlda.QualityBadLastKnownValue), sample(null, xmlda.QualityBadLastKnownValue), true},
+		"uncertain":            {sample(one, xmlda.QualityUncertain), sample(two, xmlda.QualityUncertain), true},
+		"null":                 {sample(null, xmlda.QualityGood), sample(one, xmlda.QualityGood), true},
+	} {
+		for _, deadband := range []float64{0, 10} {
+			if got := sampleChanged(tc.prev, tc.next, deadband); got != tc.want {
+				t.Errorf("%s, deadband %v: changed = %v, want %v", name, deadband, got, tc.want)
+			}
+		}
+	}
+}
+
 // TestPollOnce_SingleRate_Unaffected is the regression-safety companion:
 // when every item in a subscription shares the same rate (the common
 // case), per-item due-gating must not change behavior at all — every

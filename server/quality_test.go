@@ -2,11 +2,15 @@ package server
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -195,5 +199,59 @@ func TestBadQuality_DroppedValueIsLogged(t *testing.T) {
 		if tc.want > 0 && (!strings.HasPrefix(logged, "WARN") || !strings.Contains(logged, "x") || strings.Contains(logged, "secret")) {
 			t.Errorf("%s: want a warning with the item and without the value:\n%s", name, logged)
 		}
+	}
+}
+
+// TestBadQuality_HiddenValueIsNoChange: a refresh reports "value and/or
+// quality changes" (§2.5.1), and a value that is not sent has not changed for
+// the client.
+func TestBadQuality_HiddenValueIsNoChange(t *testing.T) {
+	fake := clocktest.New(testEpoch)
+	var mu sync.Mutex
+	var reads int
+	var sample backend.ItemSample
+	r := funcReader(func(_ context.Context, items []backend.ReadRequestItem) (readResults, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		return slices.Repeat(readResults{{Value: sample}}, len(items)), nil
+	})
+	readCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return reads
+	}
+	set := func(v int32, field xmlda.QualityField) {
+		mu.Lock()
+		defer mu.Unlock()
+		sample = backend.ItemSample{Value: xmlda.NewInt32(v), Quality: xmlda.NewQuality(field, xmlda.LimitNone, 0), Timestamp: testEpoch}
+	}
+	set(1, xmlda.QualityBadCommFailure)
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, fake)
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A" RequestedSamplingRate="1000"/></ItemList>`)))
+	changes := func() int {
+		// The second read starts once the result of the first is processed.
+		for range 2 {
+			before := readCount()
+			if !fake.WaitForPending(1, eventually) {
+				t.Fatal("no poll is scheduled")
+			}
+			fake.Advance(time.Second)
+			waitFor(t, "the item is read", eventually, func() bool { return readCount() > before })
+		}
+		var n int
+		_, got := refresh(t, h, sub.ServerSubHandle, false)
+		for _, l := range got.RItemList {
+			n += len(l.Items)
+		}
+		return n
+	}
+	set(2, xmlda.QualityBadCommFailure)
+	if n := changes(); n != 0 {
+		t.Errorf("%d changes for a value no client gets, want none", n)
+	}
+	set(2, xmlda.QualityBadLastKnownValue)
+	if n := changes(); n != 1 {
+		t.Errorf("%d changes for a change of the quality, want 1", n)
 	}
 }

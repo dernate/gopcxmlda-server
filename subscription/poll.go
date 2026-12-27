@@ -622,12 +622,17 @@ func scalarExceedsDeadband(pf, nf, deadbandPct float64) bool {
 // sampleChanged reports whether next differs meaningfully from prev: any
 // quality change always counts; a numeric value change counts if it
 // exceeds deadbandPct percent of the previous value (or unconditionally,
-// if deadbandPct is 0 or either value is non-numeric).
+// if deadbandPct is 0 or either value is non-numeric). A value that is not
+// sent because of its quality is no value for the client, so what it is does
+// not count.
 func sampleChanged(prev, next backend.ItemSample, deadbandPct float64) bool {
 	if prev.Quality.QualityField() != next.Quality.QualityField() ||
 		prev.Quality.LimitField() != next.Quality.LimitField() ||
 		prev.Quality.VendorField() != next.Quality.VendorField() {
 		return true
+	}
+	if sent := valueIsSent(next); !sent || !valueIsSent(prev) {
+		return sent != valueIsSent(prev)
 	}
 	if deadbandPct > 0 {
 		// §3.5.1: "The deadband will also apply to array types. The entire
@@ -669,4 +674,10 @@ func sampleChanged(prev, next backend.ItemSample, deadbandPct float64) bool {
 		}
 	}
 	return !prev.Value.Equal(next.Value)
+}
+
+// valueIsSent reports whether a client gets sample's value. It is the rule
+// of the function of the same name in package server, which builds the reply.
+func valueIsSent(sample backend.ItemSample) bool {
+	return sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, !sample.Value.IsNil())
 }
