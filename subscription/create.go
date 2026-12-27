@@ -40,6 +40,11 @@ type CreateItemRequest struct {
 	// FastestSamplingRate says that the client asks for "the fastest
 	// practical rate" (§2.5.3, p.15), which is a rate of 0 on the wire.
 	// RequestedSamplingRate is ignored then.
+	//
+	// backend.RateRequest has it the other way round: there 0 is the fastest
+	// rate, as in the protocol, and Default marks a missing one. A backend
+	// reads that type, while this one is filled in, and what is left out here
+	// must not come to the greatest load there is.
 	FastestSamplingRate bool
 	// Deadband is 0-100, in percent of the item's engineering unit range,
 	// see Manager.deadbands.

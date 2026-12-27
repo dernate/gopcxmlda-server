@@ -326,6 +326,12 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// more or nothing was requested (§2.5.3, p.17). How fast an item could
 	// be is not known, only what it got. That comes to the same: if all got
 	// more than the list's rate, those that inherited it got their fastest.
+	//
+	// Except if none inherited it: a list of 50 ms with items of 5 s and 7 s
+	// gives 5 s, while the pseudo code would give what the fastest of them is
+	// capable of. But the rate is "an indication of the fastest that a client
+	// should be submitting SubscriptionPolledRefresh requests" (p.15), and
+	// nothing can have changed any sooner than after these 5 s.
 	listRate := fastest
 	if r := xmlda.MergeItemParams(req.Params, req.ItemList.Params, xmlda.ItemParams{}).RequestedSamplingRate; r != nil && fastest > 0 {
 		listRate = max(listRate, msToDuration(*r))

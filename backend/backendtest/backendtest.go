@@ -147,10 +147,6 @@ func checkFailure(t *testing.T, what string, err error) {
 	}
 }
 
-// testReadResultShape checks the contract every per-item method shares:
-// one Result per requested item, in the same order. The server does not
-// reorder or re-pair them, so a backend that returns a different number
-// silently mislabels every item after the discrepancy.
 // testLocales checks that the backend works in every locale it lists. A
 // client is told that this locale was used, so what the server is and what an
 // item is must not depend on it.
@@ -185,6 +181,10 @@ func testLocales(t *testing.T, f Fixture) {
 	}
 }
 
+// testReadResultShape checks the contract every per-item method shares:
+// one Result per requested item, in the same order. The server does not
+// reorder or re-pair them, so a backend that returns a different number
+// silently mislabels every item after the discrepancy.
 func testReadResultShape(t *testing.T, f Fixture) {
 	items := []backend.ReadRequestItem{
 		{Ref: f.ReadableItem},
@@ -734,7 +734,6 @@ func levelOf(f Fixture, ref backend.ItemRef) (level backend.ItemRef, ok bool) {
 	return level, false
 }
 
-// testBrowsePropertiesByName is testGetPropertiesByName for Browse.
 // testEURange checks highEU and lowEU of an item that has them: the server
 // measures a Deadband against the range between them, and reports every change
 // if it cannot.
@@ -767,6 +766,7 @@ func testEURange(t *testing.T, f Fixture) {
 	}
 }
 
+// testBrowsePropertiesByName is testGetPropertiesByName for Browse.
 func testBrowsePropertiesByName(t *testing.T, f Fixture) {
 	if f.Backend.Browser == nil {
 		t.Skip("Backend has no Browser")

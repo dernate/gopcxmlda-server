@@ -132,6 +132,7 @@ func TestHandleSubscribe_ListSamplingRate(t *testing.T) {
 		"faster than supported":       {"50", `<Items ItemName="A"/><Items ItemName="A" RequestedSamplingRate="5000"/>`, 200},
 		"fastest":                     {"0", `<Items ItemName="A"/><Items ItemName="A" RequestedSamplingRate="5000"/>`, 200},
 		"none, items differ":          {"", `<Items ItemName="A" RequestedSamplingRate="700"/><Items ItemName="A" RequestedSamplingRate="5000"/>`, 700},
+		"every item has its own":      {"50", `<Items ItemName="A" RequestedSamplingRate="5000"/><Items ItemName="A" RequestedSamplingRate="7000"/>`, 5000},
 		"none at all":                 {"", `<Items ItemName="A"/>`, 1000},
 		"refused item does not count": {"", `<Items ItemName="None" RequestedSamplingRate="300"/><Items ItemName="A" RequestedSamplingRate="700"/>`, 700},
 		"no item":                     {"500", `<Items ItemName="None"/>`, 0},
