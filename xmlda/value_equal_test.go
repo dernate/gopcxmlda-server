@@ -1,6 +1,7 @@
 package xmlda
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -117,5 +118,28 @@ func TestValue_Equal_UnknownType(t *testing.T) {
 	v2 := unmarshalValue(t, doc)
 	if !v1.Equal(v2) {
 		t.Fatalf("expected two decodes of the same unknown-type value to compare equal")
+	}
+}
+
+// TestArrayEqual_NaN: a broken sensor in an array must not make the array a
+// new value on every poll. The scalar rule was fixed before the array one.
+func TestArrayEqual_NaN(t *testing.T) {
+	nan := math.NaN()
+	doubles := func(v ...float64) Value { return NewArrayValue(NewFloat64Array(v)) }
+	floats := func(v ...float32) Value { return NewArrayValue(NewFloat32Array(v)) }
+	for _, tc := range []struct {
+		a, b Value
+		want bool
+	}{
+		{doubles(1, nan), doubles(1, nan), true},
+		{doubles(1, nan), doubles(2, nan), false},
+		{doubles(1, nan), doubles(1, 2), false},
+		{doubles(1), doubles(1, nan), false},
+		{floats(1, float32(nan)), floats(1, float32(nan)), true},
+		{floats(1, float32(nan)), floats(1, 2), false},
+	} {
+		if got := tc.a.Equal(tc.b); got != tc.want {
+			t.Errorf("%v == %v: %v, want %v", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

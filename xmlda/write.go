@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
-	"strings"
 )
 
 // WriteItemList is Write's <ItemList> element. Items are represented as
@@ -75,13 +74,11 @@ func (r WriteRequest) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 
 // UnmarshalXML implements xml.Unmarshaler.
 func (r *WriteRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "ReturnValuesOnReply"}); ok {
-		b, err := strconv.ParseBool(strings.TrimSpace(v))
-		if err != nil {
-			return fmt.Errorf("xmlda: invalid ReturnValuesOnReply %q: %w", v, err)
-		}
-		r.ReturnValuesOnReply = b
+	returnValues, err := boolAttr(start.Attr, "ReturnValuesOnReply")
+	if err != nil {
+		return err
 	}
+	r.ReturnValuesOnReply = boolOrDefault(returnValues, false)
 	var shadow struct {
 		Options  RequestOptions `xml:"Options"`
 		ItemList WriteItemList  `xml:"ItemList"`

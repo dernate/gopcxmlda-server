@@ -165,18 +165,26 @@ var protocolNamespaces = map[string]bool{
 	"http://www.w3.org/2003/05/soap-encoding":   true,
 }
 
+// documentHead is what buildPrefixTable learns about the request on the way.
+type documentHead struct {
+	op    xml.Name // the SOAP Body's first child
+	envNS string   // the namespace of the root element
+	// localeID is that of the operation or of its Options.
+	localeID    string
+	localeIDSet bool
+}
+
 // buildPrefixTable scans raw for every namespace declaration
 // (xmlns="uri", the default namespace, and xmlns:prefix="uri") and records
-// it with its scope. It also returns the name of the SOAP Body's first
-// child and the namespace of the root element, both also with an error, as
-// far as they are known by then: whoever reports it has to know in which
-// SOAP version, and for which operation.
+// it with its scope. It also returns the document's head, also with an
+// error, as far as it is known by then: whoever reports it has to know in
+// which SOAP version, for which operation and in which language.
 //
 // The scopes are kept as input offsets because that is what ties them to
 // the later, typed decode: it reads the same bytes, and a nested
 // UnmarshalXML can ask its decoder for the offset but not for the elements
 // it is in.
-func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name, string, error) {
+func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, documentHead, error) {
 	table := &prefixTable{bindings: map[string][]prefixBinding{}}
 	// inScope holds, per prefix, the URIs the open elements bind it to, the
 	// innermost last.
@@ -194,30 +202,30 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 	// and 293 KB on a 1000-item Read, roughly a ninth of the whole
 	// request. This pass already visits every start element.
 	var path []openElement
-	var op xml.Name
-	var envNS string
+	var head documentHead
 	rootSeen := false
 	// tooLong is set once a namespace name exceeds the limit. From then on
 	// the scan only looks for the operation. In particular it does not
 	// compare attribute names any more, which takes time proportional to
 	// the namespace names in them.
 	var tooLong error
+	items := map[string]int{} // by the element name of the list's entries
 	for {
-		if tooLong != nil && op.Local != "" {
-			return nil, op, envNS, tooLong
+		if tooLong != nil && head.op.Local != "" {
+			return nil, head, tooLong
 		}
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, op, envNS, fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
+			return nil, head, fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
 		}
 		if pi, ok := tok.(xml.ProcInst); ok && strings.EqualFold(pi.Target, "xml") {
 			// normalizeDocument has removed the one that is allowed. This
 			// covers the declarations that name no encoding, or UTF-8;
 			// refuseCharset covers the others.
-			return nil, op, envNS, errMisplacedDeclaration
+			return nil, head, errMisplacedDeclaration
 		}
 		if _, ok := tok.(xml.EndElement); ok {
 			depth--
@@ -235,7 +243,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 			continue
 		}
 		if text, ok := tok.(xml.CharData); ok && depth == 0 && len(bytes.TrimSpace(text)) > 0 {
-			return nil, op, envNS, errors.New("xmlda: text outside the document's root element")
+			return nil, head, errors.New("xmlda: text outside the document's root element")
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
@@ -249,16 +257,20 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 			// check the operation below could come from a later root, and
 			// its handler would run on a payload that was never decoded.
 			if rootSeen {
-				return nil, op, envNS, fmt.Errorf("xmlda: second root element <%s>", se.Name.Local)
+				return nil, head, fmt.Errorf("xmlda: second root element <%s>", se.Name.Local)
 			}
 			rootSeen = true
-			envNS = se.Name.Space
+			head.envNS = se.Name.Space
 		}
 		// Envelope / Body / operation: the first grandchild of a Body that
 		// is itself a child of the root. Matching on the local name alone
 		// keeps this prefix-independent, exactly as the typed decode is.
-		if op.Local == "" && len(path) == 2 && path[1].local == "Body" {
-			op = se.Name
+		if head.op.Local == "" && len(path) == 2 && path[1].local == "Body" {
+			head.op = se.Name
+			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
+		}
+		if len(path) == 3 && path[1].local == "Body" && se.Name.Local == "Options" && !head.localeIDSet {
+			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
 		}
 		// The depth check rides along on this pass because it is the first
 		// thing that touches the document, and every protocol limit —
@@ -270,7 +282,22 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 		// cannot see. No conforming OPC XML-DA document comes close to
 		// the default ceiling.
 		if limits.MaxElementDepth > 0 && depth > limits.MaxElementDepth {
-			return nil, op, envNS, fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", limits.MaxElementDepth)
+			return nil, head, fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", limits.MaxElementDepth)
+		}
+		if limits.MaxItems > 0 && len(path) >= 3 && path[1].local == "Body" {
+			name := se.Name.Local
+			isItem := false
+			switch name {
+			case "Items":
+				isItem = len(path) == 4 && path[3].local == "ItemList"
+			case "ItemIDs", "PropertyNames", "ServerSubHandles":
+				isItem = len(path) == 3
+			}
+			if isItem {
+				if items[name]++; items[name] > limits.MaxItems {
+					return nil, head, &TooManyItemsError{Element: name, Limit: limits.MaxItems}
+				}
+			}
 		}
 		if tooLong == nil {
 			tooLong = limits.checkNamespaces(se)
@@ -280,7 +307,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 			continue
 		}
 		if err := checkUniqueAttrs(se); err != nil {
-			return nil, op, envNS, err
+			return nil, head, err
 		}
 		var declared []string
 		for _, a := range se.Attr {
@@ -296,12 +323,12 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, xml.Name
 		path = append(path, openElement{local: se.Name.Local, declared: declared})
 	}
 	if tooLong != nil {
-		return nil, op, envNS, tooLong
+		return nil, head, tooLong
 	}
 	if !rootSeen {
-		return nil, op, envNS, errors.New("xmlda: the document has no root element")
+		return nil, head, errors.New("xmlda: the document has no root element")
 	}
-	return table, op, envNS, nil
+	return table, head, nil
 }
 
 // checkUniqueAttrs refuses a start tag that has two attributes of the same
@@ -528,6 +555,8 @@ type Document struct {
 	// the same pass. It is what tells a caller which SOAP version the
 	// peer spoke; this package does not interpret it.
 	envelopeNS string
+	// charset is what the encoding named by the transport meant for raw.
+	charset charsetUse
 }
 
 // EnvelopeNamespace returns the namespace URI of the document's root
@@ -579,6 +608,13 @@ type DocumentLimits struct {
 	// The namespaces of SOAP, XML Schema and OPC XML-DA are exempt. A
 	// document over this limit is refused with a *NamespaceTooLongError.
 	MaxNamespaceLength int
+	// MaxItems bounds each list a request can have: the Items of an
+	// ItemList, and ItemIDs, PropertyNames and ServerSubHandles. A decoded
+	// item takes about a hundred times the memory of the shortest element
+	// that is one, so counting the decoded ones would be too late. A
+	// document over this limit is refused with a *TooManyItemsError at the
+	// first item too many, without reading on.
+	MaxItems int
 }
 
 // checkNamespaces checks the namespaces se declares.
@@ -608,6 +644,18 @@ func (e *NamespaceTooLongError) Error() string {
 	return fmt.Sprintf("xmlda: a namespace name has %d bytes, more than the maximum of %d", e.Length, e.Limit)
 }
 
+// TooManyItemsError reports a document with a list that has more entries than
+// DocumentLimits.MaxItems.
+type TooManyItemsError struct {
+	Element string // the name of the list's entries, e.g. "Items"
+	Limit   int
+}
+
+// Error implements the error interface.
+func (e *TooManyItemsError) Error() string {
+	return fmt.Sprintf("xmlda: more than the maximum of %d <%s> elements", e.Limit, e.Element)
+}
+
 // DocumentError is the error of NewDocumentWithLimits and the functions
 // based on it: why the document was refused, and what was known about it at
 // that point, which is what answering it takes.
@@ -620,6 +668,16 @@ type DocumentError struct {
 	Operation Operation
 	// Err is the reason.
 	Err error
+
+	localeID    string
+	localeIDSet bool
+}
+
+// RequestedLocaleID returns the LocaleID of the request and whether it has
+// one, as RequestOptions.RequestedLocaleID does, for the text that explains
+// the refusal; false if it was not reached.
+func (e *DocumentError) RequestedLocaleID() (id string, ok bool) {
+	return requestedLocale(e.localeID, e.localeIDSet)
 }
 
 // Error implements the error interface.
@@ -631,19 +689,43 @@ func (e *DocumentError) Unwrap() error { return e.Err }
 // NewDocumentWithLimits is NewDocument with explicit resource limits. Its
 // error is always a *DocumentError.
 func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error) {
-	raw, err := normalizeDocument(raw, limits.MaxSize)
+	return NewDocumentWithCharset(raw, "", limits)
+}
+
+// NewDocumentWithCharset is NewDocumentWithLimits for a document that came
+// with a statement about its encoding: charset is the parameter of that name
+// in the Content-Type header, "" if there was none. It applies if the
+// document has neither a byte-order mark nor an encoding declaration, and
+// names ISO-8859-1 or Windows-1252; otherwise it is ignored.
+func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (*Document, error) {
+	raw, use, err := normalizeDocument(raw, charset, limits.MaxSize)
 	if err != nil {
-		return nil, &DocumentError{Err: err}
+		return nil, &DocumentError{Err: use.explain(err)}
 	}
-	table, op, envNS, err := buildPrefixTable(raw, limits)
+	table, head, err := buildPrefixTable(raw, limits)
 	if err != nil {
 		return nil, &DocumentError{
-			EnvelopeNamespace: envNS,
-			Operation:         operations[QName{Space: op.Space, Local: op.Local}],
-			Err:               err,
+			EnvelopeNamespace: head.envNS,
+			Operation:         operations[QName{Space: head.op.Space, Local: head.op.Local}],
+			Err:               use.explain(err),
+			localeID:          head.localeID,
+			localeIDSet:       head.localeIDSet,
 		}
 	}
-	return &Document{raw: raw, table: table, operation: op, envelopeNS: envNS}, nil
+	return &Document{raw: raw, table: table, operation: head.op, envelopeNS: head.envNS, charset: use}, nil
+}
+
+// DoubtfulCharset reports whether the charset given to
+// NewDocumentWithCharset decided how doc was read and is probably wrong,
+// because the document is valid UTF-8 or got control characters by it. It
+// returns the encoding used, or "" if there is nothing to doubt. Such a
+// document decodes without an error, but names in it are not what the client
+// meant, so this is for a log entry about it.
+func (doc *Document) DoubtfulCharset() string {
+	if !doc.charset.doubtful {
+		return ""
+	}
+	return doc.charset.name
 }
 
 // Decode decodes doc into v, with doc's prefix scope available to every
@@ -685,6 +767,51 @@ func attrValue(attrs []xml.Attr, name xml.Name) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// presentAttr returns the value of the attribute local without the white
+// space around it, and whether there is one. A blank attribute counts as a
+// missing one: "Servers and clients should support null parameters by
+// intelligently ignoring them", and "by default, null and "" have the same
+// meaning" (§3.1.2 p.28). It is for the attributes that are numbers,
+// booleans or enumerations, none of which has an empty literal, so that
+// there is nothing else a blank one could mean than the default.
+func presentAttr(attrs []xml.Attr, local string) (string, bool) {
+	v, _ := attrValue(attrs, xml.Name{Local: local})
+	v = strings.TrimSpace(v)
+	return v, v != ""
+}
+
+// boolAttr and int32Attr return the attribute local as the type the schema
+// declares, nil if it is missing or blank.
+func boolAttr(attrs []xml.Attr, local string) (*bool, error) {
+	v, ok := presentAttr(attrs, local)
+	if !ok {
+		return nil, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:boolean: %w", local, v, err)
+	}
+	return &b, nil
+}
+
+func int32Attr(attrs []xml.Attr, local string) (*int32, error) {
+	v, ok := presentAttr(attrs, local)
+	if !ok {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:int: %w", local, v, err)
+	}
+	n32 := int32(n)
+	return &n32, nil
+}
+
+// requestedLocale is the result of the RequestedLocaleID methods.
+func requestedLocale(id string, set bool) (string, bool) {
+	return id, set || id != ""
 }
 
 // qnameAttr renders qn as a plain (non-namespace-prefixed-by-Go) attribute
@@ -850,28 +977,21 @@ func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, e
 
 // decodeReturnFlags reads the ReturnAllProperties/ReturnPropertyValues/
 // ReturnErrorText boolean attributes shared by BrowseRequest and
-// GetPropertiesRequest. errText is a *bool (not bool, unlike all/values)
-// because RequestOptions.ReturnErrorText's documented default is true —
-// an absent attribute must be distinguishable from an explicit "false" so
-// the default can actually apply, the same reason RequestOptions itself
-// uses *bool fields.
+// GetPropertiesRequest. For all three, missing and blank mean false here:
+// unlike in RequestOptions, the schema gives ReturnErrorText that default on
+// these two elements. errText still tells the two cases apart, because the
+// field it is for does.
 func decodeReturnFlags(attrs []xml.Attr) (all, values bool, errText *bool, err error) {
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReturnAllProperties"}); ok {
-		if all, err = strconv.ParseBool(strings.TrimSpace(v)); err != nil {
-			return false, false, nil, fmt.Errorf("xmlda: invalid ReturnAllProperties %q: %w", v, err)
-		}
+	allPtr, err := boolAttr(attrs, "ReturnAllProperties")
+	if err != nil {
+		return false, false, nil, err
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReturnPropertyValues"}); ok {
-		if values, err = strconv.ParseBool(strings.TrimSpace(v)); err != nil {
-			return false, false, nil, fmt.Errorf("xmlda: invalid ReturnPropertyValues %q: %w", v, err)
-		}
+	valuesPtr, err := boolAttr(attrs, "ReturnPropertyValues")
+	if err != nil {
+		return false, false, nil, err
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReturnErrorText"}); ok {
-		b, perr := strconv.ParseBool(strings.TrimSpace(v))
-		if perr != nil {
-			return false, false, nil, fmt.Errorf("xmlda: invalid ReturnErrorText %q: %w", v, perr)
-		}
-		errText = &b
+	if errText, err = boolAttr(attrs, "ReturnErrorText"); err != nil {
+		return false, false, nil, err
 	}
-	return all, values, errText, nil
+	return boolOrDefault(allPtr, false), boolOrDefault(valuesPtr, false), errText, nil
 }

@@ -36,14 +36,18 @@ type ItemRef struct {
 // the server orchestration layer using whatever coercion the Value type
 // exposes, so backends never need to know about ReqType.
 //
-// For a Bad-quality item with no last-known value at all (as opposed to
-// a stale-but-present one), set Value to xmlda.NewNil(<the item's
-// declared type>) rather than leaving it as some arbitrary zero value —
-// the server layer checks Value.IsNil() to implement the specification's
-// quality-driven value-presence rule (xmlda.ResolveValuePresence,
-// REQ-QUALITY-003): omit the wire Value entirely unless either quality is
-// Good/Uncertain, or quality is Bad and a genuine last-known value is
-// present (i.e. not IsNil()).
+// Whether a client gets Value depends on Quality (§3.1.5 p.32,
+// REQ-QUALITY-003): "The server will NOT return a value if the quality is
+// Bad", with one exception: "If 'Last Known Value' is available QualityField
+// = 'badLastKnownValue'". So a last value that is to be shown although it is
+// stale needs xmlda.QualityBadLastKnownValue. With any other bad quality,
+// such as QualityBad or QualityBadCommFailure, the client gets the quality
+// alone; the server drops Value and Timestamp, and logs that once if Value
+// was not nil. If there is no value, set Value to xmlda.NewNil(<the item's
+// declared type>) rather than to some arbitrary zero value.
+//
+// With a quality that is good or uncertain, set Timestamp as well. A zero
+// Timestamp is not sent.
 type ItemSample struct {
 	Value     xmlda.Value
 	Quality   xmlda.OPCQuality

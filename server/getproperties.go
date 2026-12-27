@@ -134,6 +134,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		// once for the whole request got its items back unqualified and
 		// could not match them against what it asked for.
 		h.noteCode(res.ResultID)
+		h.logAlteredCode("item ResultID", id.ItemName, res.ResultID)
 		list := xmlda.PropertyReplyList{ItemName: id.ItemName, ResultID: res.ResultID}
 		if id.ItemPath != nil || req.ItemPath != nil {
 			path := refs[i].ItemPath

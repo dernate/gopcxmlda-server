@@ -354,9 +354,13 @@ func resolveLenient(attrs []xml.Attr, raw string) QName {
 }
 
 // marshalXML12 writes the SOAP 1.2 fault shape (§5.4): Code/Value and
-// Reason/Text instead of 1.1's faultcode/faultstring, with the code
-// carried as a QName in a Value element rather than as the Fault's own
-// text.
+// Reason/Text instead of 1.1's faultcode/faultstring.
+//
+// Code/Value holds one of the five codes SOAP 1.2 defines and nothing else
+// (see readCode). A code of the application, such as an OPC result code, is
+// its Subcode, below the code Receiver: the code for a fault that is not
+// attributed to the contents of the message, which is also what its HTTP
+// status 500 says (a Sender fault is a 400).
 //
 // The two versions do not share a shape, so answering a SOAP 1.2 request
 // with a 1.1 fault handed a strict 1.2 stack a document it discards —
@@ -369,35 +373,31 @@ func (f Fault) marshalXML12(e *xml.Encoder, start xml.StartElement) error {
 		return err
 	}
 
-	codeStart := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:Code"}}
-	if err := e.EncodeToken(codeStart); err != nil {
-		return err
+	type subcode struct {
+		Value struct {
+			Declaration string `xml:"xmlns:q0,attr,omitempty"` // of FaultCodePrefix
+			Code        string `xml:",chardata"`
+		} `xml:"SOAP-ENV:Value"`
 	}
-	valueStart := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:Value"}}
-	valueText := f.Code.Local
+	var code struct {
+		Value   string   `xml:"SOAP-ENV:Value"`
+		Subcode *subcode `xml:"SOAP-ENV:Subcode"`
+	}
+	code.Value = "SOAP-ENV:Receiver"
 	switch {
 	case f.Code.Space == NS11 || f.Code.Space == NS12:
-		// A SOAP-defined code (Client/Sender, Server/Receiver,
-		// MustUnderstand, VersionMismatch) belongs in the 1.2 envelope
-		// namespace, and two of them were renamed.
-		valueText = "SOAP-ENV:" + soap12CodeName(f.Code.Local)
-	case f.Code.Space != "":
-		valueStart.Attr = append(valueStart.Attr,
-			xml.Attr{Name: xml.Name{Local: "xmlns:" + FaultCodePrefix}, Value: f.Code.Space})
-		valueText = FaultCodePrefix + ":" + f.Code.Local
-	}
-	if err := e.EncodeToken(valueStart); err != nil {
-		return err
-	}
-	if valueText != "" {
-		if err := e.EncodeToken(xml.CharData(valueText)); err != nil {
-			return err
+		// The SOAP-defined codes belong in the 1.2 envelope namespace, and
+		// two of them were renamed.
+		code.Value = "SOAP-ENV:" + soap12CodeName(f.Code.Local)
+	case f.Code.Local != "":
+		code.Subcode = new(subcode)
+		code.Subcode.Value.Code = f.Code.Local
+		if f.Code.Space != "" {
+			code.Subcode.Value.Declaration = f.Code.Space
+			code.Subcode.Value.Code = FaultCodePrefix + ":" + f.Code.Local
 		}
 	}
-	if err := e.EncodeToken(valueStart.End()); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(codeStart.End()); err != nil {
+	if err := e.EncodeElement(code, xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:Code"}}); err != nil {
 		return err
 	}
 

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"runtime/debug"
@@ -70,6 +71,16 @@ type Handler struct {
 	statusWarnOnce sync.Once
 	// versionWarnOnce does the same for a missing ProductVersion.
 	versionWarnOnce sync.Once
+	// timestampWarnOnce does the same for items without a timestamp: a
+	// backend that sets none does so for each item, on every request.
+	timestampWarnOnce sync.Once
+	// droppedValueWarnOnce does the same for values that are not sent
+	// because of their quality.
+	droppedValueWarnOnce sync.Once
+	// alteredTexts limits what logAlteredText writes.
+	alteredTexts repeatedEvents
+	// doubtfulCharsets does the same for logDoubtfulCharset.
+	doubtfulCharsets repeatedEvents
 	// created stands in for a StartTime the backend does not report.
 	created time.Time
 	// invalidState holds the undefined ServerState the backend last
@@ -127,6 +138,12 @@ type Handler struct {
 // missing ProductVersion or list of locales is reported but not replaced,
 // as only the application knows them; the schema allows both to be absent.
 func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus {
+	h.logAlteredText("ProductVersion", "", st.ProductVersion)
+	h.logAlteredText("StatusInfo", "", st.StatusInfo)
+	h.logAlteredText("VendorInfo", "", st.VendorInfo)
+	for _, id := range st.SupportedLocaleIDs {
+		h.logAlteredText("SupportedLocaleIDs", "", id) // RevisedLocaleID is one of them
+	}
 	if problems := validateServerStatus(st); len(problems) > 0 {
 		h.statusWarnOnce.Do(func() {
 			h.log.Error("backend GetStatus returned an incomplete ServerStatus; "+
@@ -196,7 +213,11 @@ func validateServerStatus(st backend.ServerStatus) []string {
 // the application supplied none.
 func (h *Handler) requiresFault(op string, state xmlda.ServerState) (bool, xmlda.ErrorCode) {
 	if h.cfg.RequiresFault != nil {
-		return h.cfg.RequiresFault(op, state)
+		refuse, code := h.cfg.RequiresFault(op, state)
+		if refuse {
+			h.logAlteredCode("fault code", op, code)
+		}
+		return refuse, code
 	}
 	return xmlda.RequiresFault(op, state)
 }
@@ -647,10 +668,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One Document for the whole request: its namespace-prefix table is
 	// built once here and reused by the typed decode in each handler,
 	// instead of being rebuilt from scratch per decode.
-	doc, err := xmlda.NewDocumentWithLimits(body, xmlda.DocumentLimits{
+	doc, err := xmlda.NewDocumentWithCharset(body, charsetOf(r.Header.Get("Content-Type")), xmlda.DocumentLimits{
 		MaxElementDepth:    h.cfg.MaxElementDepth,
 		MaxSize:            h.cfg.MaxRequestBodyBytes,
 		MaxNamespaceLength: h.cfg.MaxIdentifierLength,
+		MaxItems:           h.cfg.MaxItemsPerRequest,
 	})
 	if err != nil {
 		var refused *xmlda.DocumentError
@@ -658,16 +680,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Known as soon as the root element was read, whatever is wrong
 			// behind it.
 			version = soap.VersionOf(refused.EnvelopeNamespace)
+			fw.refused = refused
 		}
+		var tooMany *xmlda.TooManyItemsError
 		var tooLong *xmlda.NamespaceTooLongError
-		if errors.As(err, &tooLong) {
-			// Not a malformed document but one of the strings
-			// Config.MaxIdentifierLength is about. Checking it there, once,
-			// covers every place a name can be used in.
+		if errors.As(err, &tooMany) || errors.As(err, &tooLong) {
+			// Not a malformed document but one over a configured limit.
 			if name := refused.Operation.Name.Local; name != "" {
 				opName = name
 				h.metrics.IncRequest(opName)
 			}
+			if tooMany != nil {
+				// The handlers check the decoded lists as well, but by then
+				// the memory the limit is there to save has been used.
+				h.metrics.IncRequestError(opName, "limit_exceeded")
+				writeFault(w, version, limitExceededFault(fmt.Sprintf(
+					"too many <%s> in one %s request (maximum %d)", tooMany.Element, opName, tooMany.Limit)))
+				return
+			}
+			// One of the strings Config.MaxIdentifierLength is about.
+			// Checking it there, once, covers every place a name can be
+			// used in.
 			h.refuseOverlong(w, version, opName, "namespace name", xmlda.ErrOutOfMemory)
 			return
 		}
@@ -686,6 +719,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// error code it was waiting for.
 	version = soapVersion(doc)
 	fw.doc = doc
+	h.logDoubtfulCharset(doc)
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
 		h.metrics.IncParseError()
@@ -954,6 +988,16 @@ func apparentVersion(r *http.Request, body []byte) soap.Version {
 		return soap.Version12
 	}
 	return soap.Version11
+}
+
+// charsetOf returns the charset parameter of the Content-Type ct, "" if it
+// has none or cannot be parsed.
+func charsetOf(ct string) string {
+	_, params, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return ""
+	}
+	return params["charset"]
 }
 
 // soapVersion reports the SOAP version a decoded request was written in,

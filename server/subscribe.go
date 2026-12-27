@@ -36,9 +36,9 @@ func msInt32(d time.Duration) int32 {
 
 // convertible reports whether values of v's data type can be converted to
 // reqType at all. A present value that merely does not fit the requested
-// type's range does not make them inconvertible: the item stays
-// subscribed, reports the condition for that value, and delivers the next
-// one that fits.
+// type's range, or a string that is no literal of it, does not make them
+// inconvertible: the item stays subscribed, reports the condition for that
+// value, and delivers the next one that fits.
 func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
 	if !v.IsValid() || v.IsNil() && v.TypeName().Local == "anyType" {
 		// The backend declared no data type to judge by. §3.5.2 (p. 60) has
@@ -47,16 +47,44 @@ func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
 		// comes.
 		return true
 	}
-	if _, ok := coerceToReqType(v, reqType); ok {
-		return true
+	for _, v := range append(representatives(v), v) {
+		if _, ok := coerceToReqType(v, reqType); ok || coercionError(v, *reqType) == xmlda.ErrRange {
+			return true
+		}
 	}
-	if t := v.Type(); v.Kind() != xmlda.KindScalar ||
-		!isIntegerScalarType(t) && t != xmlda.TypeFloat && t != xmlda.TypeDouble && t != xmlda.TypeDecimal {
-		return false
+	return false
+}
+
+// representatives returns values such that at least one of them converts to
+// each other type that values of the type of v can be converted to at all.
+func representatives(v xmlda.Value) []xmlda.Value {
+	if v.Kind() != xmlda.KindScalar {
+		return nil
 	}
-	// Zero is in the range of every numeric type.
-	_, ok := coerceToReqType(xmlda.NewInt32(0), reqType)
-	return ok
+	switch v.Type() {
+	case xmlda.TypeString:
+		// Which types a string converts to depends on what it says.
+		texts := []string{"0", "2000-01-01T00:00:00Z", "00:00:00Z", "2000-01-01Z", "PT0S"}
+		values := make([]xmlda.Value, len(texts))
+		for i, text := range texts {
+			values[i] = xmlda.NewString(text)
+		}
+		return values
+	case xmlda.TypeByte, xmlda.TypeUnsignedByte, xmlda.TypeShort, xmlda.TypeUnsignedShort, xmlda.TypeInt, xmlda.TypeUnsignedInt,
+		xmlda.TypeLong, xmlda.TypeUnsignedLong, xmlda.TypeFloat, xmlda.TypeDouble, xmlda.TypeDecimal:
+		return []xmlda.Value{xmlda.NewInt32(0)}
+	case xmlda.TypeBoolean:
+		return []xmlda.Value{xmlda.NewBool(false)}
+	case xmlda.TypeDateTime:
+		return []xmlda.Value{xmlda.NewDateTime(time.Unix(0, 0))}
+	case xmlda.TypeTime:
+		return []xmlda.Value{xmlda.NewTime(time.Unix(0, 0))}
+	case xmlda.TypeDate:
+		return []xmlda.Value{xmlda.NewDate(time.Unix(0, 0))}
+	case xmlda.TypeDuration:
+		return []xmlda.Value{xmlda.NewDuration("PT0S")}
+	}
+	return nil
 }
 
 func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {

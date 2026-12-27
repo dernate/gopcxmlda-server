@@ -21,7 +21,7 @@ type GetPropertiesRequest struct {
 	ItemPath             *string // hierarchical default, overridable per ItemIdentifier
 	ReturnAllProperties  bool
 	ReturnPropertyValues bool
-	// ReturnErrorText requests human-readable Errors text. Default: true
+	// ReturnErrorText requests human-readable Errors text. Default: false
 	// (see ReturnErrorTextOrDefault) — a pointer so "attribute absent" is
 	// distinguishable from "explicitly false", the same reason
 	// RequestOptions.ReturnErrorText is a pointer.
@@ -30,9 +30,16 @@ type GetPropertiesRequest struct {
 	// PropertyNames filters which properties to return; ignored if
 	// ReturnAllProperties is true.
 	PropertyNames []QName
+
+	localeIDSet bool // the attribute was there, if only blank
 }
 
-// ReturnErrorTextOrDefault returns ReturnErrorText, or its default (true)
+// RequestedLocaleID is RequestOptions.RequestedLocaleID for this request.
+func (r GetPropertiesRequest) RequestedLocaleID() (id string, ok bool) {
+	return requestedLocale(r.LocaleID, r.localeIDSet)
+}
+
+// ReturnErrorTextOrDefault returns ReturnErrorText, or its default (false)
 // if unset.
 func (r GetPropertiesRequest) ReturnErrorTextOrDefault() bool {
 	// false, not RequestOptions' true: the schema gives this attribute a
@@ -47,7 +54,7 @@ func (r GetPropertiesRequest) ReturnErrorTextOrDefault() bool {
 // MarshalXML implements xml.Marshaler.
 func (r GetPropertiesRequest) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	start.Name = xml.Name{Local: "GetProperties"}
-	if r.LocaleID != "" {
+	if _, ok := r.RequestedLocaleID(); ok {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "LocaleID"}, Value: r.LocaleID})
 	}
 	if r.ClientRequestHandle != "" {
@@ -89,7 +96,7 @@ func (r GetPropertiesRequest) MarshalXML(e *xml.Encoder, start xml.StartElement)
 
 // UnmarshalXML implements xml.Unmarshaler.
 func (r *GetPropertiesRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	r.LocaleID, _ = attrValue(start.Attr, xml.Name{Local: "LocaleID"})
+	r.LocaleID, r.localeIDSet = attrValue(start.Attr, xml.Name{Local: "LocaleID"})
 	r.ClientRequestHandle, _ = attrValue(start.Attr, xml.Name{Local: "ClientRequestHandle"})
 	if v, ok := attrValue(start.Attr, xml.Name{Local: "ItemPath"}); ok {
 		r.ItemPath = &v

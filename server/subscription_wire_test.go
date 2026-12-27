@@ -251,11 +251,13 @@ func TestHandleSubscribe_ImpossibleReqTypeRejectsTheItem(t *testing.T) {
 		// rejected and subscribed are ClientItemHandles.
 		rejected, subscribed []string
 	}{
-		{"wrong kind of type", item("Str", "xsd:int"), []string{"Str"}, nil},
+		{"wrong kind of type", item("Str", "xsd:base64Binary"), []string{"Str"}, nil},
 		{"unknown type", item("Int", "xsd:nosuch"), []string{"Int"}, nil},
 		{"unknown type, no value yet", item("NoValueYet", "xsd:nosuch"), []string{"NoValueYet"}, nil},
-		{"one of two", item("Str", "xsd:int") + item("Int", "xsd:double"), []string{"Str"}, []string{"Int"}},
+		{"one of two", item("Str", "xsd:base64Binary") + item("Int", "xsd:double"), []string{"Str"}, []string{"Int"}},
 		{"possible, no value yet", item("NoValueYet", "xsd:double"), nil, []string{"NoValueYet"}},
+		// "text" is no number, but the item's next value may be one.
+		{"present text not a number", item("Str", "xsd:int"), nil, []string{"Str"}},
 		// 70000 does not fit a short, but the item's next value may.
 		{"present value out of range", item("Int", "xsd:short"), nil, []string{"Int"}},
 	} {

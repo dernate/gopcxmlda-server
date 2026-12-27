@@ -138,18 +138,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		// where the client is entitled to both the code and the data.
 		haveSample := hasUsableValue(resultID)
 
-		// The value-presence guard mirrors applyReqType's: an item with no
-		// value to coerce must keep its real condition rather than being
-		// relabelled E_BADTYPE.
-		if haveSample && merged[i].ReqType != nil && sample.Value.IsValid() && !sample.Value.IsNil() {
-			coerced, ok := coerceToReqType(sample.Value, merged[i].ReqType)
-			if !ok {
-				resultID = coercionError(sample.Value, *merged[i].ReqType)
-				haveSample = false
-			} else {
-				sample.Value = coerced
-			}
-		}
+		sample, haveSample, resultID = applyReqType(sample, haveSample, resultID, merged[i].ReqType)
 
 		items[i] = h.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
 		codes = append(codes, items[i].ResultID)

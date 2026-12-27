@@ -19,6 +19,8 @@ func TestRealClient_ValueTypesRoundTrip(t *testing.T) {
 	at := time.Date(2026, 3, 14, 15, 9, 26, 500_000_000, time.UTC)
 	day := time.Date(2026, 3, 14, 0, 0, 0, 0, time.UTC)
 	clock := time.Date(0, 1, 1, 15, 9, 26, 0, time.UTC)
+	// The date with which the server transmits a time of day.
+	clockSent := time.Date(1899, 12, 30, 15, 9, 26, 0, time.UTC)
 
 	// The Go types on the reading side are the client's decoding table, see
 	// gopcxmlda.TValue; they differ between scalars and array elements.
@@ -42,7 +44,7 @@ func TestRealClient_ValueTypesRoundTrip(t *testing.T) {
 		{"string", " a <b> & \"c\" ü\n", " a <b> & \"c\" ü\n"},
 		{"dateTime", at, at},
 		{"date", day, day},
-		{"time", clock, clock},
+		{"time", clock, clockSent},
 		{"duration", "P1DT2H3M4.5S", "P1DT2H3M4.5S"},
 		{"base64Binary", []byte{0, 1, 254, 255}, []byte{0, 1, 254, 255}},
 		{"ArrayOfBoolean", []bool{true, false}, []any{true, false}},
@@ -61,6 +63,11 @@ func TestRealClient_ValueTypesRoundTrip(t *testing.T) {
 		{"ArrayOfAnyType", []any{true, "x", []int32{7}}, []any{true, "x", []any{7}}},
 	}
 
+	// "time, and date are transmitted as dateTime while duration is
+	// transmitted as a string", named by a ValueTypeQualifier (§2.7.1 p.24).
+	// The client writes them with their own type, which is accepted too.
+	transmittedAs := map[string]string{"time": "dateTime", "date": "dateTime", "duration": "string"}
+
 	client, _ := newTestServer(t)
 	ctx := context.Background()
 
@@ -73,8 +80,13 @@ func TestRealClient_ValueTypesRoundTrip(t *testing.T) {
 					t.Fatalf("%s: got %+v, want one successful item", source, items)
 				}
 				v := items[0].Value
-				if v.Type != tt.xmlType {
-					t.Errorf("%s: got type %q, want %q", source, v.Type, tt.xmlType)
+				wantType, qualifier := tt.xmlType, ""
+				if as, ok := transmittedAs[tt.xmlType]; ok {
+					wantType, qualifier = as, "xsd:"+tt.xmlType
+				}
+				if v.Type != wantType || items[0].ValueTypeQualifier != qualifier {
+					t.Errorf("%s: got type %q with qualifier %q, want %q with %q",
+						source, v.Type, items[0].ValueTypeQualifier, wantType, qualifier)
 				}
 				if !reflect.DeepEqual(inUTC(v.Value), tt.want) {
 					t.Errorf("%s: got value %#v, want %#v", source, v.Value, tt.want)
@@ -115,6 +127,44 @@ func inUTC(v any) any {
 		return out
 	}
 	return v
+}
+
+// TestRealClient_QualifiedValueCanBeWrittenBack writes what a Read returned
+// for a time, a date and a duration, qualifier included, and reads it again.
+func TestRealClient_QualifiedValueCanBeWrittenBack(t *testing.T) {
+	client, _ := newTestServer(t)
+	ctx := context.Background()
+	for typ, value := range map[string]any{
+		"time":     time.Date(0, 1, 1, 15, 9, 26, 0, time.UTC),
+		"date":     time.Date(2026, 3, 14, 0, 0, 0, 0, time.UTC),
+		"duration": "P1DT2H",
+	} {
+		t.Run(typ, func(t *testing.T) {
+			write := func(item gopcxmlda.TItem) {
+				t.Helper()
+				crh, cih := newHandles(t, 1)
+				if _, err := client.Write(ctx, []gopcxmlda.TItem{item}, &crh, &cih, "", clientOptions()); err != nil {
+					t.Fatalf("Write: %v", err)
+				}
+			}
+			read := func() gopcxmlda.TItem {
+				t.Helper()
+				crh, cih := newHandles(t, 1)
+				got, err := client.Read(ctx, []gopcxmlda.TItem{{ItemName: "Demo/Message"}}, &crh, &cih, "", clientOptions())
+				if err != nil || len(got.Response.ItemList.Items) != 1 {
+					t.Fatalf("Read: %v, %+v", err, got)
+				}
+				return got.Response.ItemList.Items[0]
+			}
+			write(gopcxmlda.TItem{ItemName: "Demo/Message", Value: gopcxmlda.TValue{Type: typ, Value: value}})
+			first := read()
+			write(gopcxmlda.TItem{ItemName: "Demo/Message", Value: first.Value, ValueTypeQualifier: first.ValueTypeQualifier})
+			second := read()
+			if second.ValueTypeQualifier != "xsd:"+typ || !reflect.DeepEqual(inUTC(second.Value.Value), inUTC(first.Value.Value)) {
+				t.Errorf("got %+v, want %+v", second, first)
+			}
+		})
+	}
 }
 
 // TestRealClient_GetStatusLists checks the two repeatable elements of

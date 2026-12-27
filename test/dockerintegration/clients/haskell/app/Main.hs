@@ -46,6 +46,13 @@ capacity = "Plant/BuildingB/Tank1/Capacity"
 sensors = "Plant/BuildingB/Tank1/Sensors"
 resetCode = "Plant/BuildingB/Tank1/ResetCode" -- write-only
 
+-- | Items whose type is transmitted as another one: a time and a date in UTC,
+-- and a duration.
+cleanedAt, commissionedOn, cycleTime :: Text
+cleanedAt = "Plant/BuildingB/Tank1/CleanedAt"
+commissionedOn = "Plant/BuildingB/Tank1/CommissionedOn"
+cycleTime = "Plant/BuildingB/Tank1/CycleTime"
+
 -- | Every option on, so the server's gating of ItemName/ItemPath/
 -- Timestamp/DiagnosticInfo is exercised rather than left at its sparse
 -- defaults.
@@ -364,6 +371,39 @@ main = do
           (#value item == Just (Opc.DoubleValue 3000))
           (show (#value item))
       other -> check "write-clamp-applied-limit" False (show (length other) <> " items")
+
+  -- === time, date and duration ============================================
+  -- Transmitted as dateTime and string, with the intended type in
+  -- ValueTypeQualifier (§2.7.1 p.24).
+  let xsdName = Opc.NamespacedQName "http://www.w3.org/2001/XMLSchema"
+      qualified =
+        [ ("time", cleanedAt, "DateTimeValue 1899-12-30 14:00:00 UTC", "time"),
+          ("date", commissionedOn, "DateTimeValue 2020-07-01 00:00:00 UTC", "date"),
+          ("duration", cycleTime, "StringValue \"PT1H30M\"", "duration")
+        ]
+  forM_ qualified $ \(name, item, value, qualifier) -> do
+    res <- op Opc.read (readReq [item])
+    withOk ("read-" <> name) res $ \resp ->
+      case V.toList (maybe V.empty #items (#rItemList resp)) of
+        [i] -> do
+          check
+            ("read-" <> name)
+            (fmap show (#value i) == Just value && #valueTypeQualifier i == Just (xsdName qualifier))
+            (show (#value i, #valueTypeQualifier i))
+          -- What was read can be written back as it is.
+          forM_ (#value i) $ \v -> do
+            wr <- op Opc.write (writeReq [(writeItem item v) {Opc._valueTypeQualifier = #valueTypeQualifier i}] True)
+            withOk ("write-" <> name) wr $ \written ->
+              check
+                ("write-" <> name)
+                (map (\w -> (#resultId w, #value w)) (V.toList (maybe V.empty #items (#rItemList written))) == [(Nothing, Just v)])
+                (show (#rItemList written))
+        other -> check ("read-" <> name) False (show (length other) <> " items")
+
+  -- CLIENT LIMITATION: values without a timezone (Tank1/ShiftStart and
+  -- Tank1/InspectedOn) are not read here. They are sent as a dateTime without
+  -- one, which XML Schema allows (Part 2 §3.2.7), but this client then fails
+  -- to parse the whole response. The other clients read and write them.
 
   -- === Browse =============================================================
   rootRes <- op Opc.browse (browseUnder Nothing)

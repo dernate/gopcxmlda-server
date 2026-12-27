@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -20,11 +22,16 @@ func unencodableValues() map[string]xmlda.Value {
 			[]xmlda.Decimal{"1.5", ""})),
 		"nested value never constructed": xmlda.NewArrayValue(xmlda.NewAnyArray(
 			[]xmlda.Value{xmlda.NewInt32(1), {}})),
-		"year 0":          xmlda.NewDateTime(testEpoch.AddDate(-2024, 0, 0)),
-		"year 0 in array": xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewDate(testEpoch.AddDate(-2024, 0, 0))})),
-		"QName":           xmlda.NewQNameValue(xmlda.QName{Space: "urn:v", Local: "secret garbage"}),
-		"quality":         xmlda.NewQualityValue(xmlda.NewQuality("BAD", xmlda.LimitNone, 0)),
-		"nil of no type":  xmlda.NewNil(xmlda.QName{Space: "urn:v", Local: "no name"}),
+		"year 0":                        xmlda.NewDateTime(testEpoch.AddDate(-2024, 0, 0)),
+		"year 0 in array":               xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewDate(testEpoch.AddDate(-2024, 0, 0))})),
+		"QName":                         xmlda.NewQNameValue(xmlda.QName{Space: "urn:v", Local: "secret garbage"}),
+		"quality":                       xmlda.NewQualityValue(xmlda.NewQuality("BAD", xmlda.LimitNone, 0)),
+		"control character in a string": xmlda.NewString("secret\x01"),
+		"string that is not UTF-8":      xmlda.NewString("secret \xF6l"),
+		"control character in an array": xmlda.NewArrayValue(xmlda.NewStringArray([]string{"a", "secret\x00"})),
+		"control character next to a missing string": xmlda.NewArrayValue(xmlda.NewNullableStringArray([]*string{nil, ptr("secret\x1F")})),
+		"nil of an impossible type":                  xmlda.NewNil(xmlda.QName{Space: "urn:\x01", Local: "T"}),
+		"nil of no type":                             xmlda.NewNil(xmlda.QName{Space: "urn:v", Local: "no name"}),
 	}
 }
 
@@ -161,5 +168,181 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 				t.Errorf("the log does not name the item, or shows its value:\n%s", logged)
 			}
 		})
+	}
+}
+
+// TestUnsendableNames: a name or text with characters XML does not have
+// cannot be reported for an item, but it must not be altered in silence.
+func TestUnsendableNames(t *testing.T) {
+	be, _, reader := newMinimalBackend()
+	reader.Set(backend.ItemRef{ItemName: "x"}, xmlda.NewInt32(1))
+	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{
+		{Name: "fine \uFFFD", IsItem: true, Ref: &backend.ItemRef{ItemName: "fine"}},
+		{Name: "K\xF6ln", IsItem: true, Ref: &backend.ItemRef{ItemName: "bad\x01"},
+			Properties: []backend.Property{{ID: xmlda.PropDescription, Description: "bad\x02"}}},
+	}}}
+	log := &recordingLogger{}
+	h := newTestHandler(t, be, Config{}, clock.Real{})
+	h.log = log
+	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+		`<Browse xmlns="`+xmlda.Namespace+`" ReturnAllProperties="true"/>`+soapEnvelopeClose))
+	if len(got.Elements) != 2 || got.Elements[1].Name != "K\uFFFDln" {
+		t.Errorf("elements: %+v", got.Elements)
+	}
+	logged := strings.Join(log.Lines(), "\n")
+	for _, field := range []string{"Browse element Name", "Browse element ItemName", "property Description"} {
+		if strings.Count(logged, field) != 1 {
+			t.Errorf("want one log entry about the %s:\n%s", field, logged)
+		}
+	}
+	if n := len(log.Lines()); n != 3 {
+		t.Errorf("%d log entries, want 3:\n%s", n, logged)
+	}
+}
+
+// TestAlteredTexts_LogIsBounded: an address space with names in another
+// encoding must not fill the log on every Browse, and the log must not show
+// a DiagnosticInfo, which can contain process data.
+func TestAlteredTexts_LogIsBounded(t *testing.T) {
+	elements := make([]backend.BrowseElement, 1000)
+	for i := range elements {
+		name := "K\xF6ln " + strconv.Itoa(i)
+		elements[i] = backend.BrowseElement{Name: name, IsItem: true, Ref: &backend.ItemRef{ItemName: name}}
+	}
+	be, _, _ := newMinimalBackend()
+	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: elements}}
+	be.Reader = diagnosticReader{"secret \x01"}
+	fake := clocktest.New(testEpoch)
+	log := &recordingLogger{}
+	h := newTestHandler(t, be, Config{}, fake)
+	h.log = log
+	browse := func() {
+		decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Browse xmlns="`+xmlda.Namespace+`"/>`+soapEnvelopeClose))
+	}
+	browse()
+	browse()
+	lines := log.Lines()
+	if len(lines) != 2 { // ItemName and Name
+		t.Fatalf("%d log entries, want one for each kind of text:\n%s", len(lines), strings.Join(lines[:min(5, len(lines))], "\n"))
+	}
+	if !strings.Contains(lines[0], `K\xf6ln 0`) {
+		t.Errorf("the entry does not name the item: %s", lines[0])
+	}
+	fake.Advance(repeatedLogInterval)
+	browse()
+	lines = log.Lines()[2:]
+	if len(lines) != 2 || !strings.Contains(lines[0], " 2000") {
+		t.Errorf("later: want one more entry for each kind, with the number of texts since the first:\n%s", strings.Join(lines, "\n"))
+	}
+
+	before := len(log.Lines())
+	readAndSubscribe(t, h)
+	lines = log.Lines()[before:]
+	if len(lines) != 1 || !strings.Contains(lines[0], "DiagnosticInfo") || strings.Contains(lines[0], "secret") || !strings.Contains(lines[0], " 8") {
+		t.Errorf("want one entry about DiagnosticInfo with its length only:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// diagnosticReader returns a value with the same DiagnosticInfo for all items.
+type diagnosticReader struct{ info string }
+
+func (r diagnosticReader) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out := make([]backend.Result[backend.ItemSample], len(items))
+	for i := range out {
+		out[i].Value = backend.ItemSample{Value: xmlda.NewInt32(1), Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}
+		out[i].DiagnosticInfo = r.info
+	}
+	return out, nil
+}
+
+// TestAlteredTexts_EveryBackendString sends a text XML cannot contain through
+// every place a backend or the application can put one, and expects an entry
+// for each. The place that is forgotten is the one an operator searches for.
+func TestAlteredTexts_EveryBackendString(t *testing.T) {
+	const bad = "bad\x01"
+	vendorCode := xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:" + bad, Local: "E_VENDOR"}}
+	ref := backend.ItemRef{ItemName: bad, ItemPath: bad}
+	props := []backend.Property{
+		{Namespace: "urn:v", Name: bad, Description: bad, Ref: &ref, Value: xmlda.NewInt32(1)},
+		{Namespace: bad, Name: "fine", ResultID: vendorCode},
+	}
+	be, _, _ := newMinimalBackend()
+	be.Status = badStatus{backend.ServerStatus{State: xmlda.ServerStateRunning, StartTime: testEpoch,
+		ProductVersion: bad, StatusInfo: bad, VendorInfo: bad, SupportedLocaleIDs: []string{"en", bad}}}
+	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{
+		{Name: bad, IsItem: true, Ref: &ref, Properties: props}}}}
+	be.Properties = &testProperties{props: map[backend.ItemRef][]backend.Property{{ItemName: "x"}: props}}
+	be.Reader = failingReader{vendorCode, bad}
+	log := &recordingLogger{}
+	h := newTestHandler(t, be, Config{ErrorText: func(xmlda.ErrorCode, string) string { return bad }}, clock.Real{})
+	h.log = log
+	post := func(op, attrs, content string) {
+		t.Helper()
+		raw := readBody(t, postSOAP(t, h, soapEnvelopeOpen+`<`+op+` xmlns="`+xmlda.Namespace+`" `+attrs+`>`+content+`</`+op+`>`+soapEnvelopeClose))
+		if strings.Contains(raw, "Fault") {
+			t.Errorf("%s: %s", op, raw)
+		}
+	}
+	logged := func() string { return strings.Join(log.Lines(), "\n") }
+
+	post("GetStatus", "", "")
+	for _, field := range []string{"ProductVersion", "StatusInfo", "VendorInfo", "SupportedLocaleIDs"} {
+		if !strings.Contains(logged(), "field "+field+" ") {
+			t.Errorf("GetStatus: no entry about %s", field)
+		}
+	}
+	post("Browse", `ReturnAllProperties="true" ReturnPropertyValues="true" ReturnErrorText="true"`, "")
+	for _, field := range []string{"Browse element Name", "Browse element ItemName", "Browse element ItemPath", "property Name",
+		"property Namespace", "property Description", "property ItemName", "property ItemPath", "property ResultID", "error text"} {
+		if !strings.Contains(logged(), "field "+field+" ") {
+			t.Errorf("Browse: no entry about %s", field)
+		}
+	}
+	post("Read", "", `<Options ReturnDiagnosticInfo="true"/><ItemList><Items ItemName="x"/></ItemList>`)
+	for _, field := range []string{"DiagnosticInfo", "item ResultID"} {
+		if !strings.Contains(logged(), "field "+field+" ") {
+			t.Errorf("Read: no entry about %s", field)
+		}
+	}
+}
+
+type badStatus struct{ status backend.ServerStatus }
+
+func (s badStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+	return s.status, nil
+}
+
+// failingReader answers every item with the same code and DiagnosticInfo.
+type failingReader struct {
+	code xmlda.ErrorCode
+	info string
+}
+
+func (r failingReader) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out := make([]backend.Result[backend.ItemSample], len(items))
+	for i := range out {
+		out[i].ResultID, out[i].DiagnosticInfo = r.code, r.info
+	}
+	return out, nil
+}
+
+// TestUnsendableContinuationPoint: a client could not send such a cursor back
+// as it was issued, so its next Browse would fail with
+// E_INVALIDCONTINUATIONPOINT and nothing would say why.
+func TestUnsendableContinuationPoint(t *testing.T) {
+	for _, cursor := range []string{"page\x00two", "page \xF6"} {
+		be, _, _ := newMinimalBackend()
+		be.Browser = &testBrowser{result: backend.BrowseResult{
+			Elements: []backend.BrowseElement{{Name: "a"}}, ContinuationPoint: cursor}}
+		log := &recordingLogger{}
+		h := newTestHandler(t, be, Config{}, clock.Real{})
+		h.log = log
+		raw := readBody(t, postSOAP(t, h, browseRequestBody()))
+		if !strings.Contains(raw, ":E_FAIL<") {
+			t.Errorf("%q: want the fault E_FAIL, got %s", cursor, raw)
+		}
+		if logged := strings.Join(log.Lines(), "\n"); !strings.Contains(logged, "ContinuationPoint") || strings.Contains(logged, "page") {
+			t.Errorf("%q: want an entry about the ContinuationPoint without its content:\n%s", cursor, logged)
+		}
 	}
 }

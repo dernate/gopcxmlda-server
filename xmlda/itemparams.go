@@ -73,7 +73,10 @@ func MergeItemParams(levels ...ItemParams) ItemParams {
 // decodeItemParamsAttrs extracts whichever hierarchical parameters are
 // present in attrs into an ItemParams, resolving ReqType's QName value
 // against the element's own declarations first and then d's
-// document scope. Fields absent from attrs are left nil.
+// document scope. Fields absent from attrs are left nil, and so are blank
+// numbers and booleans (see presentAttr): there is nothing they could
+// override the level above with. A blank ItemPath or ReqType has a meaning of
+// its own.
 //
 // The returned error is always an *ItemDecodeError, and the returned
 // ItemParams still carries whatever was parsed before the failure — so an
@@ -100,39 +103,23 @@ func decodeItemParamsAttrs(d *xml.Decoder, attrs []xml.Attr) (ItemParams, error)
 		}
 		p.ReqType = &qn
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "MaxAge"}); ok {
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
-		if err != nil {
-			return p, &ItemDecodeError{Field: "MaxAge", Code: ErrFail,
-				Err: fmt.Errorf("%q is not a valid xsd:int: %w", v, err)}
-		}
-		n32 := int32(n)
-		p.MaxAge = &n32
+	var err error
+	if p.MaxAge, err = int32Attr(attrs, "MaxAge"); err != nil {
+		return p, &ItemDecodeError{Field: "MaxAge", Code: ErrFail, Err: err}
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "Deadband"}); ok {
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if v, ok := presentAttr(attrs, "Deadband"); ok {
+		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
 			return p, &ItemDecodeError{Field: "Deadband", Code: ErrFail,
 				Err: fmt.Errorf("%q is not a valid xsd:float: %w", v, err)}
 		}
 		p.Deadband = &f
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "RequestedSamplingRate"}); ok {
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
-		if err != nil {
-			return p, &ItemDecodeError{Field: "RequestedSamplingRate", Code: ErrFail,
-				Err: fmt.Errorf("%q is not a valid xsd:int: %w", v, err)}
-		}
-		n32 := int32(n)
-		p.RequestedSamplingRate = &n32
+	if p.RequestedSamplingRate, err = int32Attr(attrs, "RequestedSamplingRate"); err != nil {
+		return p, &ItemDecodeError{Field: "RequestedSamplingRate", Code: ErrFail, Err: err}
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "EnableBuffering"}); ok {
-		b, err := strconv.ParseBool(strings.TrimSpace(v))
-		if err != nil {
-			return p, &ItemDecodeError{Field: "EnableBuffering", Code: ErrFail,
-				Err: fmt.Errorf("%q is not a valid xsd:boolean: %w", v, err)}
-		}
-		p.EnableBuffering = &b
+	if p.EnableBuffering, err = boolAttr(attrs, "EnableBuffering"); err != nil {
+		return p, &ItemDecodeError{Field: "EnableBuffering", Code: ErrFail, Err: err}
 	}
 	return p, nil
 }

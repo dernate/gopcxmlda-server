@@ -3,7 +3,9 @@ package xmlda
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // CheckEncodable reports whether v can be put on the wire, and if not,
@@ -11,7 +13,7 @@ import (
 // valid for the type it declares.
 //
 // Most constructors cannot go wrong, but some take what only the caller
-// can get right: NewDuration, NewDecimalValue (Decimal is a string type
+// can get right: NewString (see ValidText), NewDuration, NewDecimalValue (Decimal is a string type
 // anyone can convert to), NewQNameValue, NewQualityValue, NewNil, and the
 // date types for years XML Schema does not have. A response is one
 // document, so a value like that has to be found before encoding starts:
@@ -24,7 +26,7 @@ func (v Value) CheckEncodable() error {
 	if !v.IsValid() {
 		return errors.New("xmlda: the value was never constructed and has no type")
 	}
-	if !isNCName(v.typeName.Local) || v.typeName.Space == xmlnsNamespace {
+	if !isNCName(v.typeName.Local) || v.typeName.Space == xmlnsNamespace || !ValidText(v.typeName.Space) {
 		return fmt.Errorf("xmlda: %s is not a possible name of a type", v.typeName)
 	}
 	if v.isNil {
@@ -35,8 +37,10 @@ func (v Value) CheckEncodable() error {
 	case KindScalar:
 		reason = unencodableScalar(v.scalar, v.typ)
 	case KindQuality:
-		if q, ok := v.scalar.(OPCQuality); ok && !q.isDefined() {
-			reason = "it uses a quality or limit the specification does not define"
+		if q, ok := v.scalar.(OPCQuality); ok {
+			if err := q.CheckEncodable(); err != nil {
+				reason = strings.TrimPrefix(err.Error(), "xmlda: ")
+			}
 		}
 	case KindArray:
 		switch data := v.array.data.(type) {
@@ -44,6 +48,21 @@ func (v Value) CheckEncodable() error {
 			for i, elem := range data {
 				if err := elem.CheckEncodable(); err != nil {
 					return fmt.Errorf("xmlda: %s element %d: %w", v.typeName, i, err)
+				}
+			}
+		case []string:
+			for i, elem := range data {
+				if reason = unencodableScalar(elem, TypeString); reason != "" {
+					return fmt.Errorf("xmlda: %s element %d: %s", v.typeName, i, reason)
+				}
+			}
+		case []*string:
+			for i, elem := range data {
+				if elem == nil {
+					continue
+				}
+				if reason = unencodableScalar(*elem, TypeString); reason != "" {
+					return fmt.Errorf("xmlda: %s element %d: %s", v.typeName, i, reason)
 				}
 			}
 		case []Decimal:
@@ -66,6 +85,24 @@ func (v Value) CheckEncodable() error {
 	return nil
 }
 
+// ValidText reports whether an XML document can contain s: whether it is
+// valid UTF-8 and has only characters of XML 1.0 (§2.2), which leaves out
+// most control characters. The encoder would write U+FFFD in place of
+// anything else, so that a client gets another string than the one meant.
+// Text from devices often is in another encoding, such as ISO-8859-1, and has
+// to be converted, or is no text but bytes, for which there is NewBytes.
+func ValidText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
+			return false
+		}
+	}
+	return true
+}
+
 // unencodableScalar returns why val has no literal in type t, "" if it has
 // one. Types not listed have one for every value their Go type can hold.
 func unencodableScalar(val any, t ScalarType) string {
@@ -75,11 +112,14 @@ func unencodableScalar(val any, t ScalarType) string {
 			return "it is not a decimal literal"
 		}
 	case string:
+		if !ValidText(val) {
+			return "it contains bytes that are not UTF-8, or characters that XML does not have"
+		}
 		if t == TypeDuration && !ValidDuration(val) {
 			return "it is not a duration literal"
 		}
 	case QName:
-		if !isNCName(val.Local) || val.Space == xmlnsNamespace {
+		if !isNCName(val.Local) || val.Space == xmlnsNamespace || !ValidText(val.Space) {
 			return "it is not a qualified name"
 		}
 	case time.Time:

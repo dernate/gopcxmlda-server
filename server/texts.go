@@ -42,7 +42,9 @@ func (h *Handler) hookText(code xmlda.ErrorCode, locale string) (text string) {
 			text = ""
 		}
 	}()
-	return h.cfg.ErrorText(code, locale)
+	text = h.cfg.ErrorText(code, locale)
+	h.logAlteredText("error text", code.Local, text)
+	return text
 }
 
 // builtInText is the English text for code, whatever code it is.
@@ -120,6 +122,8 @@ type faultWriter struct {
 	h *Handler
 	// doc is the request, nil until it has been read.
 	doc *xmlda.Document
+	// refused is what is known of a request that is no Document.
+	refused *xmlda.DocumentError
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.
@@ -154,6 +158,10 @@ func (w *faultWriter) locale() string {
 	var supported []string
 	if known := w.h.lastStatus.Load(); known != nil {
 		supported = known.SupportedLocaleIDs
+	}
+	if w.refused != nil {
+		id, _ := w.refused.RequestedLocaleID()
+		return reviseLocale(id, supported)
 	}
 	if w.h.cfg.ErrorText == nil || w.doc == nil {
 		return reviseLocale("", supported)

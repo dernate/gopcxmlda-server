@@ -128,7 +128,7 @@ func (h *Handler) readRecovered(ctx context.Context, reqs []backend.ReadRequestI
 // finishWrittenValue brings the value into the form the reply needs, or
 // removes it if no reply can carry it.
 func (h *Handler) finishWrittenValue(v *writtenValue, ref backend.ItemRef, written *xmlda.Value) {
-	if !v.have || !v.sample.Value.IsValid() {
+	if !v.have || !valueIsSent(v.sample) {
 		return
 	}
 	if err := checkEncodable(v.sample.Value); err != nil {

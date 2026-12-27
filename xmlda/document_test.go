@@ -142,3 +142,31 @@ func TestDocumentLimits_NamespaceLength(t *testing.T) {
 		}
 	}
 }
+
+// TestDocumentLimits_Items: each list a request can have may be as long as
+// the limit and no longer. Elements of the same name that are no entries of
+// such a list do not count, and neither do those of another list.
+func TestDocumentLimits_Items(t *testing.T) {
+	doc := func(op, inner string) []byte {
+		return []byte(`<E><Header><ItemList><Items/><Items/><Items/><Items/></ItemList></Header><Body><` + op + `>` + inner + `</` + op + `></Body></E>`)
+	}
+	n := func(n int, item string) string { return strings.Repeat(item, n) }
+	list := func(inner string) string { return `<ItemList>` + inner + `</ItemList>` }
+	for _, tc := range []struct{ op, fits, over, element string }{
+		{"Read", list(n(3, `<Items/>`)), list(n(4, `<Items/>`)), "Items"},
+		{"GetProperties", n(3, `<ItemIDs/>`) + n(3, `<PropertyNames/>`), n(4, `<ItemIDs/>`), "ItemIDs"},
+		{"Browse", n(3, `<PropertyNames/>`), n(4, `<PropertyNames/>`), "PropertyNames"},
+		{"SubscriptionPolledRefresh", n(3, `<ServerSubHandles/>`), n(4, `<ServerSubHandles/>`), "ServerSubHandles"},
+		{"Write", list(`<Items><Value>` + n(9, `<Items/>`) + `</Value></Items>`), list(n(4, `<Items/>`) + `<broken`), "Items"},
+	} {
+		limits := DocumentLimits{MaxItems: 3}
+		if _, err := NewDocumentWithLimits(doc(tc.op, tc.fits), limits); err != nil {
+			t.Errorf("%s at the limit: %v", tc.op, err)
+		}
+		_, err := NewDocumentWithLimits(doc(tc.op, tc.over), limits)
+		var tooMany *TooManyItemsError
+		if !errors.As(err, &tooMany) || tooMany.Element != tc.element || tooMany.Limit != 3 {
+			t.Errorf("%s over the limit: %v", tc.op, err)
+		}
+	}
+}

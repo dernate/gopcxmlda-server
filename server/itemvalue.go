@@ -27,8 +27,16 @@ func hasUsableValue(c xmlda.ErrorCode) bool {
 // that a test can see what happens to a value the check misses.
 var checkEncodable = xmlda.Value.CheckEncodable
 
+// valueIsSent reports whether a client gets sample's value: whether there is
+// one, and its quality allows it (xmlda.ResolveValuePresence). It has to be
+// asked before anything else is done with the value, because one that is not
+// sent must not be the reason for a result code either.
+func valueIsSent(sample backend.ItemSample) bool {
+	return sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, !sample.Value.IsNil())
+}
+
 // buildItemValue is the function of the same name for an outcome that came
-// from the backend: a value no response can carry becomes the item's own
+// from the backend: a value or quality no response can carry becomes the item's own
 // E_FAIL, logged for the operator, instead of failing the encoding of the
 // response with every other item in it.
 //
@@ -38,19 +46,42 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 	h.noteCode(resultID)
 	// A Value that was never constructed is not an error here:
 	// buildItemValue reports such an item without a value.
-	if haveSample && sample.Value.IsValid() {
-		if err := checkEncodable(sample.Value); err != nil {
-			h.log.Error("the backend's value for an item cannot be encoded; reporting E_FAIL for the item",
+	if haveSample {
+		what, err := "quality", sample.Quality.CheckEncodable()
+		if err == nil && valueIsSent(sample) {
+			what, err = "value", checkEncodable(sample.Value)
+		}
+		if err != nil {
+			h.log.Error("the backend's "+what+" for an item cannot be encoded; reporting E_FAIL for the item",
 				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrFail
-			reason := "the server's value cannot be represented: " + err.Error()
+			reason := "the server's " + what + " cannot be represented: " + err.Error()
 			if diagnosticInfo != "" {
 				reason = diagnosticInfo + "; " + reason
 			}
 			diagnosticInfo = reason
 		}
 	}
-	return buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
+	if haveSample && sample.Value.IsValid() && !sample.Value.IsNil() && !valueIsSent(sample) {
+		h.droppedValueWarnOnce.Do(func() {
+			h.log.Warn("an item has a value, but a bad quality with which no value is sent; if it is the last known one, "+
+				"its quality has to be badLastKnownValue (see backend.ItemSample; reported once)",
+				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "quality", string(sample.Quality.QualityField()))
+		})
+	}
+	if opts.ReturnDiagnosticInfoOrDefault() {
+		h.logAlteredText("DiagnosticInfo", ref.ItemName, diagnosticInfo)
+	}
+	h.logAlteredCode("item ResultID", ref.ItemName, resultID)
+	iv := buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
+	if iv.Value != nil && iv.Timestamp == nil && opts.ReturnItemTimeOrDefault() {
+		h.timestampWarnOnce.Do(func() {
+			h.log.Error("the backend's sample for an item has no usable timestamp; clients that ask for one get none "+
+				"(set backend.ItemSample.Timestamp; reported once)",
+				"itemPath", ref.ItemPath, "itemName", ref.ItemName)
+		})
+	}
+	return iv
 }
 
 // writeOnlyAsNil has the reply for a write-only item carry an empty Value of
@@ -132,12 +163,18 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 	// report as a blanket E_FAIL fault, discarding every other item's data
 	// over one malformed one. server/browse.go's toItemProperty already
 	// gates property values this way; item values were the gap.
-	haveLastKnown := sample.Value.IsValid() && !sample.Value.IsNil()
-	if sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, haveLastKnown) {
+	//
+	// A value next to any bad quality but badLastKnownValue is not sent, and
+	// neither is its timestamp ("If ReturnItemTime, and 'Last Known Value' is
+	// available, the time corresponding to the returned value", p.33).
+	if valueIsSent(sample) {
 		v := sample.Value
 		iv.Value = &v
-		if opts.ReturnItemTimeOrDefault() {
-			ts := sample.Timestamp
+		// The attribute is optional. A Timestamp that was never set would
+		// say that the value dates from the year 1, and any other time put
+		// in its place would be made up: §3.1.5 (p.31) has it be "the most
+		// accurate time the server is able to associate with a value".
+		if ts := sample.Timestamp; opts.ReturnItemTimeOrDefault() && ts.UTC().Year() > 1 {
 			iv.Timestamp = &ts
 		}
 	}

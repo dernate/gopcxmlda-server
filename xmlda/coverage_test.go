@@ -25,6 +25,7 @@ func TestArray_NumericFloat64s(t *testing.T) {
 		"unsignedLong":  NewUint64Array([]uint64{0, 9}),
 		"float":         NewFloat32Array([]float32{1.5, -2.5}),
 		"double":        NewFloat64Array([]float64{1.5, -2.5}),
+		"decimal":       NewDecimalArray([]Decimal{"1.5", "-2.50"}),
 	} {
 		got, ok := a.NumericFloat64s()
 		if !ok {

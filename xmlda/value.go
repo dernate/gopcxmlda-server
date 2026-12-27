@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -289,6 +290,12 @@ func (v Value) IsValid() bool { return !v.typeName.IsZero() }
 // only supported way to compare two Values — their fields are
 // unexported specifically so callers cannot depend on their internal
 // representation, only on typed accessors and this method.
+//
+// Two values of a type this package does not know are equal if their content
+// has the same bytes and the prefixes of the names in it stand for the same
+// namespaces. The same content written with another prefix is therefore a
+// different value. What a prefix within text stands for is not compared: only
+// the vendor's type tells that it is one, and RawValue does not record it.
 func (v Value) Equal(other Value) bool {
 	if v.kind != other.kind || v.typ != other.typ || v.isNil != other.isNil {
 		return false
@@ -297,7 +304,11 @@ func (v Value) Equal(other Value) bool {
 	case KindArray:
 		return v.array.equal(other.array)
 	case KindUnknown:
-		return v.typeName == other.typeName && bytes.Equal(v.raw.InnerXML, other.raw.InnerXML)
+		// The bytes mean the same only with the same namespaces for their
+		// prefixes. Namespaces has the bindings the content uses from
+		// around it, and no others; its own declarations are in the bytes.
+		return v.typeName == other.typeName && bytes.Equal(v.raw.InnerXML, other.raw.InnerXML) &&
+			maps.Equal(v.raw.Namespaces, other.raw.Namespaces)
 	case KindQuality:
 		// Compared through the accessors, not field by field: OPCQuality
 		// holds its enum fields as pointers so an absent attribute is
@@ -328,7 +339,7 @@ func scalarEqual(t ScalarType, a, b any) bool {
 	case TypeDateTime, TypeTime, TypeDate:
 		at, aok := a.(time.Time)
 		bt, bok := b.(time.Time)
-		return aok == bok && at.Equal(bt)
+		return aok == bok && valuePart(t, at).Equal(valuePart(t, bt))
 	case TypeFloat, TypeDouble:
 		// IEEE-754 says NaN != NaN, but the question this function
 		// answers is "is this the same value as before", and two
@@ -349,6 +360,25 @@ func scalarEqual(t ScalarType, a, b any) bool {
 	default:
 		return a == b
 	}
+}
+
+// valuePart returns t without what a value of the given type does not have,
+// the date of a time or the time of day of a date. The caller of NewTime or
+// NewDate may have passed any, and so may a peer that transmits the value as
+// a dateTime.
+func valuePart(typ ScalarType, t time.Time) time.Time {
+	year, month, day := t.Date()
+	_, offset := t.Zone()
+	switch typ {
+	case TypeTime:
+		// In UTC, so that times are equal that differ in the timezone only,
+		// even if one of them is on the day before there.
+		u := t.UTC()
+		return time.Date(1, 1, 1, u.Hour(), u.Minute(), u.Second(), u.Nanosecond(), time.UTC)
+	case TypeDate:
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Add(-time.Duration(offset) * time.Second)
+	}
+	return t
 }
 
 // numericAsFloat reports a's float value for the two floating-point
@@ -415,6 +445,20 @@ func equalOrBothNaN[F float32 | float64](a, b F) bool {
 // typeName actually denotes (array, scalar, or unrecognized), matching
 // the xsi:nil decode path (decodeNilKind) — a nil ArrayOf<X>-typed value
 // must still report KindArray, not be silently flattened to KindScalar.
+//
+// If the type is not known, or not to be told, use xsd:anyType:
+//
+//	xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})
+//
+// is written as <Value xsi:nil="true"/> without an xsi:type, and is what
+// such an element is decoded to.
+//
+// The specification requires such values: of a write-only item, "The
+// response will provide an empty value element and its type will be xsi:nil"
+// (§3.3.2 p.49, §3.4.2 p.52), and likewise "if the server does not have a
+// value" at the time of a Subscribe (§3.5.2 p.60). Its schema contradicts that by
+// not declaring the Value of an ItemValue nillable (Appendix B), so a
+// validating client may object to one. This library follows the text.
 func NewNil(typeName QName) Value {
 	kind, typ := decodeNilKind(typeName)
 	return Value{kind: kind, typ: typ, typeName: typeName, isNil: true}
@@ -436,8 +480,14 @@ func decodeNilKind(typeName QName) (Kind, ScalarType) {
 	if typeName == qualityTypeName {
 		return KindQuality, ""
 	}
+	if typeName == anyTypeName {
+		return KindUnknown, TypeAnyType
+	}
 	return KindUnknown, ""
 }
+
+// anyTypeName is the type of a value nothing is known about.
+var anyTypeName = QName{Space: XSDNamespace, Local: "anyType"}
 
 // qualityTypeName is the xsi:type an OPCQuality-typed Value declares.
 var qualityTypeName = QName{Space: Namespace, Local: "OPCQuality"}
@@ -585,15 +635,16 @@ func NewDateTime(t time.Time) Value {
 }
 
 // NewTime returns a scalar Value of XSD type time. It is written with t's
-// timezone, or without one if t is in NoTimezone. See
-// docs/specification/open-questions.md OQ-12 for how this differs from the
-// dateTime+ValueTypeQualifier encoding some peers use.
+// timezone, or without one if t is in NoTimezone; its date is ignored. An
+// ItemValue transmits it as a dateTime with a ValueTypeQualifier, see
+// docs/specification/open-questions.md OQ-12.
 func NewTime(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeTime, typeName: QName{XSDNamespace, "time"}, scalar: t}
 }
 
 // NewDate returns a scalar Value of XSD type date. It is written with t's
-// timezone, or without one if t is in NoTimezone. See OQ-12.
+// timezone, or without one if t is in NoTimezone; its time of day is ignored.
+// An ItemValue transmits it as a dateTime with a ValueTypeQualifier.
 func NewDate(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeDate, typeName: QName{XSDNamespace, "date"}, scalar: t}
 }
@@ -753,9 +804,7 @@ func (v Value) Uint8() (uint8, error) {
 // accessors, this deliberately loses which exact numeric type v held —
 // callers that need that distinction, or need exact-integer precision
 // beyond float64's 2^53-exact range (int64/uint64), must use Type() plus
-// the specific typed accessor instead (see server/coerce.go's
-// integer-to-integer coercion path, which avoids this method for exactly
-// that reason). Intended for callers that only need an approximate
+// the specific typed accessor instead, or ConvertTo. Intended for callers that only need an approximate
 // numeric comparison, e.g. subscription deadband evaluation.
 func (v Value) NumericAsFloat64() (float64, bool) {
 	if v.isNil || v.kind != KindScalar {
@@ -1242,6 +1291,9 @@ func numericAnyAsFloat64(e any) (float64, bool) {
 		return float64(v), true
 	case float64:
 		return v, true
+	case Decimal:
+		f, err := v.Float64()
+		return f, err == nil
 	default:
 		return 0, false
 	}
@@ -1366,6 +1418,12 @@ func parseXSDDateTimeZone(s string) (time.Time, error) {
 // a value keeps its meaning on its way through a backend. Use it with
 // time.Time.In or time.Date to say that a time of day or a date is not
 // tied to any timezone.
+//
+// Some clients do not cope with that. An item's time or date is transmitted
+// as a dateTime (§2.7.1 p.24), which then has no timezone either. XML Schema
+// allows it, but there are clients that reject such a dateTime, and with it
+// the whole response, all other items included. Values that such clients are
+// to read should be given a timezone. Any other location has one.
 var NoTimezone = time.FixedZone("unspecified", 0)
 
 // parseLayouts parses s by the first of layouts that fits. The result is
@@ -1424,9 +1482,11 @@ var timeLayouts = []string{
 // in the fields absent from the layout (year 0, month 1, day 1) — exactly
 // the "drop the component this type doesn't carry" behavior xsd:time
 // needs, with no separate zeroing step. For the timezone see parseLayouts.
+// 24:00:00 is midnight here as well, and without a date the same as 00:00:00.
 func parseXSDTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
-	t, err := parseLayouts(s, timeLayouts)
+	normalized, _ := normalizeEndOfDay("T" + s)
+	t, err := parseLayouts(normalized[1:], timeLayouts)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, err)
 	}
@@ -1474,9 +1534,10 @@ func parseBytesLiteral(s string) ([]byte, error) {
 	return b, nil
 }
 
-// parseUnsigned is strconv.ParseUint for decimal literals, except that a
-// negative number is out of range and not a syntax error: it is an integer
-// like any other, only not one the type can hold. -0 is 0.
+// parseUnsigned is strconv.ParseUint for decimal literals, except that they
+// may have a sign (XSD Part 2 §3.3.13), and that a negative number is out of
+// range and not a syntax error: it is an integer like any other, only not
+// one the type can hold. -0 is 0.
 func parseUnsigned(s string, bitSize int) (uint64, error) {
 	if strings.HasPrefix(s, "-") {
 		i, err := strconv.ParseInt(s, 10, 64)
@@ -1485,7 +1546,7 @@ func parseUnsigned(s string, bitSize int) (uint64, error) {
 		}
 		return 0, err
 	}
-	return strconv.ParseUint(s, 10, bitSize)
+	return strconv.ParseUint(strings.TrimPrefix(s, "+"), 10, bitSize)
 }
 
 // parseScalar parses text as an xsd literal of the given ScalarType. It
@@ -1848,24 +1909,24 @@ func (v Value) marshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if v.kind == KindUnknown && !v.isNil {
 		return v.marshalUnknown(e, start)
 	}
-	// A nil xsd:anyType is written without the type, which says nothing:
-	// <Value xsi:nil="true"/>, the form it is also read from.
 	base := append([]xml.Attr{}, start.Attr...)
-	if v.isNil && v.typeName == (QName{XSDNamespace, "anyType"}) {
-		if _, inherited := ancestorPrefix(e, XSINamespace); !inherited {
+	if v.isNil {
+		xsi, inherited := ancestorPrefix(e, XSINamespace)
+		if !inherited {
+			xsi = "xsi"
+		}
+		if v.typeName != anyTypeName {
+			base = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
+		} else if !inherited {
 			base = mergeAttrs(base, xml.Attr{Name: xml.Name{Local: "xmlns:xsi"}, Value: XSINamespace})
 		}
-		start.Attr = base
-	} else {
-		start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
-	}
-	if v.isNil {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xsi:nil"}, Value: "true"})
+		start.Attr = append(base, xml.Attr{Name: xml.Name{Local: xsi + ":nil"}, Value: "true"})
 		if err := e.EncodeToken(start); err != nil {
 			return err
 		}
 		return e.EncodeToken(start.End())
 	}
+	start.Attr = mergeAttrs(base, typeAttrs(e, base, v.typeName)...)
 	switch v.kind {
 	case KindArray:
 		return v.marshalArray(e, start)
@@ -2090,7 +2151,7 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 		// xsd:anyType is the honest declared type here — it is what the
 		// schema says the element is — and IsNil() reports the absence.
 		if isNil {
-			v.kind, v.typ, v.typeName, v.isNil = KindUnknown, TypeAnyType, QName{XSDNamespace, "anyType"}, true
+			v.kind, v.typ, v.typeName, v.isNil = KindUnknown, TypeAnyType, anyTypeName, true
 			return true, d.Skip()
 		}
 		return false, fmt.Errorf("xmlda: <%s> is missing a required xsi:type attribute", start.Name.Local)

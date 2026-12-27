@@ -35,7 +35,18 @@ type RequestOptions struct {
 	// ClientRequestHandle is echoed back in the response's ReplyBase.
 	ClientRequestHandle string
 	// LocaleID requests a specific locale for locale-sensitive text/values.
+	// "" is either none or the invariant locale, see RequestedLocaleID.
 	LocaleID string
+
+	localeIDSet bool // the attribute was there, if only blank
+}
+
+// RequestedLocaleID returns LocaleID and whether the client sent one at all.
+// The two are different requests (§2.4 p.11): an empty LocaleID asks for the
+// invariant locale, "a culture insensitive format", while clients that want
+// the server's default locale "must not specify any value for the LocaleID".
+func (o RequestOptions) RequestedLocaleID() (id string, ok bool) {
+	return requestedLocale(o.LocaleID, o.localeIDSet)
 }
 
 // MarshalXML implements xml.Marshaler.
@@ -62,7 +73,7 @@ func (o RequestOptions) MarshalXML(e *xml.Encoder, start xml.StartElement) error
 	if o.ClientRequestHandle != "" {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "ClientRequestHandle"}, Value: o.ClientRequestHandle})
 	}
-	if o.LocaleID != "" {
+	if _, ok := o.RequestedLocaleID(); ok {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "LocaleID"}, Value: o.LocaleID})
 	}
 	if err := e.EncodeToken(start); err != nil {
@@ -72,31 +83,36 @@ func (o RequestOptions) MarshalXML(e *xml.Encoder, start xml.StartElement) error
 }
 
 // UnmarshalXML implements xml.Unmarshaler. RequestDeadline is read
-// through wireTime so the full xsd:dateTime lexical space is accepted;
-// every other attribute is a plain type a struct tag handles correctly.
+// through wireTime so the full xsd:dateTime lexical space is accepted, and
+// the booleans through boolAttr, because a struct tag makes a blank one
+// false whatever its default is.
 func (o *RequestOptions) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var shadow struct {
-		ReturnErrorText      *bool     `xml:"ReturnErrorText,attr"`
-		ReturnDiagnosticInfo *bool     `xml:"ReturnDiagnosticInfo,attr"`
-		ReturnItemTime       *bool     `xml:"ReturnItemTime,attr"`
-		ReturnItemPath       *bool     `xml:"ReturnItemPath,attr"`
-		ReturnItemName       *bool     `xml:"ReturnItemName,attr"`
-		RequestDeadline      *wireTime `xml:"RequestDeadline,attr"`
-		ClientRequestHandle  string    `xml:"ClientRequestHandle,attr"`
-		LocaleID             string    `xml:"LocaleID,attr"`
+		RequestDeadline     *wireTime `xml:"RequestDeadline,attr"`
+		ClientRequestHandle string    `xml:"ClientRequestHandle,attr"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding <%s>: %w", start.Name.Local, attributeError(start, err))
 	}
 	*o = RequestOptions{
-		ReturnErrorText:      shadow.ReturnErrorText,
-		ReturnDiagnosticInfo: shadow.ReturnDiagnosticInfo,
-		ReturnItemTime:       shadow.ReturnItemTime,
-		ReturnItemPath:       shadow.ReturnItemPath,
-		ReturnItemName:       shadow.ReturnItemName,
-		RequestDeadline:      shadow.RequestDeadline.timePtr(),
-		ClientRequestHandle:  shadow.ClientRequestHandle,
-		LocaleID:             shadow.LocaleID,
+		RequestDeadline:     shadow.RequestDeadline.timePtr(),
+		ClientRequestHandle: shadow.ClientRequestHandle,
+	}
+	o.LocaleID, o.localeIDSet = attrValue(start.Attr, xml.Name{Local: "LocaleID"})
+	for _, f := range []struct {
+		name string
+		to   **bool
+	}{
+		{"ReturnErrorText", &o.ReturnErrorText},
+		{"ReturnDiagnosticInfo", &o.ReturnDiagnosticInfo},
+		{"ReturnItemTime", &o.ReturnItemTime},
+		{"ReturnItemPath", &o.ReturnItemPath},
+		{"ReturnItemName", &o.ReturnItemName},
+	} {
+		var err error
+		if *f.to, err = boolAttr(start.Attr, f.name); err != nil {
+			return fmt.Errorf("xmlda: decoding <%s>: %w", start.Name.Local, err)
+		}
 	}
 	return nil
 }
@@ -108,21 +124,10 @@ func boolOrDefault(p *bool, def bool) bool {
 	return *p
 }
 
-// returnErrorTextOrDefault returns the effective ReturnErrorText value: *p
-// if set, this package's documented default (true) otherwise. Shared by
-// RequestOptions, BrowseRequest, and GetPropertiesRequest — the three
-// request types that carry their own ReturnErrorText field rather than
-// embedding RequestOptions (see docs/architecture/decisions/006-*.md) —
-// so the default lives in exactly one place instead of being repeated as
-// a literal in each type's own ReturnErrorTextOrDefault method.
-func returnErrorTextOrDefault(p *bool) bool {
-	return boolOrDefault(p, true)
-}
-
 // ReturnErrorTextOrDefault returns ReturnErrorText, or its default (true)
 // if unset.
 func (o RequestOptions) ReturnErrorTextOrDefault() bool {
-	return returnErrorTextOrDefault(o.ReturnErrorText)
+	return boolOrDefault(o.ReturnErrorText, true)
 }
 
 // ReturnDiagnosticInfoOrDefault returns ReturnDiagnosticInfo, or its

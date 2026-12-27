@@ -6,9 +6,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -138,5 +140,41 @@ func TestVendorValue_NamespacesCountAgainstTheResponseLimit(t *testing.T) {
 				t.Errorf("limit one byte below the size %d: status %d, want a fault", full, status)
 			}
 		})
+	}
+}
+
+// TestVendorValue_ChangeOfNamespaceIsReported: a subscription has to notice
+// that a prefix in a value now stands for another namespace, although the
+// content has the same bytes.
+func TestVendorValue_ChangeOfNamespaceIsReported(t *testing.T) {
+	vendorValue := func(uri string) xmlda.Value {
+		var iv xmlda.ItemValue
+		if err := xmlda.Decode([]byte(`<Items xmlns:v="urn:v" xmlns:p="`+uri+`" xmlns:xsi="`+xmlda.XSINamespace+
+			`"><Value xsi:type="v:T"><p:a/></Value></Items>`), &iv); err != nil || iv.DecodeErr != nil {
+			t.Fatal(err, iv.DecodeErr)
+		}
+		return *iv.Value
+	}
+	fake := clocktest.New(testEpoch)
+	be, _, reader := newMinimalBackend()
+	ref := backend.ItemRef{ItemName: "x"}
+	reader.Set(ref, vendorValue("urn:1"))
+	h := newTestHandler(t, be, Config{DefaultSamplingRate: time.Second}, fake)
+	handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("x", "", true))).ServerSubHandle
+
+	for _, tc := range []struct {
+		uri  string
+		want int // items in the answer to the poll after the value was set
+	}{{"urn:1", 0}, {"urn:2", 1}, {"urn:2", 0}} {
+		reader.Set(ref, vendorValue(tc.uri))
+		fake.Advance(time.Second)
+		raw := readBody(t, postSOAP(t, h, polledRefreshRequestBody(handle, "", 0, false)))
+		got := 0
+		for _, list := range decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw).RItemList {
+			got += len(list.Items)
+		}
+		if got != tc.want || got > 0 && !strings.Contains(raw, `xmlns:p="`+tc.uri+`"`) {
+			t.Errorf("after the value with %s: %d items, want %d\n%s", tc.uri, got, tc.want, raw)
+		}
 	}
 }

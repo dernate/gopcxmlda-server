@@ -112,6 +112,15 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	// backend's own flag says.
 	cursor := bres.ContinuationPoint
 	moreElements := bres.MoreElements || cursor != ""
+	if !xmlda.ValidText(cursor) {
+		// The client would get another cursor than the backend issued, and
+		// its next request would be refused for a reason that lies here.
+		h.log.Error("the backend's ContinuationPoint is not valid in XML, so no client could send it back; "+
+			"replying with a fault (see xmlda.ValidText)", "of", quotedName(ref.ItemName), "bytes", len(cursor))
+		h.metrics.IncRequestError("Browse", "backend_error")
+		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
+		return
+	}
 
 	// A backend that returned more than it was asked for is truncated here
 	// rather than trusted ("Server must not return any more elements than
@@ -147,7 +156,10 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 			be.ItemName = el.Ref.ItemName
 			path := el.Ref.ItemPath
 			be.ItemPath = &path
+			h.logAlteredText("Browse element ItemName", be.ItemName, be.ItemName)
+			h.logAlteredText("Browse element ItemPath", be.ItemName, path)
 		}
+		h.logAlteredText("Browse element Name", el.Name, el.Name)
 		if len(el.Properties) > 0 {
 			be.Properties = make([]xmlda.ItemProperty, len(el.Properties))
 			for j, p := range el.Properties {
@@ -210,10 +222,16 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 		Description: p.Description,
 		ResultID:    p.ResultID,
 	}
+	h.logAlteredText("property Name", name.Local, name.Local)
+	h.logAlteredText("property Namespace", name.Local, name.Space)
+	h.logAlteredCode("property ResultID", name.Local, p.ResultID)
+	h.logAlteredText("property Description", name.Local, p.Description)
 	if p.Ref != nil {
 		ip.ItemName = p.Ref.ItemName
 		path := p.Ref.ItemPath
 		ip.ItemPath = &path
+		h.logAlteredText("property ItemName", ip.ItemName, ip.ItemName)
+		h.logAlteredText("property ItemPath", ip.ItemName, path)
 	}
 	// IsValid, not just includeValues: a property the backend could not
 	// read (ResultID set, e.g. E_INVALIDPID) leaves Value at its zero,

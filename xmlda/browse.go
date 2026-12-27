@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
-	"strings"
 )
 
 // BrowseFilter filters Browse results by element kind (§3.8.1, p.70).
@@ -52,7 +51,7 @@ type BrowseRequest struct {
 	VendorFilter         string
 	ReturnAllProperties  bool
 	ReturnPropertyValues bool
-	// ReturnErrorText requests human-readable Errors text. Default: true
+	// ReturnErrorText requests human-readable Errors text. Default: false
 	// (see ReturnErrorTextOrDefault) — a pointer so "attribute absent" is
 	// distinguishable from "explicitly false", the same reason
 	// RequestOptions.ReturnErrorText is a pointer.
@@ -60,9 +59,16 @@ type BrowseRequest struct {
 	// PropertyNames filters which properties to inline-return; ignored if
 	// ReturnAllProperties is true.
 	PropertyNames []QName
+
+	localeIDSet bool // the attribute was there, if only blank
 }
 
-// ReturnErrorTextOrDefault returns ReturnErrorText, or its default (true)
+// RequestedLocaleID is RequestOptions.RequestedLocaleID for this request.
+func (r BrowseRequest) RequestedLocaleID() (id string, ok bool) {
+	return requestedLocale(r.LocaleID, r.localeIDSet)
+}
+
+// ReturnErrorTextOrDefault returns ReturnErrorText, or its default (false)
 // if unset.
 func (r BrowseRequest) ReturnErrorTextOrDefault() bool {
 	// false, not RequestOptions' true: the schema gives this attribute a
@@ -77,7 +83,7 @@ func (r BrowseRequest) ReturnErrorTextOrDefault() bool {
 // MarshalXML implements xml.Marshaler.
 func (r BrowseRequest) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	start.Name = xml.Name{Local: "Browse"}
-	if r.LocaleID != "" {
+	if _, ok := r.RequestedLocaleID(); ok {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "LocaleID"}, Value: r.LocaleID})
 	}
 	if r.ClientRequestHandle != "" {
@@ -122,32 +128,31 @@ func (r BrowseRequest) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 
 // UnmarshalXML implements xml.Unmarshaler.
 func (r *BrowseRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	r.LocaleID, _ = attrValue(start.Attr, xml.Name{Local: "LocaleID"})
+	r.LocaleID, r.localeIDSet = attrValue(start.Attr, xml.Name{Local: "LocaleID"})
 	r.ClientRequestHandle, _ = attrValue(start.Attr, xml.Name{Local: "ClientRequestHandle"})
 	r.ItemName, _ = attrValue(start.Attr, xml.Name{Local: "ItemName"})
 	if v, ok := attrValue(start.Attr, xml.Name{Local: "ItemPath"}); ok {
 		r.ItemPath = &v
 	}
 	r.ContinuationPoint, _ = attrValue(start.Attr, xml.Name{Local: "ContinuationPoint"})
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "MaxElementsReturned"}); ok {
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
-		if err != nil {
-			return fmt.Errorf("xmlda: invalid MaxElementsReturned %q: %w", v, err)
-		}
-		r.MaxElementsReturned = int32(n)
+	maxElements, err := int32Attr(start.Attr, "MaxElementsReturned")
+	if err != nil {
+		return err
+	}
+	if maxElements != nil {
+		r.MaxElementsReturned = *maxElements
 	}
 	// The schema declares BrowseFilter with default="all", so an absent
-	// attribute means "all" — substituted here rather than left as "" for
+	// (or blank) attribute means "all" — substituted here rather than left as "" for
 	// every backend to rediscover. An unrecognized value is kept verbatim
 	// so the server layer can reject it with E_INVALIDFILTER instead of
 	// silently passing nonsense down to the backend; see IsValid.
 	r.BrowseFilter = BrowseFilterAll
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "BrowseFilter"}); ok {
-		r.BrowseFilter = BrowseFilter(strings.TrimSpace(v))
+	if v, ok := presentAttr(start.Attr, "BrowseFilter"); ok {
+		r.BrowseFilter = BrowseFilter(v)
 	}
 	r.ElementNameFilter, _ = attrValue(start.Attr, xml.Name{Local: "ElementNameFilter"})
 	r.VendorFilter, _ = attrValue(start.Attr, xml.Name{Local: "VendorFilter"})
-	var err error
 	if r.ReturnAllProperties, r.ReturnPropertyValues, r.ReturnErrorText, err = decodeReturnFlags(start.Attr); err != nil {
 		return err
 	}

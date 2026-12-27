@@ -112,19 +112,17 @@ func (r SubscribeRequest) MarshalXML(e *xml.Encoder, start xml.StartElement) err
 
 // UnmarshalXML implements xml.Unmarshaler.
 func (r *SubscribeRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "ReturnValuesOnReply"}); ok {
-		b, err := strconv.ParseBool(strings.TrimSpace(v))
-		if err != nil {
-			return fmt.Errorf("xmlda: invalid ReturnValuesOnReply %q: %w", v, err)
-		}
-		r.ReturnValuesOnReply = b
+	returnValues, err := boolAttr(start.Attr, "ReturnValuesOnReply")
+	if err != nil {
+		return err
 	}
-	if v, ok := attrValue(start.Attr, xml.Name{Local: "SubscriptionPingRate"}); ok {
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
-		if err != nil {
-			return fmt.Errorf("xmlda: invalid SubscriptionPingRate %q: %w", v, err)
-		}
-		r.SubscriptionPingRate = int32(n)
+	r.ReturnValuesOnReply = boolOrDefault(returnValues, false)
+	pingRate, err := int32Attr(start.Attr, "SubscriptionPingRate")
+	if err != nil {
+		return err
+	}
+	if pingRate != nil {
+		r.SubscriptionPingRate = *pingRate
 	}
 	p, err := decodeItemParamsAttrs(d, start.Attr)
 	if err != nil {
