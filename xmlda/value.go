@@ -467,6 +467,12 @@ func equalOrBothNaN[F float32 | float64](a, b F) bool {
 // follows the schema. In an array of xsd:anyType, whose elements are nillable,
 // a nil value is written with xsi:nil="true".
 //
+// So a nil value of good quality is sent as good quality without a Value: the
+// schema has no way to say "nil", and the table of what goes with which quality
+// (§3.1.5 p.32) has no row for good without a value. A client can tell it from a
+// value only by the missing element. If there is no value because something is
+// wrong, say so by the quality or a result code.
+//
 // A client may write a nil value, although the schema does not allow it
 // either: the backend gets it like any other, and it asks for the item to have
 // no value. A backend that has no such state answers E_BADTYPE.
@@ -1903,6 +1909,9 @@ func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 // marshalXML is MarshalXML for a Value that passed CheckEncodable. The
 // elements of an ArrayOfAnyType go through it directly, because the check
 // of the array has covered them.
+//
+// It writes a nil value with xsi:nil. That is for those elements: the server
+// leaves a nil Value of an item out, whatever its quality (see NewNil).
 func (v Value) marshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if v.kind == KindQuality && !v.isNil {
 		// Delegated with start's attributes untouched, because
