@@ -424,3 +424,36 @@ func TestItemProblems_DoNotHideEachOther(t *testing.T) {
 		t.Errorf("the other events were never reported:\n%s", last)
 	}
 }
+
+// TestItemProblems_SameNameInTwoPaths: such items are different ones.
+func TestItemProblems_SameNameInTwoPaths(t *testing.T) {
+	r, log := newTestReader(), &recordingLogger{}
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{}, clocktest.New(testEpoch))
+	h.log = log
+	for _, path := range []string{"Line1", "Line2"} {
+		r.Set(backend.ItemRef{ItemPath: path, ItemName: "Temp"}, xmlda.NewString("\x00"))
+		postSOAP(t, h, opElement("Read", "", `<ItemList><Items ItemPath="`+path+`" ItemName="Temp"/></ItemList>`))
+	}
+	if lines := log.Lines(); len(lines) != 2 || !strings.Contains(lines[0], "Line1") || !strings.Contains(lines[1], "Line2") {
+		t.Errorf("want an entry for each item:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// TestShutdown_ReportsEventsOfTheLastRequests: requests that were being
+// answered when the shutdown began can still have problems. These are logged
+// at the end of it.
+func TestShutdown_ReportsEventsOfTheLastRequests(t *testing.T) {
+	log := &recordingLogger{}
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, Config{}, clocktest.New(testEpoch))
+	h.log = log
+	h.BeginShutdown()
+	for range 3 {
+		h.logItemProblem(h.log.Warn, "value", "A", "it broke")
+	}
+	if err := h.wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if lines := log.Lines(); len(lines) != 2 || !strings.Contains(lines[1], `subject "A" count 2 `) {
+		t.Errorf("want one entry, and one about the other two events:\n%s", strings.Join(lines, "\n"))
+	}
+}
