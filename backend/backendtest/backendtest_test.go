@@ -2,6 +2,7 @@ package backendtest
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -283,6 +284,120 @@ func TestSuite_ChecksEvents(t *testing.T) {
 		"another item":              {backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "other"}, Sample: value}, true},
 	} {
 		if failed := runCapturing(t, "event", testWatchEvents, fixtureFor(eventReader{ev: tc.ev})); failed != tc.fails {
+			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
+		}
+	}
+}
+
+var (
+	description = xmlda.StandardPropertyName(xmlda.PropDescription)
+	calibrated  = xmlda.QName{Space: "urn:vendor", Local: "calibrated"}
+)
+
+// propertyBackend has one item with a standard property and one of its own,
+// and answer decides which of them it returns.
+type propertyBackend struct {
+	answer func(all bool, names []xmlda.QName, values bool) []backend.Property
+}
+
+func answerWell(all bool, names []xmlda.QName, values bool) []backend.Property {
+	var out []backend.Property
+	for _, p := range []backend.Property{{ID: xmlda.PropDescription}, {Name: calibrated.Local, Namespace: calibrated.Space}} {
+		if all || slices.Contains(names, p.QName()) {
+			if values {
+				p.Value = xmlda.NewString("x")
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (b propertyBackend) GetProperties(_ context.Context, reqs []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+	out := make([]backend.Result[[]backend.Property], len(reqs))
+	for i, r := range reqs {
+		out[i].Value = b.answer(r.All, r.Names, r.IncludeValues)
+	}
+	return out, nil
+}
+
+func (b propertyBackend) Browse(_ context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
+	if req.Ref.ItemName == "" {
+		return backend.BrowseResult{Elements: []backend.BrowseElement{{Name: "b", Ref: &backend.ItemRef{ItemName: "b"}, HasChildren: true}}}, nil
+	}
+	return backend.BrowseResult{Elements: []backend.BrowseElement{{Name: "ok", Ref: &backend.ItemRef{ItemName: "ok"}, IsItem: true,
+		Properties: b.answer(req.ReturnAllProperties, req.PropertyNames, req.ReturnPropertyValues)}}}, nil
+}
+
+func TestSuite_ChecksPropertiesByName(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer             func(all bool, names []xmlda.QName, values bool) []backend.Property
+		getFails, brsFails bool
+	}{
+		"good": {answerWell, false, false},
+		"says what it does not have": {func(all bool, names []xmlda.QName, values bool) []backend.Property {
+			out := answerWell(all, names, values)
+			for _, n := range names {
+				if n != description && n != calibrated {
+					out = append(out, backend.Property{Name: n.Local, Namespace: n.Space, ResultID: xmlda.ErrInvalidPID})
+				}
+			}
+			return out
+		}, false, false},
+		"ignores the names": {func(all bool, names []xmlda.QName, values bool) []backend.Property {
+			return answerWell(all || len(names) > 0, nil, values)
+		}, true, true},
+		"knows no names of its own": {func(all bool, names []xmlda.QName, values bool) []backend.Property {
+			return answerWell(all, slices.DeleteFunc(slices.Clone(names), func(n xmlda.QName) bool { return n == calibrated }), values)
+		}, true, true},
+		"says yes to everything": {func(all bool, names []xmlda.QName, values bool) []backend.Property {
+			out := answerWell(all, names, values)
+			for _, n := range names {
+				if n != description && n != calibrated {
+					out = append(out, backend.Property{Name: n.Local, Namespace: n.Space})
+				}
+			}
+			return out
+		}, true, true},
+		// Browse asks for all properties with values here.
+		"no property without a value": {func(all bool, names []xmlda.QName, values bool) []backend.Property {
+			if !values {
+				return nil
+			}
+			return answerWell(all, names, values)
+		}, true, true},
+		"properties nobody asked for": {func(all bool, names []xmlda.QName, values bool) []backend.Property {
+			return answerWell(all || len(names) == 0, names, values)
+		}, false, true},
+	} {
+		f := fixtureFor(goodReader{})
+		b := propertyBackend{tc.answer}
+		f.Backend.Properties, f.Backend.Browser = b, b
+		if failed := runCapturing(t, "get", testGetPropertiesByName, f); failed != tc.getFails {
+			t.Errorf("%s: the check of GetProperties failed: %v, want %v", name, failed, tc.getFails)
+		}
+		if failed := runCapturing(t, "browse", testBrowsePropertiesByName, f); failed != tc.brsFails {
+			t.Errorf("%s: the check of Browse failed: %v, want %v", name, failed, tc.brsFails)
+		}
+	}
+}
+
+func TestSuite_ChecksTheNamesOfProperties(t *testing.T) {
+	for name, tc := range map[string]struct {
+		p     backend.Property
+		fails bool
+	}{
+		"standard":                {backend.Property{ID: xmlda.PropDescription}, false},
+		"vendor's own":            {backend.Property{Name: "a", Namespace: "urn:v"}, false},
+		"no name":                 {backend.Property{}, true},
+		"no name for an error":    {backend.Property{ResultID: xmlda.ErrWriteOnly}, true},
+		"unknown ID without name": {backend.Property{ID: 5000}, true},
+		"no namespace":            {backend.Property{Name: "a"}, true},
+		"not an OPC property":     {backend.Property{Name: "a", Namespace: xmlda.Namespace}, true},
+	} {
+		f := fixtureFor(goodReader{})
+		f.Backend.Properties = propertyBackend{func(bool, []xmlda.QName, bool) []backend.Property { return []backend.Property{tc.p} }}
+		if failed := runCapturing(t, "names", testGetPropertiesResultShape, f); failed != tc.fails {
 			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
 		}
 	}

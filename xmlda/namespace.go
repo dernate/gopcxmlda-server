@@ -492,6 +492,11 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 	return resolveQName(d, raw)
 }
 
+// errNoDefaultNamespace is why a name without a prefix is not resolved. It
+// would be one without a namespace, which no code and no type is; see
+// decodePropertyNameElement for the names that may be.
+var errNoDefaultNamespace = errors.New("no default namespace in scope")
+
 // resolveQName is the single place any "prefix:local" wire text is ever
 // interpreted. It resolves raw (an xsi:type value, a ResultID value, an
 // ItemProperty Name, ...) against the prefix scope registered for d via
@@ -523,7 +528,7 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 	uri, ok := ps.table.lookup(prefix, d.InputOffset())
 	if !ok || (uri == "" && prefix != "") {
 		if prefix == "" {
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: no default namespace in scope", raw)
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: %w", raw, errNoDefaultNamespace)
 		}
 		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", raw, prefix)
 	}
@@ -972,7 +977,16 @@ func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, e
 	if err := d.DecodeElement(&holder, &start); err != nil {
 		return QName{}, err
 	}
-	return resolveQNameIn(d, start.Attr, holder.Text)
+	qn, err := resolveQNameIn(d, start.Attr, holder.Text)
+	if errors.Is(err, errNoDefaultNamespace) {
+		// An unprefixed name where there is no default namespace is a valid
+		// xs:QName, without a namespace.
+		qn, err = QName{Local: strings.TrimSpace(holder.Text)}, nil
+	}
+	if err == nil && !isNCName(qn.Local) {
+		return QName{}, fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", shortened(holder.Text))
+	}
+	return qn, err
 }
 
 // decodeReturnFlags reads the ReturnAllProperties/ReturnPropertyValues/

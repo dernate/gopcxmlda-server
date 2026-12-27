@@ -447,7 +447,7 @@ func TestHandleBrowse_PropertyNamesShrinkThePage(t *testing.T) {
 	for {
 		before := b.properties
 		got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseWithNames(100, cont)))
-		if n, most := b.properties-before, 50*len(standardPropertyIDs); n > most {
+		if n, most := b.properties-before, 50*len(standardPropertyNames); n > most {
 			t.Fatalf("one page asked the backend for %d properties, want at most %d", n, most)
 		}
 		for _, el := range got.Elements {
@@ -467,9 +467,9 @@ func TestHandleBrowse_PropertyNamesShrinkThePage(t *testing.T) {
 	}
 
 	// A request for no more than the standard properties is not affected.
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseWithNames(len(standardPropertyIDs), "")))
+	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseWithNames(len(standardPropertyNames), "")))
 	if len(got.Elements) != 50 {
-		t.Errorf("got %d elements for %d names, want the full page of 50", len(got.Elements), len(standardPropertyIDs))
+		t.Errorf("got %d elements for %d names, want the full page of 50", len(got.Elements), len(standardPropertyNames))
 	}
 }
 

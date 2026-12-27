@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -344,8 +345,8 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		}
 
 		el := backend.BrowseElement{Name: name, Ref: &ref, IsItem: isItem, HasChildren: hasChildren}
-		if isItem && req.ReturnAllProperties {
-			el.Properties = propertiesFor(itm, req.ReturnPropertyValues)
+		if isItem && (req.ReturnAllProperties || len(req.PropertyNames) > 0) {
+			el.Properties = propertiesFor(itm, req.ReturnAllProperties, req.PropertyNames, req.ReturnPropertyValues)
 		}
 		candidates = append(candidates, el)
 	}
@@ -432,7 +433,11 @@ func coerceToCanonical(v xmlda.Value, want xmlda.QName) (xmlda.Value, bool) {
 // independent client (NothinRandom/pyopcxmlda) models a property reply
 // as dataType/value/timestamp/accessRights/scanRate/quality/euType, and
 // every one of those is already sitting in the item struct.
-func propertiesFor(itm *item, includeValue bool) []backend.Property {
+//
+// Unless all is set, only those in names are returned. A name the item does
+// not have is left out, for which the server reports E_INVALIDPID. The values
+// may be there without includeValues; the server leaves them out then.
+func propertiesFor(itm *item, all bool, names []xmlda.QName, includeValues bool) []backend.Property {
 	itm.mu.Lock()
 	value := itm.value
 	description := itm.description
@@ -479,12 +484,13 @@ func propertiesFor(itm *item, includeValue bool) []backend.Property {
 			backend.Property{ID: xmlda.PropLowEU, Value: xmlda.NewFloat64(rangeMin)},
 		)
 	}
-	if includeValue {
-		p := backend.Property{ID: xmlda.PropValue, Value: value}
-		if writeOnly {
-			p = backend.Property{ID: xmlda.PropValue, ResultID: xmlda.ErrWriteOnly}
-		}
-		props = append(props, p)
+	p := backend.Property{ID: xmlda.PropValue, Value: value}
+	if writeOnly && includeValues {
+		p = backend.Property{ID: xmlda.PropValue, ResultID: xmlda.ErrWriteOnly}
+	}
+	props = append(props, p)
+	if !all {
+		props = slices.DeleteFunc(props, func(p backend.Property) bool { return !slices.Contains(names, p.QName()) })
 	}
 	return props
 }
@@ -500,7 +506,7 @@ func (b *Backend) GetProperties(ctx context.Context, reqs []backend.PropertyRequ
 			out[i] = backend.Result[[]backend.Property]{ResultID: xmlda.ErrUnknownItemName}
 			continue
 		}
-		out[i] = backend.Result[[]backend.Property]{Value: propertiesFor(itm, r.IncludeValues)}
+		out[i] = backend.Result[[]backend.Property]{Value: propertiesFor(itm, r.All, r.Names, r.IncludeValues)}
 	}
 	return out, nil
 }

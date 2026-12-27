@@ -88,6 +88,8 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
 		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel},
 		{"GetPropertiesResultShape", testGetPropertiesResultShape},
+		{"GetPropertiesByName", testGetPropertiesByName},
+		{"BrowsePropertiesByName", testBrowsePropertiesByName},
 		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone},
 		{"WatchEventsStandForThemselves", testWatchEvents},
 	} {
@@ -392,17 +394,17 @@ func testGetPropertiesResultShape(t *testing.T, f Fixture) {
 		checkCode(t, "GetProperties' ResultID", r.ResultID)
 		for j, p := range r.Value {
 			checkCode(t, "a property's ResultID", p.ResultID)
-			if p.ResultID.IsError() {
-				continue
-			}
-			if p.ID == 0 && p.Name == "" {
-				t.Errorf("result %d property %d has neither a standard PropertyID nor a Name; "+
-					"the wire format needs one to build the required Name attribute", i, j)
-			}
-			if p.ID == 0 && p.Name != "" && p.Namespace == "" {
+			switch name := p.QName(); {
+			case name.Local == "":
+				t.Errorf("result %d property %d has neither the ID of a standard property (it is %d) nor a Name; "+
+					"the wire format needs one to build the required Name attribute", i, j, p.ID)
+			case name.Space == "":
 				t.Errorf("result %d property %d is a vendor property (%q) with no Namespace. "+
 					"§3.1.10 requires a vendor-specific namespace; without one the server cannot "+
 					"emit a qualified name for it.", i, j, p.Name)
+			case name.Space == xmlda.Namespace && !isStandardProperty(name):
+				t.Errorf("result %d property %d has the name %q in the OPC XML-DA namespace, which defines no such "+
+					"property; one of the vendor's own needs the vendor's namespace", i, j, p.Name)
 			}
 		}
 	}
@@ -500,5 +502,161 @@ func checkEvent(t *testing.T, ev backend.ChangeEvent, watched []backend.WatchReq
 	if !ev.ResultID.IsError() && !ev.Sample.Value.IsValid() {
 		t.Error("the event has neither an error nor a value that was constructed. An S_ code comes with a value " +
 			"too; use an E_ code if there is none, or xmlda.NewNil and a bad quality.")
+	}
+}
+
+func isStandardProperty(name xmlda.QName) bool {
+	for id := xmlda.PropDataType; id <= xmlda.PropTimeZone; id++ {
+		if xmlda.StandardPropertyName(id) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// noSuchProperty is a name no backend has.
+var noSuchProperty = xmlda.QName{Space: "urn:gopcxmlda-server:backendtest", Local: "noSuchProperty"}
+
+// propertyNames are the names of props, without those that have no property of
+// that name.
+func propertyNames(props []backend.Property) []xmlda.QName {
+	var names []xmlda.QName
+	for _, p := range props {
+		if p.ResultID != xmlda.ErrInvalidPID {
+			names = append(names, p.QName())
+		}
+	}
+	return names
+}
+
+// checkNamed checks that got is what asked was for, given what the item has.
+func checkNamed(t *testing.T, what string, got []backend.Property, asked, has []xmlda.QName) {
+	t.Helper()
+	names := propertyNames(got)
+	for _, p := range got {
+		if !slices.Contains(asked, p.QName()) {
+			t.Errorf("%s: asked for %v, the backend returned %v, too; without All it returns the properties "+
+				"asked for and no others", what, asked, p.QName())
+		}
+	}
+	for _, name := range asked {
+		n := 0
+		for _, other := range names {
+			if other == name {
+				n++
+			}
+		}
+		switch want := slices.Contains(has, name); {
+		case want && n != 1:
+			t.Errorf("%s: asked for %v, which is one of the item's properties, the backend returned it %d times; "+
+				"clients ask by the name that Property.QName returns, a vendor's own properties included", what, name, n)
+		case !want && n != 0:
+			t.Errorf("%s: asked for %v, which the item does not have, the backend returned it; leave it out, or "+
+				"return it with xmlda.ErrInvalidPID", what, name)
+		}
+	}
+}
+
+// testGetPropertiesByName checks that every property a backend advertises can
+// be asked for by its name, alone and with others, and that whether values
+// are wanted does not change which properties there are.
+func testGetPropertiesByName(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("Backend has no PropertyReader")
+	}
+	get := func(reqs ...backend.PropertyRequest) []backend.Result[[]backend.Property] {
+		t.Helper()
+		got, err := f.Backend.Properties.GetProperties(context.Background(), reqs)
+		if err != nil {
+			t.Fatalf("GetProperties: %v", err)
+		}
+		if len(got) != len(reqs) {
+			t.Fatalf("GetProperties returned %d results for %d requests", len(got), len(reqs))
+		}
+		return got
+	}
+	all := get(backend.PropertyRequest{Ref: f.ReadableItem, All: true, IncludeValues: true}, backend.PropertyRequest{Ref: f.ReadableItem, All: true})
+	has := propertyNames(all[0].Value)
+	for _, name := range has {
+		if !slices.Contains(propertyNames(all[1].Value), name) {
+			t.Errorf("without IncludeValues the property %v is missing; clients get values \"in addition to the "+
+				"property names\" (§3.9.1, p.77), so only its Value may be left out", name)
+		}
+	}
+	lists := [][]xmlda.QName{append(slices.Clone(has), noSuchProperty), {noSuchProperty}}
+	for _, name := range has {
+		lists = append(lists, []xmlda.QName{name})
+	}
+	reqs := make([]backend.PropertyRequest, len(lists))
+	for i, names := range lists {
+		reqs[i] = backend.PropertyRequest{Ref: f.ReadableItem, Names: names, IncludeValues: true}
+	}
+	for i, res := range get(reqs...) {
+		if res.ResultID.IsError() {
+			t.Errorf("asked for %v, the item reports %s; a name it does not have is no error of the item", lists[i], res.ResultID.Local)
+			continue
+		}
+		checkNamed(t, "GetProperties", res.Value, lists[i], has)
+	}
+}
+
+// maxBrowsedLevels is how many levels levelOf looks at.
+const maxBrowsedLevels = 200
+
+// levelOf finds the level at which ref is an element.
+func levelOf(f Fixture, ref backend.ItemRef) (level backend.ItemRef, ok bool) {
+	levels := []backend.ItemRef{f.BrowseRoot}
+	for i := 0; i < len(levels) && i < maxBrowsedLevels; i++ {
+		res, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{Ref: levels[i], Filter: xmlda.BrowseFilterAll})
+		if err != nil {
+			continue
+		}
+		for _, el := range res.Elements {
+			switch {
+			case el.Ref == nil:
+			case *el.Ref == ref:
+				return levels[i], true
+			case el.HasChildren && !slices.Contains(levels, *el.Ref):
+				levels = append(levels, *el.Ref)
+			}
+		}
+	}
+	return level, false
+}
+
+// testBrowsePropertiesByName is testGetPropertiesByName for Browse.
+func testBrowsePropertiesByName(t *testing.T, f Fixture) {
+	if f.Backend.Browser == nil {
+		t.Skip("Backend has no Browser")
+	}
+	level, ok := levelOf(f, f.ReadableItem)
+	if !ok {
+		t.Skipf("Fixture.ReadableItem was not found in the first %d levels", maxBrowsedLevels)
+	}
+	browse := func(req backend.BrowseRequest) []backend.Property {
+		t.Helper()
+		req.Ref, req.Filter = level, xmlda.BrowseFilterAll
+		res, err := f.Backend.Browser.Browse(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Browse: %v", err)
+		}
+		for _, el := range res.Elements {
+			if el.Ref != nil && *el.Ref == f.ReadableItem {
+				return el.Properties
+			}
+		}
+		t.Fatalf("Browse returned %+v before and does not now", f.ReadableItem)
+		return nil
+	}
+	has := propertyNames(browse(backend.BrowseRequest{ReturnAllProperties: true, ReturnPropertyValues: true}))
+	if props := browse(backend.BrowseRequest{}); len(props) != 0 {
+		t.Errorf("Browse returned %v although the request asks for no properties", propertyNames(props))
+	}
+	lists := [][]xmlda.QName{append(slices.Clone(has), noSuchProperty)}
+	for _, name := range has {
+		lists = append(lists, []xmlda.QName{name})
+	}
+	for _, names := range lists {
+		checkNamed(t, "Browse", browse(backend.BrowseRequest{PropertyNames: names}), names, has)
 	}
 }

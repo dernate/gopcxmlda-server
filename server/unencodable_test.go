@@ -210,9 +210,10 @@ func TestUnencodableValues_LogIsBounded(t *testing.T) {
 	be.Writer = outcomeWriter{}
 	bad := xmlda.NewString("a\x00")
 	be.Reader = sampleReader{backend.ItemSample{Value: bad, Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}}
-	properties := make([]backend.Property, n)
-	for i := range properties {
-		properties[i] = backend.Property{Name: "p" + strconv.Itoa(i), Value: bad}
+	var properties []backend.Property
+	for i := range n {
+		name := "p" + strconv.Itoa(i)
+		properties = append(properties, backend.Property{Name: name, Namespace: "urn:v", Value: bad}, backend.Property{Name: name})
 	}
 	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{{Name: "x", IsItem: true, Properties: properties}}}}
 	fake, log := clocktest.New(testEpoch), &recordingLogger{}
@@ -229,7 +230,8 @@ func TestUnencodableValues_LogIsBounded(t *testing.T) {
 		return log.Lines()[before:]
 	}
 	// One each for the item and the written item, and for the first
-	// properties and all the others, whose values and namespaces are wrong.
+	// properties and all the others, whose values are wrong or whose
+	// namespaces are missing.
 	const want = 2 + 2*(repeated.MaxSubjects+1)
 	if lines := requests(); len(lines) != want {
 		t.Errorf("%d log entries, want %d:\n%s", len(lines), want, strings.Join(lines, "\n"))
@@ -311,8 +313,11 @@ func TestAlteredTexts_EveryBackendString(t *testing.T) {
 	vendorCode := xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:" + bad, Local: "E_VENDOR"}}
 	ref := backend.ItemRef{ItemName: bad, ItemPath: bad}
 	props := []backend.Property{
-		{Namespace: "urn:v", Name: bad, Description: bad, Ref: &ref, Value: xmlda.NewInt32(1)},
-		{Namespace: bad, Name: "fine", ResultID: vendorCode},
+		{Namespace: "urn:v", Name: "a", Description: bad, Ref: &ref, Value: xmlda.NewInt32(1)},
+		{Namespace: "urn:v", Name: "b", ResultID: vendorCode},
+		// Without a name there is no property; see hasPropertyName.
+		{Namespace: "urn:v", Name: bad},
+		{Namespace: bad, Name: "fine"},
 	}
 	be, _, _ := newMinimalBackend()
 	be.Status = badStatus{backend.ServerStatus{State: xmlda.ServerStateRunning, StartTime: testEpoch,
@@ -340,11 +345,14 @@ func TestAlteredTexts_EveryBackendString(t *testing.T) {
 		}
 	}
 	post("Browse", `ReturnAllProperties="true" ReturnPropertyValues="true" ReturnErrorText="true"`, "")
-	for _, field := range []string{"Browse element Name", "Browse element ItemName", "Browse element ItemPath", "property Name",
-		"property Namespace", "property Description", "property ItemName", "property ItemPath", "property ResultID", "error text"} {
+	for _, field := range []string{"Browse element Name", "Browse element ItemName", "Browse element ItemPath",
+		"property Description", "property ItemName", "property ItemPath", "property ResultID", "error text"} {
 		if !strings.Contains(logged(), "field "+field+" ") {
 			t.Errorf("Browse: no entry about %s", field)
 		}
+	}
+	if n := strings.Count(logged(), "problem Name or Namespace is not possible in XML"); n != 2 {
+		t.Errorf("Browse: %d entries about names of properties, want 2", n)
 	}
 	post("Read", "", `<Options ReturnDiagnosticInfo="true"/><ItemList><Items ItemName="x"/></ItemList>`)
 	for _, field := range []string{"DiagnosticInfo", "item ResultID"} {

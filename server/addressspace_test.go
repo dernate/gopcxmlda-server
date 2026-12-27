@@ -50,13 +50,13 @@ func TestHandleGetProperties_UnknownNamesByItemResult(t *testing.T) {
 func TestHandleGetProperties_RequestReachesTheBackend(t *testing.T) {
 	a := backend.ItemRef{ItemName: "A"}
 	names := `<PropertyNames xmlns:o="` + xmlda.Namespace + `">o:value</PropertyNames><PropertyNames>description</PropertyNames>`
-	ids := []xmlda.PropertyID{xmlda.PropValue, xmlda.PropDescription}
+	qnames := []xmlda.QName{xmlda.StandardPropertyName(xmlda.PropValue), xmlda.StandardPropertyName(xmlda.PropDescription)}
 	for name, tc := range map[string]struct {
 		attrs, content string
 		want           []backend.PropertyRequest
 	}{
-		"names":                 {"", `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, PropertyIDs: ids}}},
-		"names and values":      {`ReturnPropertyValues="true"`, `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, PropertyIDs: ids, IncludeValues: true}}},
+		"names":                 {"", `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, Names: qnames}}},
+		"names and values":      {`ReturnPropertyValues="true"`, `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, Names: qnames, IncludeValues: true}}},
 		"all, names are moot":   {`ReturnAllProperties="true"`, `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, All: true}}},
 		"neither names nor all": {"", `<ItemIDs ItemName="A"/>`, []backend.PropertyRequest{{Ref: a}}},
 		// The path of an item overrides the request's, "" included.

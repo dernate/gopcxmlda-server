@@ -171,14 +171,18 @@ type BrowseRequest struct {
 	// client-supplied value. For a cursor that no longer makes sense return
 	// a BackendError with xmlda.ErrInvalidContinuationPoint, not an empty
 	// page, which would tell the client that it has seen everything.
-	ContinuationPoint    string
-	MaxElementsReturned  int
-	Filter               xmlda.BrowseFilter
-	ElementNameFilter    string
-	VendorFilter         string
+	ContinuationPoint   string
+	MaxElementsReturned int
+	Filter              xmlda.BrowseFilter
+	ElementNameFilter   string
+	VendorFilter        string
+
+	// ReturnAllProperties, PropertyNames and ReturnPropertyValues say which
+	// properties BrowseElement.Properties is to have, with the rules of All,
+	// Names and IncludeValues of PropertyRequest.
 	ReturnAllProperties  bool
-	ReturnPropertyValues bool
 	PropertyNames        []xmlda.QName
+	ReturnPropertyValues bool
 }
 
 // BrowseElement is one entry in a BrowseResult.
@@ -218,25 +222,32 @@ type Browser interface {
 // PropertyRequest requests one item's properties.
 type PropertyRequest struct {
 	Ref ItemRef
-	// All requests every property the item has; if false, only the
-	// properties named in PropertyIDs.
-	All           bool
-	PropertyIDs   []xmlda.PropertyID
+	// All requests every property the item has, the vendor's own included.
+	// Names is empty then.
+	All bool
+	// Names are the properties to return, and no others, if All is false.
+	// They are names as clients write them, standard or the vendor's own;
+	// compare them with Property.QName. One that the item does not have may
+	// be left out: the server answers it with E_INVALIDPID.
+	Names []xmlda.QName
+	// IncludeValues says whether Property.Value is needed. If not, it may be
+	// left out; the property itself must not be, because clients ask for
+	// values "in addition to the property names" (§3.9.1, p.77).
 	IncludeValues bool
 }
 
-// Property is one property of an item.
+// Property is one property of an item. It needs a name: either ID, for a
+// standard property, or Name together with Namespace, for one of the
+// vendor's own.
 type Property struct {
+	// ID identifies a standard property. Name and Namespace are ignored
+	// then.
 	ID   xmlda.PropertyID
 	Name string
-	// Namespace is the XML namespace for a vendor-defined property (ID
-	// left at its zero value, Name set to the vendor's own property
-	// name). Ignored when ID identifies a standard property, whose
-	// namespace is always xmlda.Namespace. Vendor-specific codes/names
-	// must live in the vendor's own namespace, never the OPC XML-DA one
-	// (docs/specification/error-mapping.md) — leaving this empty for a
-	// vendor property means the wire QName is left unqualified (Space
-	// ""), never silently mislabeled as a standard OPC XML-DA property.
+	// Namespace is a URI of the vendor's: such properties "must be qualified
+	// with a vendor-specific namespace" (§3.1.10, p.39). Without one, clients
+	// would take the name for one of OPC XML-DA's, so the server leaves such
+	// a property out and logs that.
 	Namespace   string
 	Description string
 	// Ref is non-nil iff the property is itself a directly addressable
@@ -244,6 +255,14 @@ type Property struct {
 	Ref      *ItemRef
 	Value    xmlda.Value
 	ResultID xmlda.ErrorCode
+}
+
+// QName returns the name under which clients see p and ask for it.
+func (p Property) QName() xmlda.QName {
+	if name := xmlda.StandardPropertyName(p.ID); !name.IsZero() {
+		return name
+	}
+	return xmlda.QName{Space: p.Namespace, Local: p.Name}
 }
 
 // PropertyReader reads item properties. The outer Result's ResultID is
