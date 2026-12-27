@@ -262,11 +262,10 @@ func (h *Handler) stateNow(ctx context.Context, atReceipt xmlda.ServerState) xml
 // this server will actually honor, or the fault code to emit if the
 // request is unusable (§3.1.9's E_INVALIDHOLDTIME).
 //
-// The exact zero time.Time (year 1, month 1, day 1) is always rejected:
-// it is not a value any client would legitimately request, but the
-// unmistakable signature of an uninitialized dateTime from a naive client
-// library — which "hold until a time already past" would otherwise
-// silently accept as "do not hold at all".
+// A HoldTime that is already past, however far, is reached: the server holds
+// off only "until the absolute time of the server is equal or greater than
+// this value" (§3.6.1, p.62). That includes 0001-01-01, which some client
+// libraries send for a date that was never set.
 //
 // A HoldTime beyond Config.MaxPolledRefreshWait is CLAMPED to that
 // ceiling by default, not rejected. Rejecting it reads as the stricter,
@@ -282,9 +281,6 @@ func (h *Handler) stateNow(ctx context.Context, atReceipt xmlda.ServerState) xml
 func (h *Handler) resolveHoldTime(holdTime *time.Time, now time.Time) (*time.Time, xmlda.ErrorCode, bool) {
 	if holdTime == nil {
 		return nil, xmlda.ErrorCode{}, false
-	}
-	if holdTime.IsZero() {
-		return nil, xmlda.ErrInvalidHoldTime, true
 	}
 	ceiling := now.Add(h.cfg.MaxPolledRefreshWait)
 	if holdTime.After(ceiling) {

@@ -111,26 +111,23 @@ func TestHandlePolledRefresh_Immediate(t *testing.T) {
 	}
 }
 
-func TestHandlePolledRefresh_ZeroHoldTime_InvalidHoldTimeFault(t *testing.T) {
-	be, _, reader := newMinimalBackend()
-	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
-	h := newTestHandler(t, be, Config{}, clock.Real{})
-
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
-	handle := subResp.ServerSubHandle
-
-	// The exact zero time.Time value (year 1, month 1, day 1) is the
-	// unmistakable signature of an uninitialized dateTime from a naive
-	// client library, not a deliberate request — must be rejected as
-	// E_INVALIDHOLDTIME rather than silently treated as "hold time already
-	// elapsed, don't hold at all".
-	resp := postSOAP(t, h, polledRefreshRequestBody(handle, "0001-01-01T00:00:00Z", 0, false))
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("got status %d, want 500", resp.StatusCode)
-	}
-	f := decodeFault(t, resp)
-	if f == nil || f.Code.Local != "E_INVALIDHOLDTIME" {
-		t.Fatalf("got %+v, want E_INVALIDHOLDTIME", f)
+// TestHandlePolledRefresh_PastHoldTimeIsReached: the server holds off "until
+// the absolute time of the server is equal or greater than this value"
+// (§3.6.1, p.62), and E_INVALIDHOLDTIME is for a HoldTime that "is too long"
+// (§3.1.9, p.37). 0001-01-01 got that fault, but only in UTC.
+func TestHandlePolledRefresh_PastHoldTimeIsReached(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		be, _, reader := newMinimalBackend()
+		reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
+		h := newTestHandler(t, be, Config{StrictHoldTime: strict}, clock.Real{})
+		for _, hold := range []string{"0001-01-01T00:00:00Z", "0001-01-01T00:00:00+01:00", "2003-05-27T06:16:31.875-07:00"} {
+			// Its initial value is there to be reported.
+			handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false))).ServerSubHandle
+			got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, polledRefreshRequestBody(handle, hold, 60000, false)))
+			if len(got.RItemList) != 1 || len(got.RItemList[0].Items) != 1 {
+				t.Errorf("HoldTime %s, strict %v: got %+v, want the item", hold, strict, got.RItemList)
+			}
+		}
 	}
 }
 
