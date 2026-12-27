@@ -68,7 +68,8 @@ func (b *memoryBudget) take(n int64) bool {
 type requestMemory struct {
 	budget *memoryBudget
 	held   int64 // reserved by the request
-	drawn  int64 // of that, what exceeds requestAllowance
+	drawn  int64 // of the larger of held and kept, what exceeds requestAllowance
+	kept   int64 // what the request can hold without asking, see keep
 }
 
 // reserve accounts for n more bytes, which must happen before they are
@@ -78,16 +79,39 @@ func (m *requestMemory) reserve(n int64) error {
 	if m == nil || m.budget.limit <= 0 {
 		return nil
 	}
-	if more := m.held + n - requestAllowance - m.drawn; more > 0 {
-		if m.drawn+more > m.budget.limit {
-			return errBudgetTooSmall
-		}
-		if !m.budget.take(more) {
-			return errBudgetExhausted
-		}
-		m.drawn += more
+	if err := m.draw(m.held + n); err != nil {
+		return err
 	}
 	m.held += n
+	return nil
+}
+
+// draw makes sure that the request can hold total bytes.
+func (m *requestMemory) draw(total int64) error {
+	more := total - requestAllowance - m.drawn
+	if more <= 0 {
+		return nil
+	}
+	if m.drawn+more > m.budget.limit {
+		return errBudgetTooSmall
+	}
+	if !m.budget.take(more) {
+		return errBudgetExhausted
+	}
+	m.drawn += more
+	return nil
+}
+
+// keep takes n more bytes than are held now from the budget for the rest of
+// the request. Until it holds more than that, reserve cannot fail.
+func (m *requestMemory) keep(n int64) error {
+	if m == nil || m.budget.limit <= 0 {
+		return nil
+	}
+	if err := m.draw(m.held + n); err != nil {
+		return err
+	}
+	m.kept = m.held + n
 	return nil
 }
 
@@ -97,7 +121,7 @@ func (m *requestMemory) release(n int64) {
 		return
 	}
 	m.held -= n
-	if surplus := m.drawn - max(0, m.held-requestAllowance); surplus > 0 {
+	if surplus := m.drawn - max(0, max(m.held, m.kept)-requestAllowance); surplus > 0 {
 		m.budget.used.Add(-surplus)
 		m.drawn -= surplus
 	}
@@ -116,7 +140,12 @@ func (m *requestMemory) roomForResponse() int64 {
 }
 
 // close gives back everything.
-func (m *requestMemory) close() { m.release(m.held) }
+func (m *requestMemory) close() {
+	if m != nil {
+		m.kept = 0
+		m.release(m.held)
+	}
+}
 
 // deadlineWriterOf finds the deadlineWriter ServeHTTP put around the
 // response, in w or in what w wraps; nil if there is none, as in a test.
@@ -252,6 +281,14 @@ type responseBuffer struct {
 }
 
 func (b *responseBuffer) Len() int { return b.size }
+
+// capacity returns what b holds of the budget.
+func (b *responseBuffer) capacity() (n int64) {
+	for _, c := range b.chunks {
+		n += int64(cap(c))
+	}
+	return n
+}
 
 func (b *responseBuffer) Write(p []byte) (int, error) {
 	written := 0

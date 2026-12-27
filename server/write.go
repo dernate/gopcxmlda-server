@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 
@@ -90,7 +91,15 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	}
 
 	reply := writeReply{h: h, oc: oc, req: req, refs: refs}
-	if !readOnly && !reply.resultsFit(w, soapVersion(doc)) {
+	var fits error
+	if !readOnly {
+		fits = reply.keepRoomForResults(w, soapVersion(doc))
+	}
+	if isBudgetError(fits) {
+		h.refuseMemory(w, soapVersion(doc), "Write", fits)
+		return
+	}
+	if fits != nil {
 		h.metrics.IncRequestError("Write", "response_too_large")
 		h.log.Warn("request refused by a configured limit", "operation", "Write",
 			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
@@ -385,7 +394,7 @@ func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 }
 
 // The steps in which writeReply.send makes a response smaller. After the last
-// one, what is left of an item is what resultsFit reckoned with.
+// one, what is left of an item is what keepRoomForResults reckoned with.
 
 // dropTexts removes the texts, which have no bound. A DiagnosticInfo that was
 // asked for stays, as the "blank string" of §3.1.6 (p.34).
@@ -435,14 +444,22 @@ func (h *Handler) dropLongCodes(resp *xmlda.WriteResponse) {
 	h.log.Warn("result codes of a Write replaced by E_FAIL or none to stay below the response limit", "items", replaced)
 }
 
-// resultsFit reports whether a response with nothing but the results of the
-// writes stays below Config.MaxResponseBytes, whichever they are. It is asked
-// before anything is written, when the request can still be refused, and
-// send relies on the answer.
-func (r writeReply) resultsFit(w http.ResponseWriter, version soap.Version) bool {
+// keepRoomForResults makes sure that a response with nothing but the results
+// of the writes can be sent, whichever they are. It is asked before anything is
+// written, when the request can still be refused, and send relies on the
+// answer. The error is errResponseTooLarge if the response would exceed
+// Config.MaxResponseBytes, or one of those of requestMemory.reserve. Otherwise
+// the memory for it is kept until the request is over.
+func (r writeReply) keepRoomForResults(w http.ResponseWriter, version soap.Version) error {
+	mem := memoryOf(w)
 	limit := r.h.cfg.MaxResponseBytes
 	if limit <= 0 {
-		return true
+		limit = math.MaxInt64
+	}
+	if mem != nil && mem.budget.limit > 0 {
+		// What needs no memory of the budget. A buffer can be twice as large
+		// as its content.
+		limit = min(limit, (requestAllowance-mem.held)/2-minBufferChunk)
 	}
 	// Encoding costs time, so not for a request that is far from the limit.
 	// Escaping makes at most six bytes of one.
@@ -452,7 +469,7 @@ func (r writeReply) resultsFit(w http.ResponseWriter, version soap.Version) bool
 		size += int64(perItem + escaped*(len(it.ClientItemHandle)+len(r.refs[i].ItemName)+len(r.refs[i].ItemPath)))
 	}
 	if size <= limit {
-		return true
+		return nil
 	}
 	r.results = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: longestCode}}, len(r.refs))
 	r.withoutErrors = true
@@ -460,8 +477,13 @@ func (r writeReply) resultsFit(w http.ResponseWriter, version soap.Version) bool
 	dropTexts(&resp)
 	dropQualities(&resp)
 	out, err := encodeResponse(r.h, w, version, resp)
-	if err == nil {
-		out.buf.discard()
+	if err != nil {
+		if errors.Is(err, errResponseTooLarge) || isBudgetError(err) {
+			return err
+		}
+		return nil // send deals with it
 	}
-	return !errors.Is(err, errResponseTooLarge)
+	needed := out.buf.capacity()
+	out.buf.discard()
+	return mem.keep(needed)
 }

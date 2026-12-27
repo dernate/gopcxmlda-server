@@ -92,9 +92,10 @@ type Config struct {
 	// It is the backstop for everything the other limits do not describe,
 	// above all what the backend contributes — large arrays, long
 	// diagnostic texts, many properties on many elements. It applies after
-	// the operation has run, so a Write answered this way HAS been
-	// carried out; set it well above the largest reply the deployment
-	// legitimately produces. A SubscriptionPolledRefresh over the limit is
+	// the operation has run, so set it well above the largest reply the
+	// deployment legitimately produces. A Write is refused before anything
+	// is written if its results alone would exceed the limit; if the values
+	// it is to return do, it is answered without them. A SubscriptionPolledRefresh over the limit is
 	// first reduced by leaving out the oldest changes, down to the latest
 	// value of each item, with DataBufferOverflow set; if it is answered
 	// with the fault even so, no buffered change is lost. Zero applies the
@@ -114,10 +115,11 @@ type Config struct {
 	// that would exceed the budget is answered with an E_OUTOFMEMORY fault,
 	// a warning in the log and the error cause "memory_budget"; the client
 	// can repeat it later. One that would exceed it on an idle server is
-	// refused for good, with the cause "request_too_large". As with
-	// MaxResponseBytes, a Write whose response does not fit HAS been carried
-	// out; a SubscriptionPolledRefresh that is to be repeated keeps its
-	// changes for then.
+	// refused for good, with the cause "request_too_large". A Write is
+	// refused before anything is written if there is no room for its
+	// results; if there is none for the values it is to return, it is
+	// carried out and answered without them. A SubscriptionPolledRefresh
+	// that is to be repeated keeps its changes for then.
 	//
 	// The first 128 KiB of each request are free, so that small ones are
 	// served even while large ones use up the budget: GetStatus, a poll

@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,5 +123,86 @@ func TestRequestMemory_Room(t *testing.T) {
 	}
 	if room := (*requestMemory)(nil).roomForResponse(); room < 1<<60 {
 		t.Errorf("no budget: room for %d bytes", room)
+	}
+}
+
+// TestMemoryBudget_WriteIsRefusedBeforehand: a Write whose results could not
+// be returned was carried out all the same, and the client was told that it
+// would never learn which items had failed.
+func TestMemoryBudget_WriteIsRefusedBeforehand(t *testing.T) {
+	const n = 900
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(strings.Repeat("v", 3000)))
+	written := 0
+	var during func()
+	w := funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+		written += len(items)
+		during()
+		return slices.Repeat(writeResults{{ResultID: xmlda.ErrRange, DiagnosticInfo: strings.Repeat("d", 1000)}}, len(items)), nil
+	})
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r, Writer: w}, Config{}, nil)
+	body := opElement("Write", `ReturnValuesOnReply="true"`, `<Options ReturnItemName="true" ReturnDiagnosticInfo="true"/><ItemList>`+
+		strings.Repeat(`<Items ItemName="A" ClientItemHandle="c">`+intValue+`</Items>`, n)+`</ItemList>`)
+	limit, refused := h.memory.limit, 0
+	for free := int64(0); free <= 4<<20; free += 64 << 10 {
+		// Others hold all but free of the budget, and take the rest, too,
+		// as soon as the items are being written.
+		h.memory.take(limit - free)
+		taken := limit - free
+		during = func() {
+			for step := int64(1 << 20); step > 0; step /= 2 {
+				for h.memory.take(step) {
+					taken += step
+				}
+			}
+		}
+		written = 0
+		resp := postSOAP(t, h, body)
+		if resp.StatusCode != http.StatusOK {
+			refused++
+			wantOverload(t, resp)
+			if written != 0 {
+				t.Fatalf("%d bytes free: refused after %d items were written", free, written)
+			}
+		} else if got := decodeResponse[xmlda.WriteResponse](t, resp); written != n || len(got.RItemList.Items) != n || got.RItemList.Items[n-1].ResultID != xmlda.ErrRange {
+			t.Fatalf("%d bytes free: %d written, %d results", free, written, len(got.RItemList.Items))
+		}
+		h.memory.used.Add(-taken)
+		if used := h.memory.used.Load(); used != 0 {
+			t.Fatalf("%d bytes still counted with no request in flight", used)
+		}
+	}
+	if refused < 3 || refused > 60 {
+		t.Errorf("%d requests refused: want some with little memory, and none with enough", refused)
+	}
+}
+
+// TestRequestMemory_Keep: what is kept stays when a first attempt at a
+// response is given up, however much others want of the budget.
+func TestRequestMemory_Keep(t *testing.T) {
+	b := &memoryBudget{limit: 1000}
+	mem := &requestMemory{budget: b}
+	if err := mem.reserve(requestAllowance); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.keep(400); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := mem.reserve(500); err != nil {
+			t.Fatal(err)
+		}
+		mem.release(500)
+		if used := b.used.Load(); used != 400 {
+			t.Fatalf("%d bytes are taken from the budget, want the 400 kept", used)
+		}
+	}
+	b.take(600)
+	if err := mem.reserve(400); err != nil {
+		t.Errorf("the memory kept is not there: %v", err)
+	}
+	mem.close()
+	if used := b.used.Load(); used != 600 {
+		t.Errorf("%d bytes are taken after the request, want the 600 of others", used)
 	}
 }
