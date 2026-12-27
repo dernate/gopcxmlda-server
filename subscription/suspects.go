@@ -76,19 +76,23 @@ import (
 //     takes their number divided by MaxConcurrentPolls/2. 50 subscriptions
 //     with 20 dead items each, half of them back, take 50 T.
 //  5. MaxConcurrentPolls is about polls only: up to three times as many
-//     while something hangs, and at least 1. No setting limits all calls to
-//     a device. One that takes a single request at a time must be protected
-//     inside the backend.
+//     while something hangs, and at least 1. If the backend ignores its
+//     context, the calls that were given up at their timeout and have not
+//     returned come on top of these, up to the limits of 7 and 11. No
+//     setting limits all calls to a device. One that takes a single request
+//     at a time must be protected inside the backend.
 //  6. A read of healthy items that takes longer than T can alternate between
 //     good and E_TIMEDOUT.
 //
 // Only for calls that ignore their context and never return:
 //
-//  7. A subscription can bear 18 of them in its LIFE, not per outage. An item
-//     that hangs now and then uses them up in about six times. After that,
-//     items that hang, and all read together with them, stay E_TIMEDOUT
-//     until a call returns or the client subscribes again, even if every
-//     device is well.
+//  7. A subscription can bear a limited number of them in its LIFE, not per
+//     outage: it makes no more tests once 18 calls are stuck, and no more
+//     normal polls at 24 (maxCallsPerSubscription). An item that hangs now
+//     and then uses up the 18 in about six times. After that, items that
+//     hang, and all read together with them, stay E_TIMEDOUT until a call
+//     returns or the client subscribes again, even if every device is well.
+//     Each such poll is one more call; 19 in all have been observed.
 //  8. Many dead items in one subscription: up to 14 of 1000 were told apart
 //     (in 85 T). With 16, 26 healthy ones stayed E_TIMEDOUT, with 50 about
 //     660 to 690. (c) assumes that no call has been used up before.
@@ -103,9 +107,12 @@ import (
 //  11. At twice that many nothing is polled any more, and every item of every
 //     polled subscription reports E_TIMEDOUT, until calls return or the
 //     process is restarted. What counts is calls: two or three for each
-//     subscription in which something dies for the first time, up to 18 over
-//     its life. So it takes some 2000 subscriptions at once, or about 230
-//     that have used up theirs. This is logged (callGate).
+//     subscription in which something dies for the first time, and up to 24
+//     over its life, tests and normal polls together. So with a limit of
+//     4096 it takes some 2000 subscriptions at once, or about 230 that have
+//     used up the 18 after which there are no more tests (tried with 230).
+//     The least possible is 171 with 24 each (calculated). This is logged
+//     (callGate).
 //
 // And for Subscribe:
 //

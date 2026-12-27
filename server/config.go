@@ -226,6 +226,9 @@ type Config struct {
 	// once. So for a device that takes n requests at once, polls stay
 	// within that with n/3, rounded down, if n is 3 or more. For n = 1 or 2,
 	// set 1, not 0; that still allows 3 at once while something hangs.
+	// Reads that a backend goes on with after their context has ended come
+	// on top of all this: up to 24 for one subscription, and 4096 or 128
+	// times this number, whichever is more, altogether.
 	//
 	// This is about polls only. Calls made for Subscribe, Read, Write,
 	// Browse and GetProperties are bounded by MaxConcurrentRequests alone,
