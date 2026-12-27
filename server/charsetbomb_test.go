@@ -77,8 +77,8 @@ func TestServeHTTP_TranscodedSizeIsBounded(t *testing.T) {
 	if len(body(500)) > 1000 {
 		t.Fatalf("the test body has %d bytes and never reaches the transcoder", len(body(500)))
 	}
-	if f := decodeFault(t, postSOAP(t, h, body(500))); f == nil || f.Code.Local != "Client" {
-		t.Errorf("got fault %+v, want one with the SOAP Client code", f)
+	if f := decodeFault(t, postSOAP(t, h, body(500))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+		t.Errorf("got fault %+v, want E_OUTOFMEMORY, as for a body too large as sent", f)
 	}
 	raw := readBody(t, postSOAP(t, h, body(100)))
 	if !strings.Contains(raw, `ClientRequestHandle="`+strings.Repeat("é", 100)+`"`) {

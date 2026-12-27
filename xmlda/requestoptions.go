@@ -86,7 +86,7 @@ func (o *RequestOptions) UnmarshalXML(d *xml.Decoder, start xml.StartElement) er
 		LocaleID             string    `xml:"LocaleID,attr"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
-		return fmt.Errorf("xmlda: decoding <%s>: %w", start.Name.Local, err)
+		return fmt.Errorf("xmlda: decoding <%s>: %w", start.Name.Local, attributeError(start, err))
 	}
 	*o = RequestOptions{
 		ReturnErrorText:      shadow.ReturnErrorText,

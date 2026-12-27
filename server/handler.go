@@ -30,6 +30,13 @@ import (
 )
 
 // Handler is an http.Handler implementing the OPC XML-DA SOAP endpoint.
+//
+// Server is the simplest way to serve it. An application that mounts it in
+// an http.Server of its own has to provide what Server does beside: the
+// timeouts for headers and idle connections (Config.ReadHeaderTimeout,
+// Config.IdleTimeout), and what Config.ResponseWriteTimeout says about the
+// send buffer and HTTP/2, which net/http offers over TLS unless
+// http.Server.Protocols says otherwise.
 type Handler struct {
 	cfg     Config
 	backend backend.Backend
@@ -54,6 +61,10 @@ type Handler struct {
 	statusVal   backend.ServerStatus
 	statusFresh time.Time
 	statusOK    bool
+	// lastCheck is the outcome of the last completed status fetch, failed
+	// ones included; nil before the first. Apart from the cache, so that
+	// Stats can read it while a fetch holds the lock.
+	lastCheck atomic.Pointer[backendCheck]
 	// statusWarnOnce keeps a backend that reports an invalid ServerStatus
 	// from logging the same complaint on every single request.
 	statusWarnOnce sync.Once
@@ -85,6 +96,11 @@ type Handler struct {
 	// MaxPolledRefreshWait, so without a class of its own it starves
 	// every operation that answers in milliseconds.
 	pollSem chan struct{}
+	// memory is the budget for what requests in flight buffer
+	// (Config.MaxBufferedBytes).
+	memory *memoryBudget
+	// origins refuses cross-site requests and unwanted host names.
+	origins *originPolicy
 }
 
 // normalizeStatus checks a backend-supplied ServerStatus for the
@@ -234,9 +250,11 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 			return h.backend.Status.GetStatus(ctx, "")
 		})
 		if err != nil {
+			h.noteBackend(st, err)
 			return backend.ServerStatus{}, err
 		}
 		st = h.normalizeStatus(st)
+		h.noteBackend(st, nil)
 		// A live read supersedes whatever the cache holds: a state change
 		// observed here must not be masked by an older entry.
 		h.storeStatus(ctx, st)
@@ -281,6 +299,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 				h.logPanic("GetStatus", rec)
 				f = statusFetch{err: errBackendPanicked}
 			}
+			h.noteBackend(f.st, f.err)
 			h.answerFetch(done, f)
 		}()
 		// Detached from the request's deadline on purpose. This fetch
@@ -340,6 +359,21 @@ func (h *Handler) storeStatus(ctx context.Context, st backend.ServerStatus) {
 	<-h.statusLock
 }
 
+// backendCheck is the outcome of a status fetch, for Stats.
+type backendCheck struct {
+	up    bool
+	state xmlda.ServerState
+	at    time.Time
+}
+
+// noteBackend records how a status fetch ended.
+func (h *Handler) noteBackend(st backend.ServerStatus, err error) {
+	if errors.Is(err, context.Canceled) {
+		return // the client hung up, which says nothing about the backend
+	}
+	h.lastCheck.Store(&backendCheck{up: err == nil, state: st.State, at: h.clk.Now()})
+}
+
 // checkSOAPAction compares the request's SOAPAction header against the
 // value conventional for the operation the body actually contains, and
 // logs a mismatch at debug level.
@@ -375,14 +409,21 @@ func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
 }
 
 // New constructs a Handler. It validates deps.Backend (Status and Reader
-// are required — backend.Backend.Validate) so a misconfigured backend
-// fails fast at construction rather than behaving unpredictably at
-// request time.
+// are required — backend.Backend.Validate) and cfg (see Config) so that a
+// mistake in either fails fast at construction rather than behaving
+// unpredictably at request time.
 func New(deps Deps, cfg Config) (*Handler, error) {
 	if err := deps.Backend.Validate(); err != nil {
 		return nil, err
 	}
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
 	cfg = cfg.WithDefaults()
+	origins, err := newOriginPolicy(cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	clk := deps.Clock
 	if clk == nil {
@@ -425,6 +466,8 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		cpKey:      cpKey,
 		reqSem:     reqSem,
 		pollSem:    pollSem,
+		origins:    origins,
+		memory:     &memoryBudget{limit: cfg.MaxBufferedBytes},
 	}
 	h.invalidState.Store("")
 	return h, nil
@@ -483,7 +526,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// original is kept for MaxBytesReader, which has net/http close the
 	// connection after an oversized body only if it recognizes the writer.
 	connWriter := w
-	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate}
+	mem := &requestMemory{budget: h.memory}
+	defer mem.close()
+	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate, mem: mem}
 	w = dw
 
 	opName := "unknown"
@@ -522,6 +567,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.SetReadDeadline(time.Now().Add(h.cfg.BodyReadTimeout))
 	}
 
+	if !h.admitOrigin(w, r) {
+		return
+	}
+
 	// Transport-level rejections below emit no SOAP envelope at all, so
 	// they use the HTTP status code that actually describes them. Every
 	// response that *does* carry a SOAP Fault goes through writeFault,
@@ -535,15 +584,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Admission control before the body is even read: a request this
 	// server has no capacity for should not first be allowed to allocate
-	// MaxRequestBodyBytes. E_BUSY is the specification's own code for
-	// "already busy with something else"; a queued request would only
-	// convert exhaustion into unbounded latency.
+	// MaxRequestBodyBytes. A queued request would only convert exhaustion
+	// into unbounded latency.
 	release, ok := h.acquireRequestSlot()
 	if !ok {
 		// opName is still "unknown" here by construction: admission
 		// control runs before the body is read, which is the point.
-		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, version, fault(xmlda.ErrBusy, xmlda.StandardErrorText(xmlda.ErrBusy)))
+		h.refuseOverload(w, apparentVersion(r, nil), opName, "busy")
 		return
 	}
 	defer release()
@@ -554,9 +601,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// accepted, because rejecting a well-formed request over a header is
 	// the kind of strictness that breaks interoperability for no protocol
 	// benefit. What is refused is a type that positively claims to be
-	// something else: without any check the endpoint accepts a
-	// cross-origin form post, which is a "simple request" the browser
-	// sends without a preflight.
+	// something else. This is not what keeps other web sites out: a page
+	// can send a body without any type. admitOrigin does that.
 	if ct := r.Header.Get("Content-Type"); ct != "" && !acceptableContentType(ct) {
 		h.metrics.IncRequestError(opName, "unsupported_media_type")
 		w.Header().Set("Accept", "text/xml, application/soap+xml")
@@ -566,14 +612,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
-	body, err := io.ReadAll(r.Body)
+	body, err := readAccounted(r.Body, r.ContentLength, mem)
+	if errors.Is(err, errBudgetExhausted) || errors.Is(err, errBudgetTooSmall) {
+		h.refuseMemory(w, apparentVersion(r, body), opName, err)
+		return
+	}
 	if err != nil {
-		h.metrics.IncParseError()
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			http.Error(w, "request body exceeds the configured maximum size", http.StatusRequestEntityTooLarge)
+			h.refuseTooLarge(w, apparentVersion(r, body))
 			return
 		}
+		h.metrics.IncParseError()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			w.Header().Set("Connection", "close")
 			http.Error(w, "the request body did not arrive in time", http.StatusRequestTimeout)
@@ -587,6 +637,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// at the end of the body as well; if it ever did not, an expired
 		// one would look like a lost connection and cancel a long poll.
 		_ = conn.SetReadDeadline(time.Time{})
+	}
+
+	// What decoding takes is reserved at once, before it starts. The
+	// request keeps it to the end, as it does what was decoded.
+	if err := mem.reserve(decodeCost(body)); err != nil {
+		h.refuseMemory(w, apparentVersion(r, body), opName, err)
+		return
 	}
 
 	// One Document for the whole request: its namespace-prefix table is
@@ -616,9 +673,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.refuseOverlong(w, version, opName, "namespace name", xmlda.ErrOutOfMemory)
 			return
 		}
+		var tooLarge *xmlda.DocumentTooLargeError
+		if errors.As(err, &tooLarge) {
+			h.refuseTooLarge(w, apparentVersion(r, body))
+			return
+		}
 		// Bucket 1: not well-formed XML/SOAP at all.
 		h.metrics.IncParseError()
-		writeFault(w, version, soapClientFault("malformed request: "+err.Error()))
+		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
 		return
 	}
 	// From here on, answer in the version the peer spoke: a SOAP 1.2
@@ -628,7 +690,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
 		h.metrics.IncParseError()
-		writeFault(w, version, soapClientFault("malformed request: "+err.Error()))
+		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
 		return
 	}
 	if !ok {
@@ -649,8 +711,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// only SubscriptionPolledRefresh performs.
 	releaseOp, ok := h.acquireOperationSlot(opName)
 	if !ok {
-		h.metrics.IncRequestError(opName, "busy")
-		writeFault(w, version, fault(xmlda.ErrBusy, xmlda.StandardErrorText(xmlda.ErrBusy)))
+		h.refuseOverload(w, version, opName, "busy")
 		return
 	}
 	defer releaseOp()
@@ -746,6 +807,11 @@ type deadlineWriter struct {
 	budget time.Time
 	// err is the first error writing the response, for ServeHTTP to report.
 	err error
+	// expected is how much of what was announced is still to come; the
+	// budget has the time for it already.
+	expected int
+	// mem is the account of the request being answered.
+	mem *requestMemory
 }
 
 // arm sets the deadline for writing the next n bytes.
@@ -785,7 +851,9 @@ func (w *deadlineWriter) Write(p []byte) (int, error) {
 	if w.budget.IsZero() {
 		w.budget = time.Now().Add(w.timeout)
 	}
-	w.budget = w.budget.Add(w.timeFor(len(p)))
+	announced := min(w.expected, len(p))
+	w.expected -= announced
+	w.budget = w.budget.Add(w.timeFor(len(p) - announced))
 	written := 0
 	for {
 		chunk := p[written:min(len(p), written+writeChunk)]
@@ -796,6 +864,19 @@ func (w *deadlineWriter) Write(p []byte) (int, error) {
 			return written, w.note(err)
 		}
 	}
+}
+
+// expect announces a response of n bytes that is written in several pieces,
+// so that a client has the time for all of it from the start.
+func (w *deadlineWriter) expect(n int) {
+	if w.timeout <= 0 {
+		return
+	}
+	if w.budget.IsZero() {
+		w.budget = time.Now().Add(w.timeout)
+	}
+	w.budget = w.budget.Add(w.timeFor(n))
+	w.expected += n
 }
 
 func (w *deadlineWriter) note(err error) error {
@@ -834,6 +915,27 @@ func acceptableContentType(ct string) bool {
 	}
 }
 
+// apparentVersion tells the SOAP version of a request that is refused
+// without being parsed. body is what was read of it. The envelope's
+// namespace is near its beginning; failing that, the media type decides,
+// which clients are known to get wrong (gopcxmlda 1.1 sends a SOAP
+// 1.1 envelope as application/soap+xml).
+func apparentVersion(r *http.Request, body []byte) soap.Version {
+	head := body[:min(len(body), 4096)]
+	at11, at12 := bytes.Index(head, []byte(soap.NS11)), bytes.Index(head, []byte(soap.NS12))
+	switch {
+	case at11 >= 0 && (at12 < 0 || at11 < at12):
+		return soap.Version11
+	case at12 >= 0:
+		return soap.Version12
+	}
+	mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), "application/soap+xml") {
+		return soap.Version12
+	}
+	return soap.Version11
+}
+
 // soapVersion reports the SOAP version a decoded request was written in,
 // so the response can be written in the same one.
 func soapVersion(doc *xmlda.Document) soap.Version {
@@ -868,7 +970,7 @@ const polledRefreshGrace = 5 * time.Second
 // A failure is answered with a fault (refuseResponse). writeResponse reports
 // whether resp was written instead of one.
 func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
-	out, err := encodeResponse(h, version, resp)
+	out, err := encodeResponse(h, w, version, resp)
 	if err != nil {
 		refuseResponse(h, w, opName, version, resp, err, "")
 		return false
@@ -878,10 +980,13 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 
 // encodeResponse encodes resp as a SOAP envelope.
 //
-// The buffer is bounded by Config.MaxResponseBytes (<= 0 means no limit).
+// The buffer is bounded by Config.MaxResponseBytes (<= 0 means no limit),
+// which gives errResponseTooLarge, and by what Config.MaxBufferedBytes has
+// left for the request w answers, which gives errBudgetExhausted or
+// errBudgetTooSmall.
 // No limit on the request alone can do that job: list-level parameters are
 // repeated per item, and properties multiply with elements.
-func encodeResponse[T any](h *Handler, version soap.Version, resp T) (*limitedBuffer, error) {
+func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Version, resp T) (*limitedBuffer, error) {
 	// The three namespaces every response element references are declared
 	// once, on the Envelope, and the payload is told so. Each element
 	// declaring its own is correct XML and is what keeps a standalone
@@ -894,13 +999,23 @@ func encodeResponse[T any](h *Handler, version soap.Version, resp T) (*limitedBu
 		byPrefix[prefix] = uri
 	}
 	env := soap.Envelope[T]{Version: version, Body: soap.Body[T]{Content: &resp}, ExtraNamespaces: byPrefix}
-	out := &limitedBuffer{limit: h.cfg.MaxResponseBytes}
-	out.buf.WriteString(xml.Header)
+	out := &limitedBuffer{limit: h.cfg.MaxResponseBytes, buf: responseBuffer{mem: memoryOf(w)}}
+	_, err := io.WriteString(out, xml.Header)
 	enc := xml.NewEncoder(out)
 	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
-	err := enc.Encode(env)
+	if err == nil {
+		err = enc.Encode(env)
+	}
 	if err == nil {
 		err = enc.Close()
+	}
+	if err != nil {
+		// A second attempt, or a fault that a slow client delays, must not
+		// find the memory taken.
+		out.buf.discard()
+	}
+	if out.buf.refused != nil {
+		return nil, out.buf.refused
 	}
 	if out.exceeded {
 		return nil, errResponseTooLarge
@@ -918,6 +1033,10 @@ func encodeResponse[T any](h *Handler, version soap.Version, resp T) (*limitedBu
 // returning a value this library cannot represent, which the operator has
 // no other way to find.
 func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp any, err error, advice string) {
+	if isBudgetError(err) {
+		h.refuseMemory(w, version, opName, err)
+		return
+	}
 	if errors.Is(err, errResponseTooLarge) {
 		// E_OUTOFMEMORY, the code every other limit of this server uses
 		// and one that is in the "Faults" table of every operation: the
@@ -939,8 +1058,7 @@ func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version so
 func sendResponse(w http.ResponseWriter, version soap.Version, out *limitedBuffer) error {
 	setBodyHeader(w, version, out.buf.Len())
 	w.WriteHeader(http.StatusOK)
-	_, err := w.Write(out.buf.Bytes())
-	return err
+	return out.buf.sendTo(w)
 }
 
 // setBodyHeader describes a body of n bytes. net/http adds a Content-Length
@@ -967,9 +1085,13 @@ func setBodyHeader(w http.ResponseWriter, version soap.Version, n int) {
 func sendAllButLast(ctx context.Context, w http.ResponseWriter, version soap.Version, out *limitedBuffer) (finish func(), err error) {
 	setBodyHeader(w, version, out.buf.Len())
 	w.WriteHeader(http.StatusOK)
-	b := out.buf.Bytes()
-	write := func(p []byte) error {
-		if _, err := w.Write(p); err != nil {
+	if dw := deadlineWriterOf(w); dw != nil {
+		dw.expect(out.buf.Len())
+	}
+	tail := out.buf.cutTail(2)
+	// flushed returns the error of a write, or of the flush after it.
+	flushed := func(err error) error {
+		if err != nil {
 			return err
 		}
 		if err := http.NewResponseController(w).Flush(); !errors.Is(err, http.ErrNotSupported) {
@@ -977,21 +1099,21 @@ func sendAllButLast(ctx context.Context, w http.ResponseWriter, version soap.Ver
 		}
 		return nil // it cannot be told
 	}
-	sent := len(b) - 2
-	err = write(b[:sent])
+	err = flushed(out.buf.writeTo(w))
 	if err == nil && errors.Is(ctx.Err(), context.Canceled) {
 		// The client has closed its side of the connection. It may still
-		// be reading: that is no error (the request was complete, and
-		// a reply is due). If it is not, its system answers the first data with
-		// a reset, and writes fail from then on.
+		// be reading: that is no error (the request was complete, and a
+		// reply is due). If it is not, its system answers the first data
+		// with a reset, and writes fail from then on.
 		time.Sleep(resetWait)
-		err = write(b[sent : sent+1])
-		sent++
+		_, err = w.Write(tail[:1])
+		err = flushed(err)
+		tail = tail[1:]
 	}
 	if err != nil {
 		return func() {}, err
 	}
-	return func() { _, _ = w.Write(b[sent:]) }, nil
+	return func() { _, _ = w.Write(tail) }, nil
 }
 
 // resetWait is how long sendAllButLast waits for the reset from a client
@@ -1007,8 +1129,9 @@ const resetWait = 250 * time.Millisecond
 // the response non-conformant, and a strict SOAP 1.1 client is entitled
 // to treat a 4xx as a transport failure and never parse the Fault body
 // at all — losing the very error code the fault existed to convey.
-// Failures that emit no SOAP envelope (wrong HTTP method, oversized body)
-// are not SOAP faults and keep their own status codes; see ServeHTTP.
+// Failures that emit no SOAP envelope (wrong HTTP method or media type, a
+// body that does not arrive) are not SOAP faults and keep their own status
+// codes; see ServeHTTP.
 //
 // Encoding goes into a buffer first for the same reason writeResponse
 // does it: WriteHeader cannot be taken back, so an encode failure partway

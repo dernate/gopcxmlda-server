@@ -182,15 +182,26 @@ type callKey [sha256.Size]byte
 
 func newCallKey(operation string, items []CreateItemRequest) callKey {
 	h := sha256.New()
+	var buf [1024]byte
+	number := func(n int) {
+		binary.LittleEndian.PutUint64(buf[:], uint64(n))
+		h.Write(buf[:8])
+	}
 	str := func(s string) {
-		var n [8]byte
-		binary.LittleEndian.PutUint64(n[:], uint64(len(s)))
-		h.Write(n[:])
-		h.Write([]byte(s))
+		number(len(s))
+		for len(s) > 0 { // not []byte(s), a copy that may be large
+			n := copy(buf[:], s)
+			h.Write(buf[:n])
+			s = s[n:]
+		}
 	}
 	str(operation)
-	for _, it := range items {
-		str(it.Ref.ItemPath)
+	for i, it := range items {
+		if i > 0 && it.Ref.ItemPath == items[i-1].Ref.ItemPath {
+			number(-1) // most often all items have the path of their list
+		} else {
+			str(it.Ref.ItemPath)
+		}
 		str(it.Ref.ItemName)
 	}
 	return callKey(h.Sum(nil))

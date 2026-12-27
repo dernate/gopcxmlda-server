@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,9 +138,8 @@ func TestRequestFaults_WithoutEnvelope(t *testing.T) {
 		method, contentType, body string
 		status                    int
 	}{
-		"not POST":      {http.MethodGet, "text/xml", "", http.StatusMethodNotAllowed},
-		"no XML type":   {http.MethodPost, "application/x-www-form-urlencoded", "a=b", http.StatusUnsupportedMediaType},
-		"body too long": {http.MethodPost, "text/xml", strings.Repeat("x", 101), http.StatusRequestEntityTooLarge},
+		"not POST":    {http.MethodGet, "text/xml", "", http.StatusMethodNotAllowed},
+		"no XML type": {http.MethodPost, "application/x-www-form-urlencoded", "a=b", http.StatusUnsupportedMediaType},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := httptest.NewRequest(tc.method, "/", strings.NewReader(tc.body))
@@ -150,6 +150,96 @@ func TestRequestFaults_WithoutEnvelope(t *testing.T) {
 				t.Errorf("status %d, want %d without a SOAP envelope: %s", w.Code, tc.status, w.Body)
 			}
 		})
+	}
+}
+
+// TestRequestFaults_TooLarge: whether a request is too large as sent or
+// only once decoded to UTF-8 is a detail of its encoding. The client gets
+// one answer, in the SOAP version of the envelope, as far as that can be
+// seen, or else the one its media type names.
+func TestRequestFaults_TooLarge(t *testing.T) {
+	for name, body := range map[string]string{
+		"as sent":    strings.Repeat("x", 1001),
+		"transcoded": latin1Declaration + `<!--` + strings.Repeat("\xE9", 900) + `-->`,
+	} {
+		for contentType, version := range map[string]soap.Version{
+			"text/xml": soap.Version11, `Application/SOAP+xml; charset="utf-8"`: soap.Version12, "": soap.Version11,
+		} {
+			metrics := newCauseMetrics()
+			h, err := New(Deps{Backend: amplifyingBackend(), Metrics: metrics}, Config{MaxRequestBodyBytes: 1000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(h.BeginShutdown)
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			r.Header.Set("Content-Type", contentType)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if raw := w.Body.String(); w.Code != http.StatusInternalServerError || w.Header().Get("Content-Type") != version.ContentType() ||
+				!strings.Contains(raw, ":E_OUTOFMEMORY<") || !strings.Contains(raw, "larger than the 1000 bytes") {
+				t.Errorf("%s, %q: status %d, %s", name, contentType, w.Code, raw)
+			}
+			if got := strings.Join(metrics.causes, " "); got != "unknown:request_too_large" {
+				t.Errorf("%s: counted %s", name, got)
+			}
+		}
+	}
+}
+
+// TestBusy_AnswersInTheClientsVersion: with no slot free the body is not
+// read, but the media type tells the version of a client that goes by the
+// standard.
+func TestBusy_AnswersInTheClientsVersion(t *testing.T) {
+	h := newTestHandler(t, amplifyingBackend(), Config{MaxConcurrentRequests: 2}, nil)
+	for range 2 {
+		release, ok := h.acquireRequestSlot()
+		if !ok {
+			t.Fatal("no slot")
+		}
+		defer release()
+	}
+	for contentType, want := range map[string]string{
+		"text/xml; charset=utf-8":             soap.NS11,
+		"application/soap+xml; charset=utf-8": soap.NS12,
+		"":                                    soap.NS11,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", failingBody{t})
+		r.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if body := w.Body.String(); !strings.Contains(body, want) || !strings.Contains(body, "E_OUTOFMEMORY") {
+			t.Errorf("%q: %s", contentType, body)
+		}
+		if ct := w.Header().Get("Content-Type"); (want == soap.NS12) != strings.HasPrefix(ct, "application/soap+xml") {
+			t.Errorf("%q: answered as %q", contentType, ct)
+		}
+	}
+}
+
+// failingBody must not be read.
+type failingBody struct{ t *testing.T }
+
+func (b failingBody) Read([]byte) (int, error) {
+	b.t.Error("the body was read")
+	return 0, io.EOF
+}
+
+func TestApparentVersion(t *testing.T) {
+	for _, tc := range []struct {
+		contentType, body string
+		want              soap.Version
+	}{
+		{"text/xml", `<e:Envelope xmlns:e="` + soap.NS12 + `">`, soap.Version12},
+		{"application/soap+xml", `<e:Envelope xmlns:e="` + soap.NS11 + `">`, soap.Version11},
+		{"application/soap+xml", `<e:Envelope xmlns:e="` + soap.NS11 + `" xmlns:x="` + soap.NS12 + `">`, soap.Version11},
+		{"application/soap+xml", "", soap.Version12},
+		{"text/xml", "", soap.Version11},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.Header.Set("Content-Type", tc.contentType)
+		if got := apparentVersion(r, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s, %s: %v, want %v", tc.contentType, tc.body, got, tc.want)
+		}
 	}
 }
 
@@ -164,5 +254,21 @@ func TestMaxIdentifierLength_ProtocolNamespacesAreExempt(t *testing.T) {
 		if f := decodeFault(t, postSOAP(t, h, body)); f != nil {
 			t.Errorf("%s: %v", ns, f)
 		}
+	}
+}
+
+// TestMustUnderstand_IsLogged: the header names a requirement of the client
+// that only the operator can do something about.
+func TestMustUnderstand_IsLogged(t *testing.T) {
+	log := &recordingLogger{}
+	h, err := New(Deps{Backend: amplifyingBackend(), Logger: log}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	postSOAP(t, h, strings.Replace(getStatusRequestBody("c"), "<SOAP-ENV:Body>",
+		`<SOAP-ENV:Header><x:Security xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1"/></SOAP-ENV:Header><SOAP-ENV:Body>`, 1))
+	if lines := strings.Join(log.Lines(), "\n"); !strings.Contains(lines, "{urn:x}Security") {
+		t.Errorf("the log does not name the header: %q", lines)
 	}
 }

@@ -1,12 +1,11 @@
 package server
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"unicode/utf8"
+	"unique"
 
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -60,6 +59,23 @@ func (h *Handler) refuseOverlong(w http.ResponseWriter, version soap.Version, op
 	h.log.Warn("request refused by a configured limit", "operation", opName,
 		"limit", "Config.MaxIdentifierLength", "value", h.cfg.MaxIdentifierLength, "field", field)
 	writeFault(w, version, fault(code, h.overlongText(field)))
+}
+
+// refuseTooLarge answers a request larger than Config.MaxRequestBodyBytes,
+// whether as it was sent or once decoded to UTF-8.
+//
+// It is a SOAP fault rather than a bare 413, because that is what a SOAP
+// client can hand on to its application: SOAP 1.1 §6.2 has it look for a
+// fault in a 500, while a 413 is a failure of the transport, like a wrong
+// address. The code is that of the server's other limits (§3.1.9,
+// "Ran out of memory"), and not Client: the request is well-formed, and
+// another server might serve it.
+func (h *Handler) refuseTooLarge(w http.ResponseWriter, version soap.Version) {
+	h.metrics.IncRequestError("unknown", "request_too_large")
+	h.log.Warn("request refused by a configured limit", "operation", "unknown",
+		"limit", "Config.MaxRequestBodyBytes", "value", h.cfg.MaxRequestBodyBytes)
+	writeFault(w, version, limitExceededFault(fmt.Sprintf(
+		"the request is larger than the %d bytes this server is configured to accept", h.cfg.MaxRequestBodyBytes)))
 }
 
 // rejectOverlongOptions is rejectOverlong for the operations that carry a
@@ -141,12 +157,13 @@ func (h *Handler) valueNamesFit(v xmlda.Value) bool {
 // ownedQName returns a copy of q for a subscription to keep. A decoded
 // name is a slice of the attribute value it was read from, and so would
 // keep that alive: a megabyte of prefix or white space for a type name of
-// three letters.
+// three letters. Equal names share one copy, or each item of a request
+// would have its own of a namespace that the request contains once.
 func ownedQName(q *xmlda.QName) *xmlda.QName {
 	if q == nil {
 		return nil
 	}
-	return &xmlda.QName{Space: strings.Clone(q.Space), Local: strings.Clone(q.Local)}
+	return &xmlda.QName{Space: unique.Make(q.Space).Value(), Local: unique.Make(q.Local).Value()}
 }
 
 func (h *Handler) overlongItemField(field string, code xmlda.ErrorCode) error {
@@ -214,7 +231,7 @@ var errResponseTooLarge = errors.New("server: response exceeds Config.MaxRespons
 // limit bytes (<= 0: no limit), which stops the encoder at that point
 // rather than after the whole document has been built.
 type limitedBuffer struct {
-	buf      bytes.Buffer
+	buf      responseBuffer
 	limit    int64
 	exceeded bool
 }

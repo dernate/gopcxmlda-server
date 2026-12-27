@@ -17,7 +17,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 	var env soap.Envelope[xmlda.SubscriptionPolledRefreshRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("SubscriptionPolledRefresh", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("SubscriptionPolledRefresh", err))
 		return
 	}
 	req := env.Body.Content
@@ -114,16 +114,16 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
 	resp := h.refreshResponse(res, opts, oc)
-	out, err := encodeResponse(h, version, resp)
+	out, err := encodeResponse(h, w, version, resp)
 	if errors.Is(err, errResponseTooLarge) {
 		// The second attempt, with only the latest value of each item, is for
 		// the case that the estimate of the first was too low.
-		for _, room := range []int64{h.roomForItems(version, resp, h.errorTextFunc(opts, oc)), 0} {
+		for _, room := range []int64{h.roomForItems(w, version, resp, h.errorTextFunc(opts, oc)), 0} {
 			if !res.Reduce(room, h.refreshItemSize(opts)) {
 				continue
 			}
 			resp = h.refreshResponse(res, opts, oc)
-			if out, err = encodeResponse(h, version, resp); err == nil {
+			if out, err = encodeResponse(h, w, version, resp); err == nil {
 				h.log.Warn("reply reduced by a configured limit, the oldest changes are left out", "operation", opName,
 					"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
 				break
@@ -141,17 +141,18 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 
 // roomForItems returns how many bytes of Config.MaxResponseBytes are left
 // for the items of a reduced resp.
-func (h *Handler) roomForItems(version soap.Version, resp xmlda.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) int64 {
+func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp xmlda.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) int64 {
 	lists := make([]xmlda.SubscriptionPolledRefreshReplyItemList, len(resp.RItemList))
 	for i, l := range resp.RItemList {
 		lists[i].SubscriptionHandle = l.SubscriptionHandle
 	}
 	resp.RItemList = lists
 	resp.Errors = slices.Concat(resp.Errors, buildErrors([]xmlda.ErrorCode{xmlda.SuccessDataQueueOverflow}, textOf))
-	out, err := encodeResponse(h, version, resp)
+	out, err := encodeResponse(h, w, version, resp)
 	if err != nil {
 		return 0
 	}
+	defer out.buf.discard()
 	// ReplyTime is set anew and varies in length.
 	return h.cfg.MaxResponseBytes - int64(out.buf.Len()) - 16
 }

@@ -121,7 +121,7 @@ func TestSlowReader_ReleasesItsSlot(t *testing.T) {
 // arriving, one byte at a time, without ever completing.
 func TestSlowBody_ReleasesItsSlot(t *testing.T) {
 	h := newTestHandler(t, amplifyingBackend(),
-		Config{MaxConcurrentRequests: 1, BodyReadTimeout: 300 * time.Millisecond}, nil)
+		Config{MaxConcurrentRequests: 1, MaxConcurrentPolledRefresh: -1, BodyReadTimeout: 300 * time.Millisecond}, nil)
 	addr := serveTCP(t, h)
 	c := dialTCP(t, addr)
 	if _, err := io.WriteString(c, "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: text/xml\r\nTransfer-Encoding: chunked\r\n\r\n"); err != nil {

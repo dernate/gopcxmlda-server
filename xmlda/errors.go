@@ -219,7 +219,7 @@ func ItemResultIDFor(err error) ErrorCode {
 // failure: which field could not be read, and why.
 //
 // This text describes the client's own malformed input, never a server
-// internal, so returning it verbatim is safe and is the only way the
+// internal (see ClientErrorText), so returning it is safe and is the only way the
 // client learns WHICH of its items was rejected — the deduplicated Errors
 // entry carries the code but not the item (docs/specification/error-mapping.md).
 func ItemDiagnosticFor(err error) string {
@@ -228,7 +228,7 @@ func ItemDiagnosticFor(err error) string {
 	}
 	var ide *ItemDecodeError
 	if errors.As(err, &ide) {
-		return "could not read " + ide.Field + ": " + ide.Err.Error()
+		return "could not read " + ide.Field + ": " + ClientErrorText(ide.Err)
 	}
-	return err.Error()
+	return ClientErrorText(err)
 }

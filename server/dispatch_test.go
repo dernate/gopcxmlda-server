@@ -212,8 +212,8 @@ func TestServeHTTP_BodyTooLarge(t *testing.T) {
 	h := newTestHandler(t, be, Config{MaxRequestBodyBytes: 10}, clock.Real{})
 
 	resp := postSOAP(t, h, strings.Repeat("x", 1000))
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("got status %d, want %d", resp.StatusCode, http.StatusRequestEntityTooLarge)
+	if f := decodeFault(t, resp); resp.StatusCode != http.StatusInternalServerError || f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+		t.Fatalf("got status %d and fault %v, want 500 with E_OUTOFMEMORY", resp.StatusCode, f)
 	}
 }
 
@@ -282,11 +282,11 @@ func TestServeHTTP_ServerStateSuspended_AllowsBrowse(t *testing.T) {
 
 // --- in-flight requests are bounded ---
 
-// TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault pins the admission control. Every other limit
+// TestServeHTTP_MaxConcurrentRequests_ExcessIsRefused pins the admission control. Every other limit
 // is per request or per subscription; none bounded concurrency, and a
 // SubscriptionPolledRefresh legitimately holds its handler goroutine, its
 // connection and its response buffer for up to MaxPolledRefreshWait.
-func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
+func TestServeHTTP_MaxConcurrentRequests_ExcessIsRefused(t *testing.T) {
 	st := newTestStatus()
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
@@ -295,7 +295,7 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
 	blocking := &blockingStatus{testStatus: st, gate: release}
 
 	h := newTestHandler(t, backend.Backend{Status: blocking, Reader: r},
-		Config{MaxConcurrentRequests: 1, StatusCacheTTL: -1}, clock.Real{})
+		Config{MaxConcurrentRequests: 1, MaxConcurrentPolledRefresh: -1, StatusCacheTTL: -1}, clock.Real{})
 
 	// Occupy the single slot with a request parked inside the backend.
 	inFlight := make(chan *http.Response, 1)
@@ -308,10 +308,12 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
 	// The second must be refused rather than queued.
 	resp := doPostSOAP(h, readRequestBody([]string{"A"}))
 	if resp.StatusCode != http.StatusInternalServerError {
-		t.Errorf("got status %d, want 500 with an E_BUSY fault", resp.StatusCode)
+		t.Errorf("got status %d, want 500 with an E_OUTOFMEMORY fault", resp.StatusCode)
 	}
-	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_BUSY" {
-		t.Errorf("got %+v, want E_BUSY", f)
+	// Not E_BUSY, which is about another refresh of the same subscription
+	// and in no other operation's list of faults.
+	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+		t.Errorf("got %+v, want E_OUTOFMEMORY", f)
 	}
 
 	close(release)
@@ -327,6 +329,41 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsBusyFault(t *testing.T) {
 	// The slot is returned, so the next request is admitted again.
 	if got := doPostSOAP(h, readRequestBody([]string{"A"})).StatusCode; got != http.StatusOK {
 		t.Errorf("got status %d after the slot was released, want 200", got)
+	}
+}
+
+// TestServeHTTP_MaxConcurrentPolledRefresh: a long poll beyond the limit of
+// its own is refused, while the slots kept for the others still serve them.
+func TestServeHTTP_MaxConcurrentPolledRefresh(t *testing.T) {
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	metrics := newCauseMetrics()
+	h, err := New(Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: r}, Metrics: metrics},
+		Config{MaxConcurrentRequests: 2, MaxConcurrentPolledRefresh: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	poll := func() string {
+		handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "h", true))).ServerSubHandle
+		return polledRefreshRequestBody(handle, time.Now().Add(time.Minute).UTC().Format(time.RFC3339), 0, false)
+	}
+	first, second := poll(), poll()
+	done := make(chan int, 1)
+	go func() { done <- doPostSOAP(h, first).StatusCode }()
+	waitFor(t, "the first poll waits", eventually, func() bool { return h.Stats().InFlightPolledRefresh == 1 })
+
+	// Another subscription, so this is not what E_BUSY is for.
+	wantOverload(t, postSOAP(t, h, second))
+	if metrics.count("SubscriptionPolledRefresh:busy") != 1 {
+		t.Errorf("counted %v", metrics.causes)
+	}
+	if resp := postSOAP(t, h, readRequestBody([]string{"A"})); resp.StatusCode != http.StatusOK {
+		t.Errorf("a Read got status %d beside a long poll", resp.StatusCode)
+	}
+	h.BeginShutdown()
+	if code := <-done; code != http.StatusOK {
+		t.Errorf("the first poll ended with status %d", code)
 	}
 }
 

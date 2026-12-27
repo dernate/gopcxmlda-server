@@ -13,7 +13,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	var env soap.Envelope[xmlda.BrowseRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Browse", "parse")
-		writeFault(w, soapVersion(doc), requestDecodeFault("Browse", err))
+		writeFault(w, soapVersion(doc), h.requestDecodeFault("Browse", err))
 		return
 	}
 	req := env.Body.Content

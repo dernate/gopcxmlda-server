@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,5 +198,83 @@ func TestIsSenderFault(t *testing.T) {
 		if got := isSenderFault(tc.code); got != tc.want {
 			t.Errorf("isSenderFault(%s) = %v, want %v", tc.code, got, tc.want)
 		}
+	}
+}
+
+// failingStatus fails every GetStatus once down is set.
+type failingStatus struct {
+	*testStatus
+	down atomic.Bool
+}
+
+func (s *failingStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+	if s.down.Load() {
+		return backend.ServerStatus{}, errors.New("no connection")
+	}
+	return s.testStatus.GetStatus(ctx, locale)
+}
+
+// TestStats_BackendGoesDown: the first success used to be reported for
+// good, whatever became of the backend.
+// TestStats_ClientHangsUp: a status call that ended because its client has
+// gone says nothing about the backend.
+func TestStats_ClientHangsUp(t *testing.T) {
+	be := &hangupStatus{testStatus: newTestStatus()}
+	h := newTestHandler(t, backend.Backend{Status: be, Reader: newTestReader()}, Config{}, nil)
+	postSOAP(t, h, getStatusRequestBody("c"))
+	before := h.Stats()
+	if !before.BackendReachable {
+		t.Fatal("the backend is not reachable to begin with")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	be.hangUp = cancel
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(getStatusRequestBody("c")))
+	h.ServeHTTP(httptest.NewRecorder(), r.WithContext(ctx))
+	if ctx.Err() == nil {
+		t.Fatal("the client did not hang up")
+	}
+	if after := h.Stats(); after != before {
+		t.Errorf("%+v, want still %+v", after, before)
+	}
+}
+
+// hangupStatus has the client hang up during a call, if hangUp is set.
+type hangupStatus struct {
+	*testStatus
+	hangUp context.CancelFunc
+}
+
+func (s *hangupStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+	if s.hangUp != nil {
+		s.hangUp()
+		<-ctx.Done()
+		return backend.ServerStatus{}, ctx.Err()
+	}
+	return s.testStatus.GetStatus(ctx, locale)
+}
+
+func TestStats_BackendGoesDown(t *testing.T) {
+	for name, request := range map[string]string{
+		"noticed by GetStatus":         getStatusRequestBody("c"),
+		"noticed by another operation": readRequestBody([]string{"A"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := &failingStatus{testStatus: newTestStatus()}
+			clk := &steppableClock{now: testEpoch}
+			h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()}, Config{}, clk)
+			check := func(up bool, state string) {
+				t.Helper()
+				clk.Advance(time.Minute) // past StatusCacheTTL
+				postSOAP(t, h, request)
+				if s := h.Stats(); s.BackendReachable != up || s.BackendState != state || !s.BackendCheckedAt.Equal(clk.Now()) {
+					t.Errorf("reachable %v, state %q, checked %v; want %v, %q, now", s.BackendReachable, s.BackendState, s.BackendCheckedAt, up, state)
+				}
+			}
+			check(true, "running")
+			st.down.Store(true)
+			check(false, "")
+			st.down.Store(false)
+			check(true, "running")
+		})
 	}
 }
