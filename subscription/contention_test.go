@@ -67,6 +67,35 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 	}
 }
 
+// TestSuspects_LongSearchLetsOthersIn: the calls never return, so that items
+// are tested singly, and reads are slow. A small subscription must not have
+// to wait until a large one has cleared all of its items.
+func TestSuspects_LongSearchLetsOthersIn(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	r := newSlowDevice(false)
+	m := newSlowManager(t, r, timeout, 1)
+	items, _, dead := manyItems(400, 5*timeout, []int{37})
+	large := subscribe(t, m, items...)
+	var few []CreateItemRequest
+	for i := range 10 {
+		few = append(few, item(fmt.Sprint("small", i), 5*timeout))
+	}
+	small := subscribe(t, m, few...)
+	dead["small3"] = true
+
+	r.set(timeout/10, "37")
+	eventually(t, 20*timeout, "the large subscription's search", func() bool {
+		n := healthyFailing(t, m, dead, large)
+		return n > 0 && n < 399
+	})
+	r.set(timeout/10, "small3")
+	eventually(t, 20*timeout, "the small one to hang", func() bool { return healthyFailing(t, m, dead, small) > 0 })
+	eventually(t, 100*timeout, "the small one to be cleared", func() bool { return healthyFailing(t, m, dead, small) == 0 })
+	if healthyFailing(t, m, dead, large) == 0 {
+		t.Error("the small subscription had to wait for the large one")
+	}
+}
+
 // TestSuspects_RetriesKeepTheSamplingRate: a dead item is not read more often
 // than the client asked for, even if nothing else limits its retries.
 func TestSuspects_RetriesKeepTheSamplingRate(t *testing.T) {
