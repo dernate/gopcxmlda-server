@@ -47,6 +47,10 @@ type Handler struct {
 	metrics telemetry.Metrics
 	subs    *subscription.Manager
 
+	// responses does nothing outside of the schema validation of all
+	// responses the tests cause; see capture_on.go.
+	responses responseCapture
+
 	// statusVal/statusFresh/statusOK memoize the pre-dispatch server
 	// status for Config.StatusCacheTTL — see statusFor.
 	//
@@ -487,6 +491,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		memory:     &memoryBudget{limit: cfg.MaxBufferedBytes},
 	}
 	h.invalidState.Store("")
+	h.responses = newResponseCapture()
 	return h, nil
 }
 
@@ -551,6 +556,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// original is kept for MaxBytesReader, which has net/http close the
 	// connection after an oversized body only if it recognizes the writer.
 	connWriter := w
+	w, captured := h.responses.of(w, r)
+	defer captured()
 	mem := &requestMemory{budget: h.memory}
 	defer mem.close()
 	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate, mem: mem}

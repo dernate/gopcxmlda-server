@@ -85,6 +85,8 @@ func (h *Handler) Stats() Stats {
 // bare address; Config.AllowedHosts applies to the SOAP endpoint only.
 func (h *Handler) HealthHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w, captured := h.responses.of(w, r)
+		defer captured()
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
