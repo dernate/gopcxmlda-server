@@ -106,7 +106,7 @@ func TestStats_ReflectsLiveState(t *testing.T) {
 	if n := h.Stats().ActiveSubscriptions; n != 0 {
 		t.Fatalf("a fresh server reports %d subscriptions", n)
 	}
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", false)))
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", true)))
 	if sub.ServerSubHandle == "" {
 		t.Fatal("setup: no subscription handle")
 	}

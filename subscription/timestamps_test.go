@@ -194,7 +194,7 @@ func TestPolledRefresh_ReturnAllItemsIsCurrent(t *testing.T) {
 			dev := &deviceReader{clk: fake, v: 100}
 			m := newRangedManager(dev, fake, Config{ReapInterval: time.Hour})
 			defer shutdownManager(t, m)
-			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{
+			res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{{
 				Ref: tableRef, RequestedSamplingRate: time.Second, EnableBuffering: tc.be, Deadband: tc.deadband,
 			}}})
 			if err != nil {

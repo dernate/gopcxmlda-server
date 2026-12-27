@@ -276,6 +276,15 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	m.mu.Unlock()
 	m.metrics.SetActiveSubscriptions(m.count())
 
+	if !req.ReturnValuesOnReply {
+		// The client does not have these values yet. Were the item to keep
+		// its own, it would never hear of it. Only now, because the slots of
+		// the sample budget are returned with the subscription.
+		for _, it := range items {
+			it.owe(m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
+		}
+	}
+
 	m.startRefreshing(ctx, s, newCallKey("WatchItems", req.Items))
 
 	out.Handle = s.handle

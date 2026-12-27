@@ -262,7 +262,7 @@ func TestPolledRefreshFunc_OnlyAnAnswerKeepsTheSubscription(t *testing.T) {
 			defer shutdownManager(t, m)
 			ref := backend.ItemRef{ItemName: "it"}
 			r.Set(ref, xmlda.NewInt32(1))
-			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{Ref: ref}}, SubscriptionPingRate: 10 * time.Second})
+			res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{{Ref: ref}}, SubscriptionPingRate: 10 * time.Second})
 			if err != nil {
 				t.Fatal(err)
 			}

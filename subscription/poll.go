@@ -611,6 +611,14 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	return true
 }
 
+// owe records the item's present value as a change, whatever it is.
+func (it *itemState) owe(maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	it.haveLast = false
+	it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, maxBuffer, budget, metrics)
+}
+
 // arrayExceedsDeadband applies the deadband element-wise to two numeric
 // arrays of the same shape, reporting whether any element crossed it. The
 // second return value is false when this comparison does not apply — the

@@ -54,7 +54,8 @@ func awaitRefresh(t *testing.T, ch <-chan refreshCall) refreshCall {
 func createOneItem(t *testing.T, m *Manager, ref backend.ItemRef, rate time.Duration, buffering bool) Handle {
 	t.Helper()
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", RequestedSamplingRate: rate, EnableBuffering: buffering}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", RequestedSamplingRate: rate, EnableBuffering: buffering}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -621,7 +622,8 @@ func TestPolledRefresh_CancelledMidHoldReportsInvalidHandle(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -659,6 +661,7 @@ func TestPolledRefresh_ReturnAllItemsIncludesBufferedValues(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{{
 			Ref: backend.ItemRef{ItemName: "A"}, ClientItemHandle: "h", EnableBuffering: true,
 		}},

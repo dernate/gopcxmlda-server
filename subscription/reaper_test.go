@@ -48,6 +48,7 @@ func TestReaper_AbandonsSubscriptionPastGracePeriod(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second, // grace = 1s * 2 = 2s
 	})
@@ -77,6 +78,7 @@ func TestReaper_DoesNotAbandonActivelyPolledSubscription(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -119,6 +121,7 @@ func TestReaper_TerminateIfStillAbandoned_RefusesRecentlyRenewed(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second, // grace = 1s * 2 = 2s
 	})
@@ -158,6 +161,7 @@ func TestReaper_TerminateIfStillAbandoned_TerminatesWhenNotRenewed(t *testing.T)
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -188,6 +192,7 @@ func TestReaper_OnlyAbandonedSubscriptionsAreReaped(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	active, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref1, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -195,6 +200,7 @@ func TestReaper_OnlyAbandonedSubscriptionsAreReaped(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	_, err = m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref2, ClientItemHandle: "CIH2"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -248,6 +254,7 @@ func TestReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}, ClientItemHandle: "h"}},
 		SubscriptionPingRate: 50 * time.Millisecond, // grace = 50ms
 	})
@@ -298,6 +305,7 @@ func TestReaper_StillReapsAbandoned(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 		SubscriptionPingRate: 30 * time.Millisecond,
 	})

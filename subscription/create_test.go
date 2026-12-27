@@ -52,7 +52,8 @@ func TestCreate_AllInvalidItems_EmptyHandle(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "Unknown"}, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "Unknown"}, ClientItemHandle: "CIH1"}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -75,6 +76,7 @@ func TestCreate_PartiallyValid_SubscriptionCreated(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: goodRef, ClientItemHandle: "CIH1"},
 			{Ref: backend.ItemRef{ItemName: "Bad"}, ClientItemHandle: "CIH2"},
@@ -106,6 +108,7 @@ func TestCreate_PingRateZero_ResolvesToDefault(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: 0,
 	})
@@ -133,13 +136,15 @@ func TestCreate_MaxConcurrentSubscriptions(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	if _, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref1, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref1, ClientItemHandle: "CIH1"}},
 	}); err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
 
 	_, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref2, ClientItemHandle: "CIH2"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref2, ClientItemHandle: "CIH2"}},
 	})
 	if !errors.Is(err, ErrTooManySubscriptions) {
 		t.Fatalf("got %v, want ErrTooManySubscriptions", err)
@@ -179,7 +184,8 @@ func TestCreate_MaxConcurrentSubscriptions_ConcurrentRace(t *testing.T) {
 			defer wg.Done()
 			<-start
 			res, err := m.Create(context.Background(), CreateRequest{
-				Items: []CreateItemRequest{{Ref: refs[i], ClientItemHandle: fmt.Sprintf("CIH%d", i)}},
+				ReturnValuesOnReply: true,
+				Items:               []CreateItemRequest{{Ref: refs[i], ClientItemHandle: fmt.Sprintf("CIH%d", i)}},
 			})
 			switch {
 			case err == nil && res.Handle != "":
@@ -223,7 +229,8 @@ func TestCreate_AfterBeginShutdown_ErrShuttingDown(t *testing.T) {
 	m.BeginShutdown()
 
 	_, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 	})
 	if !errors.Is(err, ErrShuttingDown) {
 		t.Fatalf("got %v, want ErrShuttingDown", err)
@@ -241,7 +248,8 @@ func TestCancel_Idempotent(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -275,6 +283,7 @@ func TestCreate_BackendRevisesSamplingRate(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{{
 			Ref:                   backend.ItemRef{ItemName: "A"},
 			RequestedSamplingRate: 50 * time.Millisecond,
@@ -320,6 +329,7 @@ func TestCreate_RateUnchangedReportsNoCondition(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{{
 			Ref:                   backend.ItemRef{ItemName: "A"},
 			RequestedSamplingRate: 250 * time.Millisecond,
@@ -349,6 +359,7 @@ func TestCreate_RateRevisionFailureHonorsRequest(t *testing.T) {
 			defer shutdownManager(t, m)
 
 			res, err := m.Create(context.Background(), CreateRequest{
+				ReturnValuesOnReply: true,
 				Items: []CreateItemRequest{{
 					Ref:                   backend.ItemRef{ItemName: "A"},
 					RequestedSamplingRate: 300 * time.Millisecond,
@@ -413,15 +424,16 @@ func TestCreate_TotalItemBudget(t *testing.T) {
 		{Ref: backend.ItemRef{ItemName: "A"}},
 		{Ref: backend.ItemRef{ItemName: "B"}},
 	}
-	if _, err := m.Create(context.Background(), CreateRequest{Items: two}); err != nil {
+	if _, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: two}); err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
-	if _, err := m.Create(context.Background(), CreateRequest{Items: two}); !errors.Is(err, ErrTooManyItems) {
+	if _, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: two}); !errors.Is(err, ErrTooManyItems) {
 		t.Fatalf("got %v, want ErrTooManyItems once the budget would be exceeded", err)
 	}
 	// A subscription that still fits is accepted.
 	if _, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "C"}}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "C"}}},
 	}); err != nil {
 		t.Fatalf("a subscription within the remaining budget was rejected: %v", err)
 	}
@@ -462,7 +474,7 @@ func TestTotalItems_TracksTheMap(t *testing.T) {
 		for i := range items {
 			items[i] = CreateItemRequest{Ref: backend.ItemRef{ItemName: fmt.Sprintf("I%d", i)}}
 		}
-		res, err := m.Create(context.Background(), CreateRequest{Items: items})
+		res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: items})
 		if err != nil {
 			t.Fatalf("Create(%d items): %v", n, err)
 		}
@@ -547,7 +559,8 @@ func TestCreate_SubscriptionCarriesRequestContextValues(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), principalKey{}, "alice")
 	if _, err := m.Create(ctx, CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, RequestedSamplingRate: time.Second}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, RequestedSamplingRate: time.Second}},
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -582,7 +595,8 @@ func TestCreate_RequestCancellationDoesNotKillTheSubscription(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	res, err := m.Create(ctx, CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, RequestedSamplingRate: time.Second}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, RequestedSamplingRate: time.Second}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)

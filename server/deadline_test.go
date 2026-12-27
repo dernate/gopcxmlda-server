@@ -574,7 +574,7 @@ func TestRequestDeadline_PolledRefresh(t *testing.T) {
 			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 				Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour, DefaultSamplingRate: 12 * time.Hour}, clk)
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "", `<ItemList><Items ItemName="A"/></ItemList>`)))
+			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
 			h.backend.Status = slowStatus{newTestStatus(), clk, tc.statusTakes}
 			const timers = 2 // the reaper's and the poll's
 			if !clk.WaitForPending(timers, eventually) {
@@ -614,7 +614,7 @@ func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 	st := &blockedStatus{testStatus: newTestStatus(), entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r}, Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour}, clk)
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "", `<ItemList><Items ItemName="A"/></ItemList>`)))
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
 	release := sync.OnceFunc(func() { close(st.release) })
 	defer release()
 	st.blocked.Store(true)

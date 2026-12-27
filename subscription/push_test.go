@@ -22,7 +22,8 @@ func TestPush_ChangeEventUpdatesSubscription(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -64,7 +65,8 @@ func TestPush_FallsBackToPollOnWatchItemsError(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -98,6 +100,7 @@ func TestPush_DuplicateItemRef_BothClientHandlesUpdated(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: ref, ClientItemHandle: "CIH-A", EnableBuffering: true},
 			{Ref: ref, ClientItemHandle: "CIH-B", EnableBuffering: true},
@@ -159,7 +162,8 @@ func TestPush_ChangeEventError_ReportedThenRecovers(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -255,7 +259,8 @@ func TestPush_WatchItemsTimeout_FallsBackToPoll(t *testing.T) {
 	before := fake.PendingCount()
 	go func() {
 		res, err := m.Create(context.Background(), CreateRequest{
-			Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
+			ReturnValuesOnReply: true,
+			Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
 		})
 		outcome <- createOutcome{res, err}
 	}()
@@ -328,7 +333,8 @@ func TestPush_UncleanChannelClose_FallsBackToPoll(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", EnableBuffering: true}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)

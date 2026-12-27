@@ -97,7 +97,7 @@ func TestHandlePolledRefresh_Immediate(t *testing.T) {
 	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
+	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 	handle := subResp.ServerSubHandle
 
 	// No HoldTime attribute: must return immediately with no changes.
@@ -116,7 +116,7 @@ func TestHandlePolledRefresh_ZeroHoldTime_InvalidHoldTimeFault(t *testing.T) {
 	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
+	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 	handle := subResp.ServerSubHandle
 
 	// The exact zero time.Time value (year 1, month 1, day 1) is the
@@ -148,7 +148,7 @@ func TestHandlePolledRefresh_HoldTimeBeyondMaxWait_StrictRejects(t *testing.T) {
 	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{MaxPolledRefreshWait: time.Minute, StrictHoldTime: true}, clock.Real{})
 
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
+	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 	handle := subResp.ServerSubHandle
 
 	holdTime := time.Now().Add(time.Hour).Format(time.RFC3339Nano)
@@ -173,8 +173,8 @@ func TestHandlePolledRefresh_TooManyHandles_LimitFault(t *testing.T) {
 	reader.Set(backend.ItemRef{ItemName: "Item2"}, xmlda.NewInt32(2))
 	h := newTestHandler(t, be, Config{MaxItemsPerRequest: 1}, clock.Real{})
 
-	sub1 := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
-	sub2 := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item2", "CIH2", false)))
+	sub1 := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
+	sub2 := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item2", "CIH2", true)))
 
 	body := soapEnvelopeOpen + `<SubscriptionPolledRefresh xmlns="` + xmlda.Namespace + `" WaitTime="0" ReturnAllItems="false">` +
 		`<ServerSubHandles>` + sub1.ServerSubHandle + `</ServerSubHandles>` +
@@ -209,7 +209,7 @@ func TestHandlePolledRefresh_RequestContextCancelled_ServerStateFault(t *testing
 		_ = h.Shutdown(ctx)
 	})
 
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, doPostSOAP(h, subscribeRequestBody("Item1", "CIH1", false)))
+	subResp := decodeResponse[xmlda.SubscribeResponse](t, doPostSOAP(h, subscribeRequestBody("Item1", "CIH1", true)))
 	handle := subResp.ServerSubHandle
 
 	holdTime := testEpoch.Add(30 * time.Minute).Format(time.RFC3339Nano)
@@ -288,7 +288,7 @@ func TestHandleSubscriptionCancel_RoundTrip(t *testing.T) {
 	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
+	subResp := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 	handle := subResp.ServerSubHandle
 
 	resp := postSOAP(t, h, subscriptionCancelRequestBody(handle))
@@ -386,7 +386,7 @@ func TestHandlePolledRefresh_ItemEntersErrorState_ValidResponseNoValue(t *testin
 		_ = h.Shutdown(ctx)
 	})
 
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, doPostSOAP(h, subscribeRequestBody("Item1", "CIH1", false)))
+	subResp := decodeResponse[xmlda.SubscribeResponse](t, doPostSOAP(h, subscribeRequestBody("Item1", "CIH1", true)))
 	handle := subResp.ServerSubHandle
 
 	r.Fail()
@@ -423,7 +423,7 @@ func TestServer_ShutdownDuringLongPoll(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	subResp := decodeResponse[xmlda.SubscribeResponse](t, doPostSOAP(h, subscribeRequestBody("Item1", "CIH1", false)))
+	subResp := decodeResponse[xmlda.SubscribeResponse](t, doPostSOAP(h, subscribeRequestBody("Item1", "CIH1", true)))
 	handle := subResp.ServerSubHandle
 
 	holdTime := testEpoch.Add(30 * time.Minute).Format(time.RFC3339Nano)
@@ -546,7 +546,7 @@ func TestHandlePolledRefresh_OffsetlessHoldTime(t *testing.T) {
 	r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{MaxPolledRefreshWait: 2 * time.Second}, clock.Real{})
 
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 
 	// Deliberately no offset, and a short hold so the test stays fast.
 	holdTime := time.Now().Add(80 * time.Millisecond).UTC().Format("2006-01-02T15:04:05.000")
@@ -574,7 +574,7 @@ func TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault(t *testing.T)
 	r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{MaxPolledRefreshWait: 150 * time.Millisecond}, clock.Real{})
 
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 
 	holdTime := time.Now().Add(time.Hour).Format(time.RFC3339Nano)
 	start := time.Now()
@@ -700,7 +700,7 @@ func TestHandlePolledRefresh_NegativeWaitTime(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, nil)
 
 	sub := decodeResponse[xmlda.SubscribeResponse](t,
-		postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", false)))
+		postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 	if sub.ServerSubHandle == "" {
 		t.Fatal("setup: no subscription handle")
 	}

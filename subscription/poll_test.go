@@ -29,6 +29,7 @@ func TestPollOnce_HonorsPerItemSamplingRate(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	if _, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: fastRef, ClientItemHandle: "CIH-fast", RequestedSamplingRate: time.Second},
 			{Ref: slowRef, ClientItemHandle: "CIH-slow", RequestedSamplingRate: 10 * time.Second},
@@ -101,6 +102,7 @@ func TestPollOnce_MissingResultForItem_MarksFailAndAdvancesLastPolledAt(t *testi
 	defer shutdownManager(t, m)
 
 	handle, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: fastRef, ClientItemHandle: "CIH-fast", RequestedSamplingRate: time.Second},
 			{Ref: slowRef, ClientItemHandle: "CIH-slow", RequestedSamplingRate: 10 * time.Second},
@@ -225,6 +227,7 @@ func TestPollOnce_SingleRate_Unaffected(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	if _, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: ref1, ClientItemHandle: "CIH1", RequestedSamplingRate: time.Second},
 			{Ref: ref2, ClientItemHandle: "CIH2", RequestedSamplingRate: time.Second},
@@ -348,6 +351,7 @@ func TestSchedulePoll_DoesNotDriftWithSlowBackend(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	if _, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 		SubscriptionPingRate: time.Hour,
 	}); err != nil {
@@ -388,7 +392,8 @@ func TestApplyUpdate_SuccessCodeKeepsDeliveringValues(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -456,7 +461,8 @@ func TestApplyUpdate_ErrorCodeStillSuppressesSample(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -512,6 +518,7 @@ func TestApplyUpdate_AfterReleaseDoesNotLeakBudget(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{{
 			Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second, EnableBuffering: true,
 		}},
@@ -620,7 +627,7 @@ func TestPoll_ArrayWithNaNIsNotAConstantChange(t *testing.T) {
 			r.Set(ref, tc.value())
 			m := newRangedManager(r, fake, Config{ReapInterval: time.Hour})
 			defer shutdownManager(t, m)
-			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{
+			res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{
 				{Ref: ref, RequestedSamplingRate: time.Second, Deadband: tc.deadband},
 			}})
 			if err != nil {

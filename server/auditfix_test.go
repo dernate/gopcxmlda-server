@@ -370,7 +370,7 @@ func TestServeHTTP_LongPollsDoNotStarveShortOperations(t *testing.T) {
 	h := newTestHandler(t, be, Config{MaxConcurrentRequests: 4, MaxPolledRefreshWait: 5 * time.Second}, clock.Real{})
 	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", false)))
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", true)))
 	if sub.ServerSubHandle == "" {
 		t.Fatal("setup: no subscription handle")
 	}

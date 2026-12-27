@@ -95,7 +95,7 @@ func TestPush_LateWatchIsToldAndDrained(t *testing.T) {
 	before := fake.PendingCount()
 	created := make(chan CreateResult, 1)
 	go func() {
-		res, _ := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{Ref: ref}}})
+		res, _ := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{{Ref: ref}}})
 		created <- res
 	}()
 	waitForPending(t, fake, before+1)
@@ -170,7 +170,7 @@ func TestCreate_PanicReachesTheCaller(t *testing.T) {
 			t.Errorf("recovered %q, want the panic's value and stack", got)
 		}
 	}()
-	_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{}}})
+	_, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{{}}})
 	t.Errorf("Create returned (%v)", err)
 }
 

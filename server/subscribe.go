@@ -222,6 +222,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// empty — the same outcome REQ-SUBSCRIPTION-002 defines for a request
 	// whose every item the backend rejected.
 	var res subscription.CreateResult
+	var badValues []xmlda.ErrorCode // of items, if no values are to be returned
 	createCtx, cancel := h.withRequestDeadline(ctx, req.Options)
 	defer cancel()
 	switch {
@@ -229,6 +230,11 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	case requestDeadlineExpired(createCtx):
 		res.Items = timedOutItems(items)
 	default:
+		// Whether an initial value has the requested type is part of the
+		// answer, also if the value itself is not.
+		if !req.ReturnValuesOnReply {
+			badValues = make([]xmlda.ErrorCode, len(items))
+		}
 		var err error
 		res, err = h.subs.Create(createCtx, subscription.CreateRequest{
 			Items:                items,
@@ -237,6 +243,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			CheckItem: func(i int, sample backend.ItemSample) xmlda.ErrorCode {
 				if !convertible(sample.Value, items[i].ReqType) {
 					return xmlda.ErrBadType
+				}
+				if badValues != nil {
+					_, _, badValues[i] = applyReqType(sample, true, xmlda.ErrorCode{}, items[i].ReqType)
 				}
 				return xmlda.ErrorCode{}
 			},
@@ -285,6 +294,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	for j, i := range engineIdx {
 		if j < len(res.Items) {
 			engineResults[i] = res.Items[j]
+			if badValues != nil && badValues[j].IsError() && !res.Items[j].ResultID.IsError() {
+				engineResults[i].ResultID = badValues[j]
+			}
 			continue
 		}
 		engineResults[i] = subscription.CreateItemResult{

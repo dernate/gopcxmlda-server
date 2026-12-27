@@ -127,7 +127,7 @@ func newStuckManager(t *testing.T, r *stuckReader, log telemetry.Logger, timeout
 func subscribe(t *testing.T, m *Manager, items ...CreateItemRequest) Handle {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; {
-		res, err := m.Create(context.Background(), CreateRequest{Items: items, SubscriptionPingRate: time.Hour})
+		res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: items, SubscriptionPingRate: time.Hour})
 		if err == nil && res.Handle != "" {
 			return res.Handle
 		}
@@ -547,7 +547,7 @@ func TestCreate_StuckReads(t *testing.T) {
 			return running == stuck
 		})
 		m.cfg.BackendTimeout = timeout
-		_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{item("dead", time.Hour)}})
+		_, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{item("dead", time.Hour)}})
 		if backend.ErrorCodeFor(err) != xmlda.ErrTimedOut {
 			t.Fatalf("Create %d: %v, want an error that maps to E_TIMEDOUT", i, err)
 		}
@@ -568,7 +568,7 @@ func TestCreate_StuckReads(t *testing.T) {
 	r.revive()
 	r.letGo()
 	eventually(t, 5*time.Second, "Subscribe to the revived item", func() bool {
-		_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{item("dead", time.Hour)}})
+		_, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{item("dead", time.Hour)}})
 		return err == nil
 	})
 }
