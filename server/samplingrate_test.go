@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -151,5 +152,35 @@ func TestHandleSubscribe_ListSamplingRate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestHandleSubscribe_RevisedRateIsTheRealOne: a client that asks for the
+// fastest rate at a backend without a SamplingRateReviser gets MinSamplingRate.
+// It is told so, for the item and for the list, and the item is read that often.
+func TestHandleSubscribe_RevisedRateIsTheRealOne(t *testing.T) {
+	for min, want := range map[time.Duration]int32{0: 100, 400 * time.Millisecond: 400, -1: 1000} {
+		clk, reads := clocktest.New(testEpoch), 0
+		var mu sync.Mutex
+		r := funcReader(func(_ context.Context, items []backend.ReadRequestItem) (readResults, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			reads++
+			return readResults{{Value: goodSample(xmlda.NewInt32(int32(reads)))}}, nil
+		})
+		count := func() int { mu.Lock(); defer mu.Unlock(); return reads }
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour, MinSamplingRate: min}, clk)
+		got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+			`<ItemList><Items ItemName="A" RequestedSamplingRate="0"/></ItemList>`)))
+		if it := got.RItemList.Items[0]; it.RevisedSamplingRate != want || got.RItemList.RevisedSamplingRate != want || !it.ItemValue.ResultID.IsZero() {
+			t.Errorf("MinSamplingRate %v: rate %d, %d for the list, and %v; want %d", min, it.RevisedSamplingRate, got.RItemList.RevisedSamplingRate, it.ItemValue.ResultID, want)
+		}
+		before := count()
+		for range 10 {
+			clk.Advance(time.Duration(want) * time.Millisecond)
+		}
+		if n := count() - before; n != 10 {
+			t.Errorf("MinSamplingRate %v: %d reads in 10 intervals of %d ms", min, n, want)
+		}
 	}
 }

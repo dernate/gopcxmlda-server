@@ -403,7 +403,9 @@ type RateRequest struct {
 	// Zero is not a missing one. It "indicates that the server should use
 	// the fastest practical rate" (§2.5.3, p.15), which the backend knows
 	// best: return the shortest interval at which sampling this item makes
-	// sense. A backend with no opinion on it gets MinSamplingRate.
+	// sense. A backend with no opinion on it gets MinSamplingRate, 100 ms by
+	// default, and so does one without a SamplingRateReviser. Expect 0 often:
+	// some clients send it when their user has set no rate.
 	RequestedSamplingRate time.Duration
 	// Default says that the client named no rate at all.
 	// RequestedSamplingRate then is the server's own default, and any other

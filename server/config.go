@@ -264,7 +264,11 @@ type Config struct {
 	// one, down to 1 ms by the protocol, is told S_UNSUPPORTEDRATE and this
 	// one as the RevisedSamplingRate. It is also what "the fastest practical
 	// rate", a request for 0, comes to unless the backend knows better, see
-	// backend.SamplingRateReviser.
+	// backend.SamplingRateReviser. Some clients send that 0 when their user has
+	// set no rate, gopcxmlda v1.4.0 for every item. With a backend that is not
+	// a SamplingRateReviser each of these items is read at this rate, ten times
+	// a second by default. If that is too much for the data source, set this,
+	// or have the backend say what is practical.
 	//
 	// Zero applies the built-in default (100ms, or DefaultSamplingRate if
 	// that is shorter). A negative value explicitly requests no limit; a
