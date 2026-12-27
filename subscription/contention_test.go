@@ -1,10 +1,12 @@
 package subscription
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -63,6 +65,61 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 			t.Logf("cleared after %.1f timeouts", float64(time.Since(start))/float64(timeout))
 		})
 	}
+}
+
+// TestTestSlots: retries of dead items leave half of the slots to other
+// tests, and neither takes one that polls need.
+func TestTestSlots(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour, MaxConcurrentPolls: 4})
+	defer shutdownManager(t, m)
+	take := func(retry bool) (n int) {
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			release, err := m.testSlot(&subState{ctx: ctx}, retry)
+			if err != nil {
+				return n
+			}
+			t.Cleanup(release)
+			n++
+		}
+	}
+	if n := take(true); n != 2 {
+		t.Errorf("%d slots for retries, want 2", n)
+	}
+	if n := take(false); n != 2 {
+		t.Errorf("%d more slots for other tests, want 2", n)
+	}
+	if n := len(m.pollSem); n != 0 {
+		t.Errorf("tests hold %d slots of the polls", n)
+	}
+}
+
+// contextReader hangs until the context ends.
+type contextReader struct{ *fakeReader }
+
+func (contextReader) Read(ctx context.Context, _ []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestReadForPoll_TimeoutIsAHungRead, whether the backend's own answer to
+// it or the caller comes first.
+func TestReadForPoll_TimeoutIsAHungRead(t *testing.T) {
+	m := newTestManager(contextReader{newFakeReader()}, clocktest.New(testEpoch), Config{ReapInterval: time.Hour, PollTimeout: time.Millisecond})
+	defer shutdownManager(t, m)
+	s := &subState{mgr: m, ctx: context.Background(), callGate: newCallGate("", 1000, 1000, 0, 0)}
+	received := 0
+	for range 300 {
+		_, hung, err := m.readForPoll(s, []*itemState{{}}, false, false)
+		if hung == nil || err == nil {
+			t.Fatalf("hung %v, err %v; want a hung read", hung, err)
+		}
+		if !hung.givenUp {
+			received++
+		}
+	}
+	t.Logf("the backend's answer came first in %d of 300 reads", received)
 }
 
 // TestSuspects_ManySubscriptionsWithADeadItem: the calls never return. More

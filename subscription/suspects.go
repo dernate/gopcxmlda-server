@@ -146,7 +146,7 @@ func (s *subState) nextTest(now time.Time) (items []*itemState, due time.Time) {
 			}
 			continue
 		}
-		if next == nil || at.Before(due) || at.Equal(due) && next.dead && !it.dead {
+		if next == nil || at.Before(due) {
 			next, due = it, at
 		}
 	}
