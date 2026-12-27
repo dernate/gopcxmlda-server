@@ -96,6 +96,11 @@ func TestConfig_Contradictions(t *testing.T) {
 		"neither limited":                    {Config{MaxResponseBytes: -1, MaxBufferedBytes: -1}, ""},
 		"limits raised, default budget":      {Config{MaxRequestBodyBytes: 1 << 30, MaxResponseBytes: 1 << 40}, ""},
 		"limits beyond all measure":          {Config{MaxRequestBodyBytes: math.MaxInt64, MaxResponseBytes: math.MaxInt64}, ""},
+		"one subscription above the total":   {Config{MaxItemsPerSubscription: 50, MaxTotalSubscribedItems: 49}, "MaxItemsPerSubscription MaxTotalSubscribedItems"},
+		"one subscription is the total":      {Config{MaxItemsPerSubscription: 50, MaxTotalSubscribedItems: 50}, ""},
+		"a small total alone":                {Config{MaxTotalSubscribedItems: 5}, ""},
+		"no limit but the total":             {Config{MaxItemsPerSubscription: -1, MaxTotalSubscribedItems: 5}, ""},
+		"no total":                           {Config{MaxItemsPerSubscription: 5, MaxTotalSubscribedItems: -1}, ""},
 		"default sampling too fast":          {Config{MinSamplingRate: 2 * time.Second}, "MinSamplingRate DefaultSamplingRate"},
 		"default sampling as fast as can be": {Config{MinSamplingRate: time.Second}, ""},
 		"a fast default alone":               {Config{DefaultSamplingRate: time.Millisecond}, ""},
@@ -122,9 +127,9 @@ func TestConfig_Contradictions(t *testing.T) {
 			}
 		})
 	}
-	small := Config{DefaultSamplingRate: time.Millisecond, DefaultSubscriptionPingRate: 48 * time.Hour}.WithDefaults()
-	if small.MinSamplingRate != time.Millisecond || small.MaxSubscriptionPingRate != 48*time.Hour {
-		t.Errorf("defaults do not make room for each other: %v, %v", small.MinSamplingRate, small.MaxSubscriptionPingRate)
+	small := Config{MaxTotalSubscribedItems: 5, DefaultSamplingRate: time.Millisecond, DefaultSubscriptionPingRate: 48 * time.Hour}.WithDefaults()
+	if small.MaxItemsPerSubscription != 5 || small.MinSamplingRate != time.Millisecond || small.MaxSubscriptionPingRate != 48*time.Hour {
+		t.Errorf("defaults do not make room for each other: %d, %v, %v", small.MaxItemsPerSubscription, small.MinSamplingRate, small.MaxSubscriptionPingRate)
 	}
 	if d := (Config{ReadTimeout: time.Second}).WithDefaults(); d.ReadHeaderTimeout != time.Second {
 		t.Errorf("ReadHeaderTimeout defaults to %v beside a ReadTimeout of 1s", d.ReadHeaderTimeout)

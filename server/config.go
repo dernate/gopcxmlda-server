@@ -26,7 +26,8 @@ type Config struct {
 	// requests no limit — see checkItemCount.
 	MaxItemsPerRequest int
 	// MaxItemsPerSubscription bounds how many items one subscription may
-	// hold. Zero applies the built-in default (1000); a negative value
+	// hold. Zero applies the built-in default (1000, or
+	// MaxTotalSubscribedItems if that is less); a negative value
 	// explicitly requests no limit — see checkSubscriptionItemCount.
 	MaxItemsPerSubscription int
 	// MaxConcurrentSubscriptions bounds how many subscriptions may exist
@@ -604,6 +605,10 @@ func (c Config) validate() error {
 		add("Config.MaxConcurrentPolledRefresh (%d) leaves other operations nothing of Config.MaxConcurrentRequests (%d); "+
 			"raise the latter, or set the former to a negative value if long polls may take every slot", polls, requests)
 	}
+	if c.MaxTotalSubscribedItems > 0 && c.MaxItemsPerSubscription > c.MaxTotalSubscribedItems {
+		add("Config.MaxItemsPerSubscription (%d) is more than all subscriptions together may hold, Config.MaxTotalSubscribedItems (%d)",
+			c.MaxItemsPerSubscription, c.MaxTotalSubscribedItems)
+	}
 	if d.MinSamplingRate > d.DefaultSamplingRate {
 		add("Config.MinSamplingRate (%v) is longer than Config.DefaultSamplingRate (%v), which no item would get",
 			d.MinSamplingRate, d.DefaultSamplingRate)
@@ -642,6 +647,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.MaxItemsPerSubscription == 0 {
 		c.MaxItemsPerSubscription = 1000
+		if total := c.MaxTotalSubscribedItems; total > 0 {
+			c.MaxItemsPerSubscription = min(1000, total)
+		}
 	}
 	if c.MaxConcurrentSubscriptions == 0 {
 		c.MaxConcurrentSubscriptions = 10000
