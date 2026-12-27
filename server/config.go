@@ -77,11 +77,14 @@ type Config struct {
 	// are held once however often it uses them, so by MaxRequestBodyBytes;
 	// diagnostic texts shorten a namespace; and what a reply repeats counts
 	// towards MaxResponseBytes and MaxBufferedBytes. Time is not bounded by
-	// a setting, but this server reads such a string a few times and not
-	// once for each use: of the Writes of 4 MiB that were tried, with 900
-	// items or an array of 20,000 values of a type whose namespace fills the
-	// rest, each took 0.5 to 0.9 seconds. What the backend does with it is
-	// another matter. What a subscription keeps of its request can reach
+	// a setting. A Read or Write goes through such a string a few times and
+	// not once for each use: of the Writes of 4 MiB that were tried, with
+	// 900 items or an array of 20,000 values of a type whose namespace fills
+	// the rest, each took 0.5 to 0.9 seconds. A Subscribe does go through
+	// the namespace of a ReqType once for each item that has one: 4 MiB took
+	// 1 second with 900 items, and 14 with 20,000, which the default limits
+	// on items do not allow. What the backend does with it is another
+	// matter. What a subscription keeps of its request can reach
 	// MaxRequestBodyBytes for each of MaxConcurrentSubscriptions.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
