@@ -305,13 +305,14 @@ func TestHandleWrite_ResponseTooLarge(t *testing.T) {
 	})
 }
 
-// TestWriteOnlyItem_HasANilValue: for an item that is write-only "the
+// TestWriteOnlyItem_HasNoValue: for an item that is write-only "the
 // server will return E_WRITEONLY in the response for this item. The
 // response will provide an empty value element and its type will be
 // xsi:nil" — in the same words for Read (§3.3.2, p.49) and Write (§3.4.1,
-// p.52). For the Write that is not a failure: E_WRITEONLY says that the
+// p.52). Whether the reply has that element is up to writeOnlyAsNil; the
+// backend's value does not get out either way. For the Write that is not a failure: E_WRITEONLY says that the
 // value "may not be ... returned as part of a write response" (p.38).
-func TestWriteOnlyItem_HasANilValue(t *testing.T) {
+func TestWriteOnlyItem_HasNoValue(t *testing.T) {
 	written := 0
 	typed := xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"})
 	be := backend.Backend{Status: newTestStatus(),
@@ -343,14 +344,18 @@ func TestWriteOnlyItem_HasANilValue(t *testing.T) {
 	check := func(op, raw string, got []xmlda.ItemValue, errs xmlda.Errors) {
 		t.Helper()
 		for _, iv := range got {
-			if iv.ResultID != xmlda.ErrWriteOnly || iv.Value == nil || !iv.Value.IsNil() || iv.Quality == nil || !iv.Quality.IsBad() {
-				t.Errorf("%s: %s is %+v, want E_WRITEONLY, a nil Value and bad quality", op, iv.ClientItemHandle, iv)
+			if iv.ResultID != xmlda.ErrWriteOnly || (iv.Value != nil) != writeOnlyAsNil || iv.Quality == nil || !iv.Quality.IsBad() {
+				t.Errorf("%s: %s is %+v, want E_WRITEONLY and bad quality, a Value only if it is to be nil", op, iv.ClientItemHandle, iv)
 			}
 		}
-		if n := strings.Count(raw, `<Value xsi:nil="true"></Value>`); n != 2 {
+		if !writeOnlyAsNil {
+			if strings.Contains(raw, "<Value") {
+				t.Errorf("%s: a Value for a write-only item:\n%s", op, raw)
+			}
+		} else if n := strings.Count(raw, `<Value xsi:nil="true"></Value>`); n != 2 {
 			t.Errorf("%s: %d empty values of type xsi:nil, want 2:\n%s", op, n, raw)
 		}
-		if !strings.Contains(raw, `<Value xsi:type="xsd:double" xsi:nil="true"></Value>`) {
+		if writeOnlyAsNil && !strings.Contains(raw, `<Value xsi:type="xsd:double" xsi:nil="true"></Value>`) {
 			t.Errorf("%s: the type the backend declared is gone:\n%s", op, raw)
 		}
 		if len(errs) != 1 || errs[0].ID != xmlda.ErrWriteOnly {

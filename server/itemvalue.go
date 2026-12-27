@@ -53,6 +53,13 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 	return buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
 }
 
+// writeOnlyAsNil has the reply for a write-only item carry an empty Value of
+// type xsi:nil, beside E_WRITEONLY, as §3.3.2 (p.49) and §3.4.1 (p.52) ask
+// for. It is off, and there is no Value element: two of the three foreign
+// clients this library is tested with cannot read the whole reply because of
+// it, if it has no xsi:type.
+const writeOnlyAsNil = false
+
 // nilValue is <Value xsi:nil="true"/>, an absent value of no stated type.
 var nilValue = xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})
 
@@ -101,7 +108,7 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 		// <Items ResultID="E_UNKNOWNITEMNAME"><Quality QualityField="bad"/></Items>.
 		bad := xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)
 		iv.Quality = &bad
-		if resultID == xmlda.ErrWriteOnly {
+		if writeOnlyAsNil && resultID == xmlda.ErrWriteOnly {
 			// "If an item is write-only the server will return E_WRITEONLY
 			// ... The response will provide an empty value element and its
 			// type will be xsi:nil" (§3.3.2, p.49; the same for Write,

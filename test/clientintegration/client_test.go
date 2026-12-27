@@ -609,9 +609,8 @@ func (writeOnlyBackend) Read(_ context.Context, items []backend.ReadRequestItem)
 	return out, nil
 }
 
-// TestRealClient_WriteOnlyItem: the empty Value of a write-only item,
-// <Value xsi:nil="true"/>, has no xsi:type for a client to go by. It must
-// not cost it the ResultID.
+// TestRealClient_WriteOnlyItem: the reply for a write-only item has no value
+// for a client to go by. It must not cost it the ResultID.
 func TestRealClient_WriteOnlyItem(t *testing.T) {
 	be := memorybackend.New()
 	t.Cleanup(be.Close)
