@@ -269,7 +269,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			head.op = se.Name
 			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
 		}
-		if len(path) == 3 && path[1].local == "Body" && se.Name.Local == "Options" && !head.localeIDSet {
+		if len(path) == 3 && path[1].local == "Body" && isElement(se.Name, "Options") && !head.localeIDSet {
 			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
 		}
 		// The depth check rides along on this pass because it is the first
@@ -763,11 +763,36 @@ func newDecoder(raw []byte) *xml.Decoder {
 	return d
 }
 
-// attrValue returns the value of the first attribute in attrs whose
-// resolved name matches name, and whether it was found.
+// isElement reports whether name is that of the element local of OPC XML-DA.
+//
+// An element of the same local name in another namespace, or in none, is a
+// different element, and is skipped like any other that the schema does not
+// have there (elementFormDefault="qualified"). A Write must not write what
+// another vocabulary calls a <Value>.
+func isElement(name xml.Name, local string) bool {
+	return name.Local == local && name.Space == Namespace
+}
+
+// ownAttrs returns the attributes in attrs that can be those of an OPC XML-DA
+// element. They have no namespace. One that is qualified with the namespace of
+// OPC XML-DA is accepted as well: strictly it is an unknown attribute, but it
+// cannot mean anything else, which is not so for one of another namespace.
+//
+// It is for the elements whose attributes encoding/xml decodes, which looks at
+// the local name only. The others go through attrValue, which has the same
+// rule.
+func ownAttrs(attrs []xml.Attr) []xml.Attr {
+	return slices.DeleteFunc(slices.Clone(attrs), func(a xml.Attr) bool {
+		return a.Name.Space != "" && a.Name.Space != Namespace
+	})
+}
+
+// attrValue returns the value of the first attribute in attrs that is called
+// name, and whether it was found. For a name without a namespace see
+// ownAttrs.
 func attrValue(attrs []xml.Attr, name xml.Name) (string, bool) {
 	for _, a := range attrs {
-		if a.Name.Local == name.Local && (name.Space == "" || a.Name.Space == name.Space) {
+		if a.Name.Local == name.Local && (a.Name.Space == name.Space || name.Space == "" && a.Name.Space == Namespace) {
 			return a.Value, true
 		}
 	}
@@ -938,7 +963,12 @@ func encodePropertyNames(e *xml.Encoder, names []QName) error {
 			// decode against whatever default namespace an ancestor
 			// element happens to declare, silently changing this QName's
 			// identity instead of round-tripping it unchanged.
-			pnStart.Attr = append(pnStart.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: ""})
+			// The element itself is one of OPC XML-DA all the same, for which
+			// it then needs a prefix.
+			prefix := prefixForNamespace(Namespace)
+			pnStart.Name.Local = prefix + ":" + pnStart.Name.Local
+			pnStart.Attr = append(pnStart.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: Namespace},
+				xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: ""})
 		}
 		if err := e.EncodeToken(pnStart); err != nil {
 			return err

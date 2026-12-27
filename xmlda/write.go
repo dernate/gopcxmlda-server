@@ -83,8 +83,8 @@ func (r *WriteRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) erro
 	}
 	r.ReturnValuesOnReply = boolOrDefault(returnValues, false)
 	var shadow struct {
-		Options  atMostOne[RequestOptions] `xml:"Options"`
-		ItemList atMostOne[WriteItemList]  `xml:"ItemList"`
+		Options  atMostOne[RequestOptions] `xml:"http://opcfoundation.org/webservices/XMLDA/1.0/ Options"`
+		ItemList atMostOne[WriteItemList]  `xml:"http://opcfoundation.org/webservices/XMLDA/1.0/ ItemList"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding Write request: %w", err)

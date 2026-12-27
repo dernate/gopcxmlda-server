@@ -91,6 +91,7 @@ func (o *RequestOptions) UnmarshalXML(d *xml.Decoder, start xml.StartElement) er
 		RequestDeadline     *wireTime `xml:"RequestDeadline,attr"`
 		ClientRequestHandle string    `xml:"ClientRequestHandle,attr"`
 	}
+	start.Attr = ownAttrs(start.Attr)
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding <%s>: %w", start.Name.Local, attributeError(start, err))
 	}

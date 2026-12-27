@@ -166,7 +166,7 @@ func (r *BrowseRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 		case xml.EndElement:
 			return nil
 		case xml.StartElement:
-			if t.Name.Local != "PropertyNames" {
+			if !isElement(t.Name, "PropertyNames") {
 				if err := d.Skip(); err != nil {
 					return err
 				}

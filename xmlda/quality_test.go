@@ -292,7 +292,7 @@ func TestOPCQuality_OnlyDefinedValues(t *testing.T) {
 		`VendorField="-1"`:        ErrRange,
 	} {
 		var iv ItemValue
-		if err := Decode([]byte(`<Items ItemName="A"><Quality `+attrs+`/><DiagnosticInfo>after</DiagnosticInfo></Items>`), &iv); err != nil {
+		if err := decodeFragment([]byte(`<Items ItemName="A"><Quality `+attrs+`/><DiagnosticInfo>after</DiagnosticInfo></Items>`), &iv); err != nil {
 			t.Fatal(err)
 		}
 		if code, ok := want.(ErrorCode); ok {

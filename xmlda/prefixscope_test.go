@@ -22,7 +22,7 @@ func TestPrefixScope_AncestorDeclarations(t *testing.T) {
 		`<Items ItemName="p unbound" xmlns:p=""><Value xsi:type="p:int">6</Value></Items>` +
 		`</Wrap>`
 	var got scopedItems
-	if err := Decode([]byte(doc), &got); err != nil {
+	if err := decodeFragment([]byte(doc), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	want := []QName{

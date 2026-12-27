@@ -166,14 +166,14 @@ func TestHandleBrowse_ContinuationPointPropertyNamesMismatch(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	firstBody := soapEnvelopeOpen + `<Browse xmlns="` + xmlda.Namespace + `" ReturnAllProperties="true">` +
-		`<PropertyNames xmlns="">description</PropertyNames></Browse>` + soapEnvelopeClose
+		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">description</o:PropertyNames></Browse>` + soapEnvelopeClose
 	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, firstBody))
 	if got.ContinuationPoint == "" {
 		t.Fatalf("expected a non-empty ContinuationPoint")
 	}
 
 	mismatchBody := soapEnvelopeOpen + `<Browse xmlns="` + xmlda.Namespace + `" ReturnAllProperties="true" ContinuationPoint="` + got.ContinuationPoint + `">` +
-		`<PropertyNames xmlns="">engineeringUnits</PropertyNames></Browse>` + soapEnvelopeClose
+		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">engineeringUnits</o:PropertyNames></Browse>` + soapEnvelopeClose
 	resp := postSOAP(t, h, mismatchBody)
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("got status %d, want 500", resp.StatusCode)
@@ -185,7 +185,7 @@ func TestHandleBrowse_ContinuationPointPropertyNamesMismatch(t *testing.T) {
 
 	// The identical PropertyNames set, replayed, must still be accepted.
 	sameBody := soapEnvelopeOpen + `<Browse xmlns="` + xmlda.Namespace + `" ReturnAllProperties="true" ContinuationPoint="` + got.ContinuationPoint + `">` +
-		`<PropertyNames xmlns="">description</PropertyNames></Browse>` + soapEnvelopeClose
+		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">description</o:PropertyNames></Browse>` + soapEnvelopeClose
 	resp2 := postSOAP(t, h, sameBody)
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200 (identical PropertyNames, valid continuation)", resp2.StatusCode)

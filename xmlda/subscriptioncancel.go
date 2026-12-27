@@ -10,6 +10,14 @@ type SubscriptionCancelRequest struct {
 	ClientRequestHandle string   `xml:"ClientRequestHandle,attr,omitempty"`
 }
 
+// UnmarshalXML implements xml.Unmarshaler, to leave out attributes of
+// another vocabulary.
+func (r *SubscriptionCancelRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type plain SubscriptionCancelRequest // without this method
+	start.Attr = ownAttrs(start.Attr)
+	return d.DecodeElement((*plain)(r), &start)
+}
+
 // SubscriptionCancelResponse is the response for the SubscriptionCancel
 // operation (§3.7.2, p.68) — deliberately the specification's leanest
 // response: no ReplyBase, just an echoed ClientRequestHandle

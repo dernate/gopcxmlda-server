@@ -224,7 +224,7 @@ func decodeRepeatedElements[T any, PT xmlUnmarshalerPtr[T]](d *xml.Decoder, elem
 		case xml.EndElement:
 			return items, nil
 		case xml.StartElement:
-			if t.Name.Local != elemName {
+			if !isElement(t.Name, elemName) {
 				if err := d.Skip(); err != nil {
 					return items, err
 				}

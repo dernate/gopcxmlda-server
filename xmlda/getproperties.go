@@ -115,8 +115,8 @@ func (r *GetPropertiesRequest) UnmarshalXML(d *xml.Decoder, start xml.StartEleme
 		case xml.EndElement:
 			return nil
 		case xml.StartElement:
-			switch t.Name.Local {
-			case "ItemIDs":
+			switch {
+			case isElement(t.Name, "ItemIDs"):
 				var id ItemIdentifier
 				if v, ok := attrValue(t.Attr, xml.Name{Local: "ItemPath"}); ok {
 					id.ItemPath = &v
@@ -126,7 +126,7 @@ func (r *GetPropertiesRequest) UnmarshalXML(d *xml.Decoder, start xml.StartEleme
 					return err
 				}
 				r.ItemIDs = append(r.ItemIDs, id)
-			case "PropertyNames":
+			case isElement(t.Name, "PropertyNames"):
 				qn, err := decodePropertyNameElement(d, t)
 				if err != nil {
 					return err

@@ -295,8 +295,8 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		case xml.EndElement:
 			done = true
 		case xml.StartElement:
-			switch t.Name.Local {
-			case "DiagnosticInfo":
+			switch {
+			case isElement(t.Name, "DiagnosticInfo"):
 				text, err := elementText(d, t)
 				if err != nil {
 					return err
@@ -305,7 +305,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				// including when it is empty: an empty element is the
 				// specification's own "blank string" answer, not an absence.
 				iv.DiagnosticInfo = &text
-			case "Value":
+			case isElement(t.Name, "Value"):
 				once(&valueSeen, "Value")
 				vt := t
 				if hasQualifier && qualifierErr == nil {
@@ -325,7 +325,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					continue
 				}
 				iv.Value = &v
-			case "Quality":
+			case isElement(t.Name, "Quality"):
 				once(&qualitySeen, "Quality")
 				var q OPCQuality
 				if err := q.UnmarshalXML(d, t); err != nil {

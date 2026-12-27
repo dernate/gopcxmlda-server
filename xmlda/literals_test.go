@@ -39,7 +39,7 @@ func TestLiterals_ValidOnesAreAccepted(t *testing.T) {
 // decodeLiteral decodes literal as the value of an item.
 func decodeLiteral(typ, literal string) (Value, error) {
 	var iv ItemValue
-	err := Decode([]byte(`<Items xmlns:xsd="`+XSDNamespace+`" xmlns:xsi="`+XSINamespace+`"><Value xsi:type="xsd:`+
+	err := decodeFragment([]byte(`<Items xmlns:xsd="`+XSDNamespace+`" xmlns:xsi="`+XSINamespace+`"><Value xsi:type="xsd:`+
 		typ+`">`+literal+`</Value></Items>`), &iv)
 	if err != nil || iv.DecodeErr != nil {
 		return Value{}, errors.Join(err, iv.DecodeErr)

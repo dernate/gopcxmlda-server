@@ -84,7 +84,7 @@ func checkNamespaceWellFormed(doc []byte) error {
 func vendorItem(valueAttrs, content string) string {
 	return `<Wrap xmlns:xsi="` + XSINamespace + `" xmlns:v="urn:v">` +
 		`<Items xmlns:elsewhere="urn:elsewhere"/>` +
-		`<Items ItemName="i"><Value xsi:type="v:T" ` + valueAttrs + `>` + content + `</Value></Items></Wrap>`
+		`<Items ItemName="i"><own:Value xmlns:own="` + Namespace + `" xsi:type="v:T" ` + valueAttrs + `>` + content + `</own:Value></Items></Wrap>`
 }
 
 func decodeVendorItem(t *testing.T, doc string) ItemValue {
@@ -213,7 +213,7 @@ func TestRawValue_AcceptedContentIsReemittedWellFormed(t *testing.T) {
 			var back struct {
 				Value Value `xml:"Value"`
 			}
-			if err := Decode([]byte(out), &back); err != nil {
+			if err := decodeFragment([]byte(out), &back); err != nil {
 				t.Fatalf("decoding the output: %v\n%s", err, out)
 			}
 			if want := (QName{"urn:v", "T"}); back.Value.TypeName() != want {

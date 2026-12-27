@@ -38,7 +38,7 @@ func TestNewNil_OnTheWire(t *testing.T) {
 			}
 			doc := `<R xmlns:i="` + XSINamespace + `" xmlns:s="` + XSDNamespace + `" xmlns:o="` + Namespace + `">` + buf.String() + `</R>`
 			var back struct{ Items ItemValue }
-			if err := Decode([]byte(doc), &back); err != nil || back.Items.DecodeErr != nil {
+			if err := decodeFragment([]byte(doc), &back); err != nil || back.Items.DecodeErr != nil {
 				t.Fatalf("%s: %v, %v", name, err, back.Items.DecodeErr)
 			}
 			if back.Items.Value == nil || !back.Items.Value.Equal(tc.value) || back.Items.ResultID != ErrWriteOnly {

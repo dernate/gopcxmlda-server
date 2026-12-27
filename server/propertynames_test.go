@@ -96,7 +96,7 @@ func TestPropertyNames_ReachTheBackendAndTheReply(t *testing.T) {
 		"another namespace":         {"", `<PropertyNames xmlns:v="urn:other">v:cal</PropertyNames>`, "{urn:other}cal=E_INVALIDPID"},
 		"both kinds and an unknown": {"", `<PropertyNames>highEU</PropertyNames>` + vendor + `<PropertyNames>description</PropertyNames>`, opc + "description=+value " + acme + "cal=+value " + opc + "highEU=E_INVALIDPID"},
 		"an unknown one, twice":     {"", `<PropertyNames>nope</PropertyNames><PropertyNames>nope</PropertyNames>`, opc + "nope=E_INVALIDPID"},
-		"without a namespace":       {"", `<PropertyNames xmlns="">description</PropertyNames><PropertyNames xmlns="">cal</PropertyNames>`, opc + "description=+value " + opc + "cal=E_INVALIDPID"},
+		"without a namespace":       {"", `<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">description</o:PropertyNames><o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">cal</o:PropertyNames>`, opc + "description=+value " + opc + "cal=E_INVALIDPID"},
 	} {
 		for op, got := range propertiesOf(t, h, tc.attrs, tc.names) {
 			if describe(got) != tc.want {

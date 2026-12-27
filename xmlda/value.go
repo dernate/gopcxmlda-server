@@ -2386,7 +2386,7 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local != wantLocal {
+			if !isElement(t.Name, wantLocal) {
 				// Skip the offending child before giving up. Returning
 				// with its start tag already consumed left the decoder
 				// one element deep inside <Value>, and unmarshalXML's
@@ -2399,10 +2399,10 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 				// (docs/limitations.md).
 				if skipErr := d.Skip(); skipErr != nil {
 					return nil, errors.Join(
-						fmt.Errorf("array %s: unexpected child element %q, want %q", tn, t.Name.Local, wantLocal),
+						fmt.Errorf("array %s: unexpected child element %s, want %s", tn, QName{Space: t.Name.Space, Local: t.Name.Local}, QName{Space: Namespace, Local: wantLocal}),
 						skipErr)
 				}
-				return nil, fmt.Errorf("array %s: unexpected child element %q, want %q", tn, t.Name.Local, wantLocal)
+				return nil, fmt.Errorf("array %s: unexpected child element %s, want %s", tn, QName{Space: t.Name.Space, Local: t.Name.Local}, QName{Space: Namespace, Local: wantLocal})
 			}
 			if wantLocal == string(TypeString) && isNilled(t.Attr) {
 				if err := d.Skip(); err != nil {
@@ -2443,6 +2443,10 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]Value, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if t.Name.Space != Namespace {
+				err := fmt.Errorf("unexpected child element %s", QName{Space: t.Name.Space, Local: t.Name.Local})
+				return nil, errors.Join(err, d.Skip())
+			}
 			var elem Value
 			if err := elem.unmarshalXML(d, t, depth+1); err != nil {
 				return nil, err
