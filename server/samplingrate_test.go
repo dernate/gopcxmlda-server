@@ -115,3 +115,41 @@ func TestHandleSubscribe_MinSamplingRate(t *testing.T) {
 		})
 	}
 }
+
+// TestHandleSubscribe_ListSamplingRate: "If RqtSR-List > Minimum (Fastest
+// Supported Item Sampling Rates) Then RevisedSamplingRate-List = RqtSR-List
+// Else RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling
+// Rates)" (§2.5.3, p.17). It was the rate of the slowest item, and without
+// ReturnValuesOnReply it is the only one a client gets.
+func TestHandleSubscribe_ListSamplingRate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		list, items string
+		want        int32
+	}{
+		"requested":                   {"500", `<Items ItemName="A"/><Items ItemName="A" RequestedSamplingRate="5000"/>`, 500},
+		"requested, faster item":      {"500", `<Items ItemName="A"/><Items ItemName="A" RequestedSamplingRate="0"/>`, 500},
+		"faster than supported":       {"50", `<Items ItemName="A"/><Items ItemName="A" RequestedSamplingRate="5000"/>`, 200},
+		"fastest":                     {"0", `<Items ItemName="A"/><Items ItemName="A" RequestedSamplingRate="5000"/>`, 200},
+		"none, items differ":          {"", `<Items ItemName="A" RequestedSamplingRate="700"/><Items ItemName="A" RequestedSamplingRate="5000"/>`, 700},
+		"none at all":                 {"", `<Items ItemName="A"/>`, 1000},
+		"refused item does not count": {"", `<Items ItemName="None" RequestedSamplingRate="300"/><Items ItemName="A" RequestedSamplingRate="700"/>`, 700},
+		"no item":                     {"500", `<Items ItemName="None"/>`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, returned := range []string{"true", "false"} {
+				r := &cycleReader{testReader: newTestReader(), cycle: 200 * time.Millisecond}
+				r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{}, nil)
+				list := ""
+				if tc.list != "" {
+					list = `RequestedSamplingRate="` + tc.list + `"`
+				}
+				got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
+					`ReturnValuesOnReply="`+returned+`"`, `<ItemList `+list+`>`+tc.items+`</ItemList>`)))
+				if got.RItemList.RevisedSamplingRate != tc.want {
+					t.Errorf("ReturnValuesOnReply=%s: the list's rate is %d, want %d", returned, got.RItemList.RevisedSamplingRate, tc.want)
+				}
+			}
+		})
+	}
+}

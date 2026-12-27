@@ -291,9 +291,13 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// positions, so the reply's item order matches the request's — which
 	// is how a client without ClientItemHandles matches them up at all.
 	engineResults := make([]subscription.CreateItemResult, len(req.ItemList.Items))
+	fastest := time.Duration(0) // rate of a subscribed item
 	for j, i := range engineIdx {
 		if j < len(res.Items) {
 			engineResults[i] = res.Items[j]
+			if rate := res.Items[j].RevisedSamplingRate; hasUsableValue(res.Items[j].ResultID) && (fastest == 0 || rate < fastest) {
+				fastest = rate
+			}
 			if badValues != nil && badValues[j].IsError() && !res.Items[j].ResultID.IsError() {
 				engineResults[i].ResultID = badValues[j]
 			}
@@ -317,12 +321,15 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	keepValueless := req.ReturnValuesOnReply
 	listItems := make([]xmlda.SubscribeItemValue, 0, len(req.ItemList.Items))
 	codes := make([]xmlda.ErrorCode, 0, len(req.ItemList.Items))
-	// listRate is the list-level RevisedSamplingRate: the slowest rate
-	// among the items actually subscribed. The attribute used to go out as
-	// a flat 0 for every subscription, which is not a rate any item was
-	// given. The slowest is the honest aggregate — it is the only single
-	// number the whole subscription actually honors.
-	var listRate time.Duration
+	// The list-level RevisedSamplingRate is the rate requested for the list,
+	// or the "Minimum (Fastest Supported Item Sampling Rates)" if that is
+	// more or nothing was requested (§2.5.3, p.17). How fast an item could
+	// be is not known, only what it got. That comes to the same: if all got
+	// more than the list's rate, those that inherited it got their fastest.
+	listRate := fastest
+	if r := xmlda.MergeItemParams(req.Params, req.ItemList.Params, xmlda.ItemParams{}).RequestedSamplingRate; r != nil && fastest > 0 {
+		listRate = max(listRate, msToDuration(*r))
+	}
 	for i := range req.ItemList.Items {
 		if decodeErrs[i] != nil {
 			iv, code := buildItemDecodeFailure(refs[i], clientHandles[i], decodeErrs[i], req.Options)
@@ -335,9 +342,6 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		if !keepValueless && resultID.IsZero() {
 			// Nothing to report for this item and no values were asked
 			// for: it stays out of RItemList entirely.
-			if itemRes.RevisedSamplingRate > listRate {
-				listRate = itemRes.RevisedSamplingRate
-			}
 			continue
 		}
 		iv := h.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
@@ -355,9 +359,6 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			RevisedSamplingRate: msInt32(itemRes.RevisedSamplingRate),
 			ItemValue:           iv,
 		})
-		if hasUsableValue(resultID) && itemRes.RevisedSamplingRate > listRate {
-			listRate = itemRes.RevisedSamplingRate
-		}
 	}
 
 	resp := xmlda.SubscribeResponse{
