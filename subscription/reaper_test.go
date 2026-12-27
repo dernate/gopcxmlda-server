@@ -342,9 +342,12 @@ func TestReaper_LongestPingRate(t *testing.T) {
 		{longest, 0, 5 * time.Minute},
 		{0, 24 * time.Hour, 24 * time.Hour},
 	} {
+		// Each tick of the reaper is a step of the clock. One a second would be
+		// hundreds of thousands for a day.
+		reap := tc.life / 60
 		fake, r, ref := clocktest.New(testEpoch), newFakeReader(), backend.ItemRef{ItemName: "a"}
 		r.Set(ref, xmlda.NewInt32(1))
-		m := newTestManager(r, fake, Config{ReapInterval: time.Second, DefaultSubscriptionPingRate: 5 * time.Minute, MaxSubscriptionPingRate: tc.limit})
+		m := newTestManager(r, fake, Config{ReapInterval: reap, DefaultSubscriptionPingRate: 5 * time.Minute, MaxSubscriptionPingRate: tc.limit})
 		res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{Ref: ref, RequestedSamplingRate: 1000 * time.Hour}},
 			ReturnValuesOnReply: true, SubscriptionPingRate: tc.requested})
 		if err != nil {
@@ -357,7 +360,7 @@ func TestReaper_LongestPingRate(t *testing.T) {
 				t.Errorf("%+v: polled in time, but: %v", tc, err)
 			}
 		}
-		if fake.Advance(2*tc.life + 2*time.Second); m.count() != 0 {
+		if fake.Advance(2*tc.life + 2*reap); m.count() != 0 {
 			t.Errorf("%+v: the subscription is still there", tc)
 		}
 		shutdownManager(t, m)
