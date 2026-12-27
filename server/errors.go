@@ -94,8 +94,8 @@ func checkedResults[T any](h *Handler, opName string, results []backend.Result[T
 	return failed
 }
 
-// soapClientFault is a plain SOAP-standard fault (namespace soap.NS11,
-// this library always emits SOAP 1.1 — testing-strategy.md), used for
+// soapClientFault is a plain SOAP-standard fault (in the terms of SOAP 1.1;
+// package soap writes it as env:Sender in SOAP 1.2), used for
 // transport/decode-level failures that are the client's own malformed
 // input rather than an OPC XML-DA condition: matches the real-world
 // fault_soap11_xml_syntax_error.response.xml (SOAP-ENV:Client) and

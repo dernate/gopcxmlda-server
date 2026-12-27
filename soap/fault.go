@@ -93,9 +93,9 @@ func wellFormedFragment(s string) bool {
 const FaultCodePrefix = "q0"
 
 // MarshalXML implements xml.Marshaler, emitting the spec-conformant shape of
-// the fault's SOAP version (for 1.2 see marshalXML12). That of SOAP 1.1 is a QName-qualified faultcode (via a locally-declared
-// "q0" prefix) when Code has a namespace, faultstring, and an (empty, if
-// Detail=="") detail element.
+// the fault's SOAP version (for 1.2 see marshalXML12). That of SOAP 1.1 is a
+// QName-qualified faultcode (via a locally-declared "q0" prefix) when Code
+// has a namespace, faultstring, and an (empty, if Detail=="") detail element.
 func (f Fault) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if f.version == Version12 {
 		return f.marshalXML12(e, start)
