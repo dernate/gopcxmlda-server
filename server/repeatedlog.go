@@ -7,9 +7,10 @@ import (
 )
 
 // logItemProblem logs what the backend did wrong for one of many items or
-// properties. A backend tends to do it for all of them and in every reply, so
-// there is one entry for the first of a kind, which comes from a fixed set,
-// and then at most one per repeated.LogInterval, with the number since.
+// properties, or a client for one of many connections. That tends to happen
+// for all of them and again and again, so there is one entry for the first of
+// a kind, which comes from a fixed set, and then at most one per
+// repeated.LogInterval, with the number since.
 func (h *Handler) logItemProblem(log func(msg string, args ...any), kind, msg string, args ...any) {
 	if since, due := h.itemProblems.Add(kind, h.clk.Now()); due {
 		log(msg+" (further ones are only counted)", append(args, "sinceLastEntry", since)...)

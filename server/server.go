@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -44,6 +46,10 @@ type Server struct {
 	//		mux.Handle("/healthz", srv.HealthHandler())
 	//		return mux
 	//	}
+	//
+	// The preflight of a browser (an OPTIONS request, see
+	// Config.AllowedOrigins) never carries credentials, so authenticate has
+	// to let it pass if web pages of other origins are to use the server.
 	//
 	// To tell the backend who is asking, put the authenticated user into
 	// the request's context (http.Request.WithContext). The context passed
@@ -100,6 +106,7 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 			ReadHeaderTimeout: h.cfg.ReadHeaderTimeout,
 			ReadTimeout:       h.cfg.ReadTimeout,
 			IdleTimeout:       h.cfg.IdleTimeout,
+			ErrorLog:          log.New(connectionLog{h}, "", 0),
 			ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 				limitSendBuffer(c)
 				return ctx
@@ -107,6 +114,22 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 		},
 		handler: h,
 	}, nil
+}
+
+// connectionLog passes on what net/http reports about connections, which
+// would go to standard error. Failed TLS handshakes are limited: every port
+// scan and every health check that only connects causes one.
+type connectionLog struct{ h *Handler }
+
+func (l connectionLog) Write(p []byte) (int, error) {
+	const msg = "net/http reports a problem with a connection"
+	text := strings.TrimSpace(string(p))
+	if strings.Contains(text, "TLS handshake error") {
+		l.h.logItemProblem(l.h.log.Warn, "TLS handshake", msg, "problem", text)
+	} else {
+		l.h.log.Warn(msg, "problem", text)
+	}
+	return len(p), nil
 }
 
 // sendBuffer is the size of each connection's send buffer, in bytes.

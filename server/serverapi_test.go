@@ -371,3 +371,40 @@ func TestSubscriptionPolls_KeepTheSubscribersContext(t *testing.T) {
 		}
 	}
 }
+
+// TestServer_ConnectionProblemsAreLogged: net/http wrote failed handshakes to
+// standard error, one line for each, where an operator who gave the server a
+// Logger does not look.
+func TestServer_ConnectionProblemsAreLogged(t *testing.T) {
+	cert, _ := testCertificate(t)
+	logger := &recordingLogger{}
+	srv, err := NewServer("unused", Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, Logger: logger}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	addr, _ := serve(t, srv)
+	handshakes := func() (n int) {
+		for _, line := range logger.Lines() {
+			if strings.Contains(line, "TLS handshake error") {
+				n++
+			}
+		}
+		return n
+	}
+	for range 5 {
+		// Reading to the end waits until the server has given up on it.
+		c := dialTCP(t, addr)
+		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(c)
+	}
+	waitFor(t, "an entry", eventually, func() bool { return handshakes() > 0 })
+	srv.httpServer.ErrorLog.Print("http: Accept error: too many open files")
+	srv.httpServer.ErrorLog.Print("http: Accept error: too many open files")
+	lines := strings.Join(logger.Lines(), "\n")
+	if n := handshakes(); n != 1 || strings.Count(lines, "Accept error") != 2 {
+		t.Errorf("%d entries about handshakes, want 1, and both others in:\n%s", n, lines)
+	}
+}

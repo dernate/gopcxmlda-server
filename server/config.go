@@ -116,7 +116,8 @@ type Config struct {
 	// can repeat it later. One that would exceed it on an idle server is
 	// refused for good, with the cause "request_too_large". As with
 	// MaxResponseBytes, a Write whose response does not fit HAS been carried
-	// out, and a SubscriptionPolledRefresh loses no change.
+	// out; a SubscriptionPolledRefresh that is to be repeated keeps its
+	// changes for then.
 	//
 	// The first 128 KiB of each request are free, so that small ones are
 	// served even while large ones use up the budget: GetStatus, a poll
