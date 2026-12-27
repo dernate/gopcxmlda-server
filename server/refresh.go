@@ -104,30 +104,38 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // deliverRefresh sends res except for its end, which finish does, or
 // has finish answer with a fault. The error is for PolledRefreshFunc.
 //
-// A reply that would exceed Config.MaxResponseBytes is made to fit by
+// A reply that would exceed Config.MaxResponseBytes, or that would not fit
+// into Config.MaxBufferedBytes even if the server were idle, is made to fit by
 // leaving out the oldest changes. A fault instead would hit the same client
 // again at its next poll, and at every one after that, while the changes it
 // waits for pile up; DataBufferOverflow is the specification's way to say
 // that there were more than the server's resources allow (§3.6.2 p. 65),
 // and it obliges the server to "provide at least the most recent change for
 // each item". Only if not even that fits is there a fault, and the changes
-// stay available to a refresh that asks for less.
+// stay available to a refresh that asks for less. The same goes for all the
+// changes if it is other requests that leave no memory: that is over soon,
+// and no reason to give up any.
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
 	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
 	resp := h.refreshResponse(res, opts, oc)
 	out, err := encodeResponse(h, w, version, resp)
-	if errors.Is(err, errResponseTooLarge) {
+	tooLarge := func() bool { return errors.Is(err, errResponseTooLarge) || errors.Is(err, errBudgetTooSmall) }
+	if tooLarge() {
+		limit, value := "Config.MaxResponseBytes", h.cfg.MaxResponseBytes
+		if errors.Is(err, errBudgetTooSmall) {
+			limit, value = "Config.MaxBufferedBytes", h.cfg.MaxBufferedBytes
+		}
 		// The second attempt, with only the latest value of each item, is for
 		// the case that the estimate of the first was too low.
 		for _, room := range []int64{h.roomForItems(w, version, resp, h.errorTextFunc(opts, oc)), 0} {
-			if !res.Reduce(room, h.refreshItemSize(opts)) {
+			if !tooLarge() || !res.Reduce(room, h.refreshItemSize(opts)) {
 				continue
 			}
 			resp = h.refreshResponse(res, opts, oc)
 			if out, err = encodeResponse(h, w, version, resp); err == nil {
 				h.log.Warn("reply reduced by a configured limit, the oldest changes are left out", "operation", opName,
-					"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+					"limit", limit, "value", value)
 				break
 			}
 		}
@@ -141,8 +149,8 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 	return sendAllButLast(ctx, w, version, out)
 }
 
-// roomForItems returns how many bytes of Config.MaxResponseBytes are left
-// for the items of a reduced resp.
+// roomForItems returns how many bytes Config.MaxResponseBytes and
+// Config.MaxBufferedBytes leave for the items of a reduced resp.
 func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp xmlda.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) int64 {
 	lists := make([]xmlda.SubscriptionPolledRefreshReplyItemList, len(resp.RItemList))
 	for i, l := range resp.RItemList {
@@ -154,9 +162,14 @@ func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp
 	if err != nil {
 		return 0
 	}
-	defer out.buf.discard()
+	size := int64(out.buf.Len())
+	out.buf.discard()
+	room := memoryOf(w).roomForResponse()
+	if limit := h.cfg.MaxResponseBytes; limit > 0 {
+		room = min(room, limit)
+	}
 	// ReplyTime is set anew and varies in length.
-	return h.cfg.MaxResponseBytes - int64(out.buf.Len()) - 16
+	return room - size - 16
 }
 
 // refreshItemSize returns a function that measures an item in a reply.

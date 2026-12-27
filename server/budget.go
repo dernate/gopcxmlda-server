@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sync/atomic"
 
@@ -100,6 +101,18 @@ func (m *requestMemory) release(n int64) {
 		m.budget.used.Add(-surplus)
 		m.drawn -= surplus
 	}
+}
+
+// roomForResponse returns how many bytes a responseBuffer can hold if no other
+// request needs memory. A response that is larger gives errBudgetTooSmall.
+func (m *requestMemory) roomForResponse() int64 {
+	if m == nil || m.budget.limit <= 0 {
+		return math.MaxInt64
+	}
+	room := m.budget.limit + requestAllowance - m.held
+	// The last chunk may be all but empty. It is as large as all the others
+	// together, up to maxBufferChunk.
+	return max(0, max(room/2, room-maxBufferChunk)-minBufferChunk)
 }
 
 // close gives back everything.
