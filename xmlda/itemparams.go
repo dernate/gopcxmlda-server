@@ -191,6 +191,23 @@ type xmlUnmarshalerPtr[T any] interface {
 	UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 }
 
+// ownStrings are the texts of a repeated element, without those of elements
+// that are not OPC XML-DA's (see isOwn).
+type ownStrings []string
+
+// UnmarshalXML implements xml.Unmarshaler.
+func (s *ownStrings) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if !isOwn(start.Name) {
+		return d.Skip()
+	}
+	var text string
+	if err := d.DecodeElement(&text, &start); err != nil {
+		return err
+	}
+	*s = append(*s, text)
+	return nil
+}
+
 // atMostOne is a child element that the schema allows once. encoding/xml keeps
 // the last one of several, so the items of any other <ItemList> would be
 // dropped without a word, and a Write would report success.
@@ -201,6 +218,9 @@ type atMostOne[T any] struct {
 
 // UnmarshalXML implements xml.Unmarshaler.
 func (o *atMostOne[T]) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if !isOwn(start.Name) {
+		return d.Skip()
+	}
 	if o.seen {
 		return fmt.Errorf("xmlda: more than one <%s>", start.Name.Local)
 	}

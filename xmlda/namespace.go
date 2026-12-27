@@ -765,12 +765,21 @@ func newDecoder(raw []byte) *xml.Decoder {
 
 // isElement reports whether name is that of the element local of OPC XML-DA.
 //
-// An element of the same local name in another namespace, or in none, is a
-// different element, and is skipped like any other that the schema does not
-// have there (elementFormDefault="qualified"). A Write must not write what
-// another vocabulary calls a <Value>.
+// An element of the same local name in another namespace is a different
+// element, and is skipped like any other that the schema does not have there.
+// A Write must not write what another vocabulary calls a <Value>.
 func isElement(name xml.Name, local string) bool {
-	return name.Local == local && name.Space == Namespace
+	return name.Local == local && isOwn(name)
+}
+
+// isOwn reports whether an element called name can be one of OPC XML-DA. The
+// schema has them all in Namespace (elementFormDefault="qualified"). One
+// without any namespace is accepted as well: strictly it is a different
+// element, too, but no other vocabulary claims it, and there are clients that
+// leave the namespace out below the operation, such as NothinRandom/pyopcxmlda
+// for the Value of a Write.
+func isOwn(name xml.Name) bool {
+	return name.Space == Namespace || name.Space == ""
 }
 
 // ownAttrs returns the attributes in attrs that can be those of an OPC XML-DA

@@ -128,7 +128,7 @@ func (f *firstOptions) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
 				}
 				continue
 			case depth == 3:
-				if t.Name == (xml.Name{Space: xmlda.Namespace, Local: "Options"}) {
+				if t.Name.Local == "Options" && (t.Name.Space == xmlda.Namespace || t.Name.Space == "") {
 					var options xmlda.RequestOptions
 					if d.DecodeElement(&options, &t) == nil {
 						f.options = options

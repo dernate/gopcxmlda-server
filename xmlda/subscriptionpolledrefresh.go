@@ -66,8 +66,8 @@ func (r SubscriptionPolledRefreshRequest) MarshalXML(e *xml.Encoder, start xml.S
 func (r *SubscriptionPolledRefreshRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var shadow struct {
 		HoldTime         *wireTime                 `xml:"HoldTime,attr"`
-		Options          atMostOne[RequestOptions] `xml:"http://opcfoundation.org/webservices/XMLDA/1.0/ Options"`
-		ServerSubHandles []string                  `xml:"http://opcfoundation.org/webservices/XMLDA/1.0/ ServerSubHandles"`
+		Options          atMostOne[RequestOptions] `xml:"Options"`
+		ServerSubHandles ownStrings                `xml:"ServerSubHandles"`
 	}
 	start.Attr = ownAttrs(start.Attr)
 	if err := d.DecodeElement(&shadow, &start); err != nil {

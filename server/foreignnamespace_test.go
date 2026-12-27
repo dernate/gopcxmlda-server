@@ -11,8 +11,8 @@ import (
 
 // TestForeignElements_AreNotTheProtocols: the schema has every element in the
 // namespace of OPC XML-DA (elementFormDefault="qualified", Appendix B, p.85).
-// One of another namespace, or of none, was taken for it if only the local
-// name was the same, and a Write wrote what another vocabulary calls a Value.
+// One of another namespace was taken for it if only the local name was the
+// same, and a Write wrote what another vocabulary calls a Value.
 // It is skipped now, like any other element the schema does not have there.
 func TestForeignElements_AreNotTheProtocols(t *testing.T) {
 	const (
@@ -67,20 +67,23 @@ func TestForeignElements_AreNotTheProtocols(t *testing.T) {
 				if tc.foreign == "" {
 					body = strings.Replace(body, `xmlns="`+xmlda.Namespace+`"`, `xmlns="`+ns+`"`, 1)
 				} else if ns == "" {
-					// Its own children keep their namespace.
+					// Its children have none either then.
 					body = strings.Replace(body, "<"+tc.foreign, `<`+tc.foreign+` xmlns=""`, 1)
 				} else {
 					body = strings.NewReplacer("<"+tc.foreign+" ", "<f:"+tc.foreign+` xmlns:f="`+ns+`" `,
 						"<"+tc.foreign+">", "<f:"+tc.foreign+` xmlns:f="`+ns+`">`, "</"+tc.foreign, "</f:"+tc.foreign).Replace(body)
 				}
 				raw := readBody(t, postSOAP(t, h, body))
-				if own := strings.Contains(raw, tc.own); own != (ns == xmlda.Namespace) {
-					t.Errorf("namespace %q: %s in the reply: %v\n%s\n%s", ns, tc.own, own, body, raw)
+				// Below the operation, an element without a namespace is taken
+				// for the protocol's: NothinRandom/pyopcxmlda sends such a Value.
+				own := ns == xmlda.Namespace || ns == "" && tc.foreign != ""
+				if has := strings.Contains(raw, tc.own); has != own {
+					t.Errorf("namespace %q: %s in the reply: %v\n%s\n%s", ns, tc.own, has, body, raw)
 				}
-				if ns != xmlda.Namespace && !strings.Contains(raw, tc.want) {
+				if !own && !strings.Contains(raw, tc.want) {
 					t.Errorf("namespace %q: want %s in %s", ns, tc.want, raw)
 				}
-				if ns != xmlda.Namespace && tc.foreign != "Options" && tc.foreign != "Quality" && w.items != 0 {
+				if !own && tc.foreign != "Options" && tc.foreign != "Quality" && w.items != 0 {
 					t.Errorf("namespace %q: %d items were written", ns, w.items)
 				}
 			}

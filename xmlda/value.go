@@ -2449,7 +2449,7 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]Value, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Space != Namespace {
+			if !isOwn(t.Name) {
 				err := fmt.Errorf("unexpected child element %s", QName{Space: t.Name.Space, Local: t.Name.Local})
 				return nil, errors.Join(err, d.Skip())
 			}

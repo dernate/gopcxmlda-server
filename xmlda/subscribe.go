@@ -133,8 +133,8 @@ func (r *SubscribeRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 	}
 	r.Params = p
 	var shadow struct {
-		Options  atMostOne[RequestOptions]    `xml:"http://opcfoundation.org/webservices/XMLDA/1.0/ Options"`
-		ItemList atMostOne[SubscribeItemList] `xml:"http://opcfoundation.org/webservices/XMLDA/1.0/ ItemList"`
+		Options  atMostOne[RequestOptions]    `xml:"Options"`
+		ItemList atMostOne[SubscribeItemList] `xml:"ItemList"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding Subscribe request: %w", err)
