@@ -196,6 +196,28 @@ func TestCallBackend_ExpiredCallIsNotMade(t *testing.T) {
 	}
 }
 
+// TestPendingCall_HasReturned: a call whose result has been received is not
+// a stuck one, even if its goroutine is not gone yet. Nothing would tell
+// its items' suspects later that it is.
+func TestPendingCall_HasReturned(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	c, err := m.beginCall(callKey{}, false, nil, m.pollGate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.hasReturned() {
+		t.Error("a call that was not given up is taken for a stuck one")
+	}
+	if !c.giveUp() || c.hasReturned() {
+		t.Error("a call that was given up is taken for one that has returned")
+	}
+	c.finish()
+	if !c.hasReturned() {
+		t.Error("a call that has returned late is taken for a stuck one")
+	}
+}
+
 // TestGates_Limits pins the limits documented on Config.MaxConcurrentPolls
 // and in calls.go as a Manager really sets them up, by filling them with
 // calls that never return.

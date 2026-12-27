@@ -56,7 +56,7 @@ func (x *search) read(items []*itemState, repeat bool) *pendingCall {
 		return &pendingCall{finished: true}
 	}
 	x.s.callGate.abandon(callKey{})
-	return &pendingCall{}
+	return &pendingCall{givenUp: true}
 }
 
 // poll reads items as a normal poll does.

@@ -291,12 +291,14 @@ func (c *pendingCall) giveUp() bool {
 	return true
 }
 
-// hasReturned reports whether the backend has returned from the call. If it
-// has not, onLate runs after it has.
+// hasReturned reports, once the caller has stopped waiting, whether the
+// backend has returned from the call. If it has not, onLate runs after it
+// has. A call that was not given up has returned even if its goroutine has
+// not got as far as finish.
 func (c *pendingCall) hasReturned() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.finished
+	return c.finished || !c.givenUp
 }
 
 // callBackend runs call on its own goroutine and waits for it until ctx is
