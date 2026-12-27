@@ -96,6 +96,9 @@ type suspects struct {
 	// changed (testAnswered).
 	size  int
 	spent time.Duration
+	// tooLarge, if not 0, is the size of a group whose read hung and that
+	// contained no dead item as far as is known. No other is made that large.
+	tooLarge int
 	// wait is the pause after the latest hung test. searchAt is when items
 	// that have not been tested yet may be, retryAt when dead ones may.
 	wait              time.Duration
@@ -194,7 +197,7 @@ func (s *subState) testHung(items []*itemState, c *pendingCall, now time.Time) {
 		s.foundDead(items[0], returned, now)
 		return
 	}
-	q.all, q.hungInRow, q.size, q.spent = false, 0, 0, 0
+	q.all, q.hungInRow, q.size, q.spent, q.tooLarge = false, 0, 0, 0, len(items)
 	if returned {
 		for _, it := range items {
 			it.returned = true
@@ -211,6 +214,7 @@ func (s *subState) foundDead(it *itemState, returned bool, now time.Time) {
 	// say nothing about when others should be retried.
 	again, waited := it.dead, !it.returned
 	it.dead, it.returned = true, returned
+	q.tooLarge = 0
 	i := slices.Index(q.queue, it)
 	q.queue = append(slices.Delete(q.queue, i, i+1), it)
 	q.hungInRow++
@@ -238,13 +242,13 @@ func (s *subState) foundDead(it *itemState, returned bool, now time.Time) {
 //
 // took is how long the test took. Once a whole timeout has gone into
 // answered ones, one that hangs is no longer the larger risk, and the next
-// are of twice as many items, unless reads are so slow already that this
-// could itself be too much for one.
+// are of twice as many items, unless that has been too much already.
 func (s *subState) testAnswered(items []*itemState, took time.Duration) {
 	q := &s.suspects
 	timeout := s.mgr.cfg.callTimeout()
-	if q.spent += took; q.spent >= timeout && took <= timeout/4 {
-		q.size, q.spent = 2*max(1, q.size), 0
+	size := 2 * max(1, q.size)
+	if q.spent += took; q.spent >= timeout && (q.tooLarge == 0 || size < q.tooLarge) {
+		q.size, q.spent = size, 0
 	}
 	for _, it := range items {
 		it.suspect, it.dead, it.returned = false, false, false
