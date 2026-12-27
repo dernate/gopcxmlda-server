@@ -553,7 +553,11 @@ func TestFault12_HeaderBeforeBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(h.BeginShutdown)
-			got := parseFault12(t, readBody(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12))))
+			raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12)))
+			if !strings.Contains(raw, `<SOAP-ENV:NotUnderstood xmlns:h="urn:x" qname="h:h">`) {
+				t.Errorf("the block is not named in a header (§5.4.8): %s", raw)
+			}
+			got := parseFault12(t, raw)
 			if got.value != "MustUnderstand" || got.subcode != (soap.QName{}) || !strings.Contains(got.text, "{urn:x}h") {
 				t.Errorf("%+v, want MustUnderstand", got)
 			}

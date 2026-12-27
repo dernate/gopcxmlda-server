@@ -180,6 +180,11 @@ func (e Envelope[T]) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 	if err := enc.EncodeToken(headerStart); err != nil {
 		return err
 	}
+	if e.Version == Version12 && e.Body.Fault != nil {
+		if err := e.Body.Fault.NotUnderstood.encodeBlocks(enc); err != nil {
+			return err
+		}
+	}
 	if err := enc.EncodeToken(headerStart.End()); err != nil {
 		return err
 	}
@@ -242,23 +247,61 @@ func (e *Envelope[T]) checkMustUnderstand() error {
 	if e.Header == nil {
 		return nil
 	}
-	var names []string
+	var refused MustUnderstandError
 	for _, b := range e.Header.Blocks {
 		if b.MustUnderstand() && b.ForUltimateReceiver() {
-			names = append(names, QName{Space: b.XMLName.Space, Local: b.XMLName.Local}.String())
+			name := QName{Space: b.XMLName.Space, Local: b.XMLName.Local}
+			refused.Names = append(refused.Names, name)
+			refused.Blocks = append(refused.Blocks, name.String())
 		}
 	}
-	if len(names) == 0 {
+	if len(refused.Names) == 0 {
 		return nil
 	}
-	return &MustUnderstandError{Blocks: names}
+	return &refused
 }
 
 // MustUnderstandError reports header blocks flagged mustUnderstand that
 // this package does not understand. The server layer turns it into a
 // SOAP-ENV:MustUnderstand fault (§4.2.3, §4.4).
 type MustUnderstandError struct {
-	Blocks []string
+	Blocks []string // as text, a long namespace shortened
+	Names  []QName
+}
+
+// encodeBlocks writes one NotUnderstood header block for each name (SOAP 1.2
+// Part 1, §5.4.8). It ends at some 4 KB of names, since a namespace that a
+// request declares once is repeated with each: a node may stop at any block it
+// does not understand, so the list does not have to be complete.
+func (e *MustUnderstandError) encodeBlocks(enc *xml.Encoder) error {
+	if e == nil {
+		return nil
+	}
+	seen := map[QName]bool{}
+	room := 4096
+	for _, name := range e.Names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if room -= len(name.Space) + len(name.Local); room < 0 {
+			return nil
+		}
+		start := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:NotUnderstood"}}
+		value := name.Local
+		if name.Space != "" {
+			start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:h"}, Value: name.Space})
+			value = "h:" + value
+		}
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "qname"}, Value: value})
+		if err := enc.EncodeToken(start); err != nil {
+			return err
+		}
+		if err := enc.EncodeToken(start.End()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *MustUnderstandError) Error() string {

@@ -114,8 +114,9 @@ func soapClientFault(text string) *soap.Fault {
 // it carries the SOAP namespace, like soapClientFault.
 func mustUnderstandFault(err *soap.MustUnderstandError) *soap.Fault {
 	return &soap.Fault{
-		Code: soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
-		Text: xmlda.ClientErrorText(err),
+		Code:          soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
+		Text:          xmlda.ClientErrorText(err),
+		NotUnderstood: err,
 	}
 }
 

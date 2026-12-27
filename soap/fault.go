@@ -35,6 +35,10 @@ type Fault struct {
 	// no effect on a Code that SOAP defines, nor in SOAP 1.1. Decoding a fault
 	// does not set it.
 	Sender bool
+	// NotUnderstood names the header blocks a MustUnderstand fault is about. A
+	// SOAP 1.2 envelope lists them in its header; SOAP 1.1 has no place for
+	// them. Decoding a fault does not set it.
+	NotUnderstood *MustUnderstandError
 	// Detail is the <detail> element's content, carried through verbatim.
 	//
 	// It is an XML FRAGMENT, not plain text: decode captures it with

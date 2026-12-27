@@ -3,6 +3,7 @@ package soap
 import (
 	"encoding/xml"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -285,5 +286,50 @@ func TestFault_12CodeInValueIsRead(t *testing.T) {
 	}
 	if f := env.Body.Fault; f == nil || f.Code != (QName{"urn:opc", "E_BUSY"}) || f.Text != "busy" {
 		t.Errorf("read as %+v", f)
+	}
+}
+
+// TestFault_12NotUnderstood: a MustUnderstand fault names the header blocks it
+// is about in header blocks of its own (SOAP 1.2 Part 1, §5.4.8).
+func TestFault_12NotUnderstood(t *testing.T) {
+	encode := func(version Version, names ...QName) string {
+		t.Helper()
+		f := &Fault{Code: QName{NS11, "MustUnderstand"}, Text: "x"}
+		if names != nil {
+			f.NotUnderstood = &MustUnderstandError{Names: names}
+		}
+		out, err := xml.Marshal(Envelope[struct{}]{Version: version, Body: Body[struct{}]{Fault: f}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	blocks := func(doc string) string {
+		_, rest, _ := strings.Cut(doc, "<SOAP-ENV:Header>")
+		inner, _, _ := strings.Cut(rest, "</SOAP-ENV:Header>")
+		return inner
+	}
+
+	names := []QName{{"urn:a", "x"}, {"urn:b&c", "y"}, {"urn:a", "x"}, {"", "z"}}
+	const want = `<SOAP-ENV:NotUnderstood xmlns:h="urn:a" qname="h:x"></SOAP-ENV:NotUnderstood>` +
+		`<SOAP-ENV:NotUnderstood xmlns:h="urn:b&amp;c" qname="h:y"></SOAP-ENV:NotUnderstood>` +
+		`<SOAP-ENV:NotUnderstood qname="z"></SOAP-ENV:NotUnderstood>`
+	if got := blocks(encode(Version12, names...)); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if got := blocks(encode(Version12)); got != "" {
+		t.Errorf("without names: %s", got)
+	}
+	if with, without := encode(Version11, names...), encode(Version11); with != without {
+		t.Errorf("the SOAP 1.1 fault has changed:\n%s\n%s", with, without)
+	}
+
+	// A namespace that the request has once is in the reply for each block.
+	many := make([]QName, 10_000)
+	for i := range many {
+		many[i] = QName{strings.Repeat("n", 1000), "b" + strconv.Itoa(i)}
+	}
+	if got := encode(Version12, many...); len(got) > 10_000 || !strings.Contains(got, `qname="h:b0"`) {
+		t.Errorf("%d bytes for a fault about %d blocks", len(got), len(many))
 	}
 }
