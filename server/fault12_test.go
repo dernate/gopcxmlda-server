@@ -363,3 +363,34 @@ func TestFaultStatus_Is500ByDecision(t *testing.T) {
 		}
 	}
 }
+
+// TestFault12_SenderIsTheCallSites: where a fault is written it can be known
+// that the message is at fault although the code does not tell.
+func TestFault12_SenderIsTheCallSites(t *testing.T) {
+	opc := func(code string) soap.QName { return soap.QName{Space: xmlda.Namespace, Local: code} }
+	for _, tc := range []struct {
+		fault   soap.Fault
+		value   string
+		subcode soap.QName
+	}{
+		{soap.Fault{Code: opc("E_FAIL"), Sender: true}, "Sender", opc("E_FAIL")},
+		{soap.Fault{Code: opc("E_FAIL")}, "Receiver", opc("E_FAIL")},
+		{soap.Fault{Code: opc("E_RANGE")}, "Sender", opc("E_RANGE")},
+		{soap.Fault{Sender: true}, "Sender", soap.QName{}},
+		{soap.Fault{Code: soap.QName{Space: "urn:v", Local: "E_V"}, Sender: true}, "Sender", soap.QName{Space: "urn:v", Local: "E_V"}},
+		// A code of SOAP itself says all there is to say.
+		{soap.Fault{Code: soap.QName{Space: soap.NS11, Local: "Server"}, Sender: true}, "Receiver", soap.QName{}},
+		{soap.Fault{Code: soap.QName{Space: soap.NS11, Local: "MustUnderstand"}, Sender: true}, "MustUnderstand", soap.QName{}},
+		// SOAP 1.1 (§4.4.1) has what stands before a dot be the class.
+		{soap.Fault{Code: soap.QName{Space: soap.NS11, Local: "Client.Login"}}, "Sender", soap.QName{Space: soap.NS11, Local: "Client.Login"}},
+		{soap.Fault{Code: soap.QName{Space: soap.NS11, Local: "Server.Memory"}}, "Receiver", soap.QName{Space: soap.NS11, Local: "Server.Memory"}},
+	} {
+		f := tc.fault
+		f.Text = "text"
+		w := httptest.NewRecorder()
+		writeFault(w, soap.Version12, &f)
+		if got := parseFault12(t, w.Body.String()); got.value != tc.value || got.subcode != tc.subcode || w.Code != http.StatusInternalServerError {
+			t.Errorf("%+v: status %d, %+v; want %s", tc.fault, w.Code, got, tc.value)
+		}
+	}
+}

@@ -395,7 +395,8 @@ func (f Fault) marshalXML12(e *xml.Encoder, start xml.StartElement) error {
 	switch {
 	case defined != "":
 		code.Value = "SOAP-ENV:" + defined
-	case f.Sender:
+	case f.Sender, f.Code.Space == NS11 && strings.HasPrefix(f.Code.Local, "Client."):
+		// In SOAP 1.1 what stands before a dot is the class (§4.4.1).
 		code.Value = "SOAP-ENV:Sender"
 	default:
 		// Also for a fault without any code: the Value is not optional.

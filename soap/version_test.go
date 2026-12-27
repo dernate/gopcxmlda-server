@@ -236,7 +236,8 @@ func TestFault_12CodeStructure(t *testing.T) {
 		{QName{NS11, "Client"}, false, "SOAP-ENV:Sender", ""},
 		{QName{NS11, "Server"}, true, "SOAP-ENV:Receiver", ""},
 		{QName{NS12, "MustUnderstand"}, false, "SOAP-ENV:MustUnderstand", ""},
-		{QName{NS11, "Client.Login"}, true, "SOAP-ENV:Sender", "q0:Client.Login"},
+		{QName{NS11, "Client.Login"}, false, "SOAP-ENV:Sender", "q0:Client.Login"},
+		{QName{NS11, "Server.Memory"}, false, "SOAP-ENV:Receiver", "q0:Server.Memory"},
 	} {
 		f := Fault{Code: tc.code, Sender: tc.sender, Text: "x"}
 		out, err := xml.Marshal(Envelope[struct{}]{Version: Version12, Body: Body[struct{}]{Fault: &f}})
