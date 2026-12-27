@@ -69,8 +69,8 @@ type Config struct {
 	// DefaultSubscriptionPingRate is substituted whenever a client sends
 	// SubscriptionPingRate=0 (REQ-SUBSCRIPTION-015, OQ-10).
 	DefaultSubscriptionPingRate time.Duration
-	// DefaultSamplingRate is substituted whenever a client requests
-	// RequestedSamplingRate=0 ("fastest practical") for a poll-mode item.
+	// DefaultSamplingRate is the "server default rate" (§2.5.3, p.16) of an
+	// item for which the client names none.
 	DefaultSamplingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds how many buffered (undelivered)
 	// changes one item may accumulate before the oldest are purged
@@ -312,12 +312,11 @@ type update struct {
 // itemState is one subscribed item's mutable state, private to the
 // subState that owns it.
 type itemState struct {
-	ref                   backend.ItemRef
-	clientItemHandle      string
-	requestedSamplingRate time.Duration
-	revisedSamplingRate   time.Duration
-	deadband              float64 // 0-100%, analog/array types only
-	enableBuffering       bool
+	ref                 backend.ItemRef
+	clientItemHandle    string
+	revisedSamplingRate time.Duration
+	deadband            float64 // 0-100%, analog/array types only
+	enableBuffering     bool
 	// reqType is the client's requested value type, carried through
 	// untouched so every result can report it back to the server layer,
 	// which is where coercion happens.

@@ -234,6 +234,21 @@ func (b *Backend) Read(ctx context.Context, items []backend.ReadRequestItem) ([]
 	return out, nil
 }
 
+// fastestScan is the shortest interval at which the items can be sampled, the
+// scanRate property.
+const fastestScan = 100 * time.Millisecond
+
+// ReviseSamplingRates implements backend.SamplingRateReviser, as a device with
+// a scan cycle does. A request for the fastest rate is one for 0, and so gets
+// that of the scan, too.
+func (b *Backend) ReviseSamplingRates(_ context.Context, reqs []backend.RateRequest) ([]time.Duration, error) {
+	rates := make([]time.Duration, len(reqs))
+	for i, r := range reqs {
+		rates[i] = max(r.RequestedSamplingRate, fastestScan)
+	}
+	return rates, nil
+}
+
 // Write implements backend.Writer.
 func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
 	out := make([]backend.Result[backend.WriteOutcome], len(items))
@@ -474,7 +489,7 @@ func propertiesFor(itm *item, all bool, names []xmlda.QName, includeValues bool)
 		// The fastest rate the source could be sampled at, in
 		// milliseconds (§3.1.10 p.40) — the fixture's simulator ticks
 		// every 100ms.
-		{ID: xmlda.PropScanRate, Value: xmlda.NewFloat32(100)},
+		{ID: xmlda.PropScanRate, Value: xmlda.NewFloat32(float32(fastestScan / time.Millisecond))},
 		{ID: xmlda.PropEUType, Value: xmlda.NewString(euType)},
 		{ID: xmlda.PropDescription, Value: xmlda.NewString(description)},
 	}

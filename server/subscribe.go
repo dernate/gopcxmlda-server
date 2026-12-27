@@ -167,12 +167,13 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			continue
 		}
 
-		// A negative RequestedSamplingRate is legal xsd:int that means
-		// nothing here; treat it as 0 ("fastest practical"), which is
-		// also what an absent attribute means.
+		// 0 asks for "the fastest practical rate", no attribute at all for
+		// "some server default rate" (§2.5.3, pp.15-16). A negative rate is
+		// a legal xsd:int that means nothing; it is taken for none.
 		var rate time.Duration
-		if p.RequestedSamplingRate != nil && *p.RequestedSamplingRate > 0 {
-			rate = time.Duration(*p.RequestedSamplingRate) * time.Millisecond
+		fastest := false
+		if r := p.RequestedSamplingRate; r != nil {
+			rate, fastest = max(0, msToDuration(*r)), *r == 0
 		}
 		var deadband float64
 		if p.Deadband != nil {
@@ -200,6 +201,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			Ref:                   ref,
 			ClientItemHandle:      it.ClientItemHandle,
 			RequestedSamplingRate: rate,
+			FastestSamplingRate:   fastest,
 			Deadband:              deadband,
 			EnableBuffering:       enableBuffering,
 			// ReqType is hierarchical for Subscribe exactly as it is for

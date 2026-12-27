@@ -402,3 +402,56 @@ func TestSuite_ChecksTheNamesOfProperties(t *testing.T) {
 		}
 	}
 }
+
+// rateReader is a SamplingRateReviser made of a function.
+type rateReader struct {
+	goodReader
+	revise func(backend.RateRequest) time.Duration
+	short  int // how many results are missing
+}
+
+func (r rateReader) ReviseSamplingRates(_ context.Context, reqs []backend.RateRequest) ([]time.Duration, error) {
+	out := make([]time.Duration, len(reqs))
+	for i, req := range reqs {
+		out[i] = r.revise(req)
+	}
+	return out[r.short:], nil
+}
+
+func TestSuite_ChecksSamplingRates(t *testing.T) {
+	cycle := func(r backend.RateRequest) time.Duration { return max(r.RequestedSamplingRate, 100*time.Millisecond) }
+	for name, tc := range map[string]struct {
+		r     rateReader
+		fails bool
+	}{
+		"scan cycle":      {rateReader{revise: cycle}, false},
+		"no opinion":      {rateReader{revise: func(backend.RateRequest) time.Duration { return 0 }}, false},
+		"always the same": {rateReader{revise: func(backend.RateRequest) time.Duration { return time.Second }}, false},
+		"any rate, and its own idea of fast": {rateReader{revise: func(r backend.RateRequest) time.Duration {
+			return max(r.RequestedSamplingRate, time.Millisecond)
+		}}, false},
+		"a result too few": {rateReader{revise: cycle, short: 1}, true},
+		"0 taken for a missing rate": {rateReader{revise: func(r backend.RateRequest) time.Duration {
+			if r.RequestedSamplingRate == 0 {
+				return time.Second
+			}
+			return cycle(r)
+		}}, true},
+		"no opinion on 0 only": {rateReader{revise: func(r backend.RateRequest) time.Duration {
+			if r.RequestedSamplingRate == 0 {
+				return 0
+			}
+			return cycle(r)
+		}}, true},
+		"an opinion on 0 only": {rateReader{revise: func(r backend.RateRequest) time.Duration {
+			if r.RequestedSamplingRate == 0 {
+				return time.Second
+			}
+			return 0
+		}}, true},
+	} {
+		if failed := runCapturing(t, "rates", testReviseSamplingRates, fixtureFor(tc.r)); failed != tc.fails {
+			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
+		}
+	}
+}

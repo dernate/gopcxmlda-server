@@ -254,9 +254,9 @@ type Config struct {
 	// SubscriptionPingRate=0 (forwarded to subscription.Config). Zero
 	// applies the built-in default (60s); a negative value is refused.
 	DefaultSubscriptionPingRate time.Duration
-	// DefaultSamplingRate is substituted when a client requests
-	// RequestedSamplingRate=0 (forwarded to subscription.Config). Zero
-	// applies the built-in default (1s); a negative value is refused.
+	// DefaultSamplingRate is the sampling rate of an item for which the
+	// client names none (forwarded to subscription.Config). Zero applies the
+	// built-in default (1s); a negative value is refused.
 	DefaultSamplingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds per-item buffered changes
 	// (forwarded to subscription.Config). Zero applies the built-in default

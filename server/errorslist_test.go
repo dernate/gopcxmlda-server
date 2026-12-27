@@ -241,7 +241,7 @@ func TestEngineResultIDsHaveTheirErrorsEntry(t *testing.T) {
 		options := `<Options ReturnErrorText="` + strconv.FormatBool(texts) + `"/>`
 
 		raw := readBody(t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
-			options+`<ItemList EnableBuffering="true"><Items ItemName="A"/></ItemList>`)))
+			options+`<ItemList EnableBuffering="true" RequestedSamplingRate="1000"><Items ItemName="A"/></ItemList>`)))
 		checkErrorsEntries(t, "Subscribe", raw, texts, "S_UNSUPPORTEDRATE")
 		handle := decodeResponseFrom[xmlda.SubscribeResponse](t, raw).ServerSubHandle
 

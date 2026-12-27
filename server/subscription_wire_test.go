@@ -206,7 +206,8 @@ func TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality(t *testing.T) {
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{}, nil)
 
 	for _, returnValues := range []bool{false, true} {
-		raw := readBody(t, postSOAP(t, h, subscribeRequestBody("Item1", "c", returnValues)))
+		raw := readBody(t, postSOAP(t, h, strings.Replace(subscribeRequestBody("Item1", "c", returnValues),
+			"<Items ", `<Items RequestedSamplingRate="1000" `, 1)))
 		got := decodeResponseFrom[xmlda.SubscribeResponse](t, raw)
 		if len(got.RItemList.Items) != 1 {
 			t.Fatalf("got %d items, want 1: %s", len(got.RItemList.Items), raw)

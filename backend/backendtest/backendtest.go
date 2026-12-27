@@ -83,6 +83,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"ReadEmptyRequest", testReadEmptyRequest},
 		{"ReadValuesAreEncodable", testReadValuesAreEncodable},
 		{"ReadHonorsContext", testReadHonorsContext},
+		{"ReviseSamplingRates", testReviseSamplingRates},
 		{"WriteResultShape", testWriteResultShape},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity},
 		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
@@ -251,6 +252,42 @@ func testReadHonorsContext(t *testing.T, f Fixture) {
 		t.Logf("NOTE: Read with a cancelled context failed with %v rather than context.Canceled; "+
 			"backend.ErrorCodeFor maps context.DeadlineExceeded to E_TIMEDOUT and everything "+
 			"else to E_FAIL", err)
+	}
+}
+
+// testReviseSamplingRates checks that there is a rate for each request, and
+// that 0 is understood: as the request for the fastest rate the item has, and
+// not as a missing one. So no other request may get a faster one, and a
+// backend that knows what is too fast knows what is fastest.
+func testReviseSamplingRates(t *testing.T, f Fixture) {
+	reviser, ok := f.Backend.Reader.(backend.SamplingRateReviser)
+	if !ok {
+		t.Skip("Reader does not implement SamplingRateReviser")
+	}
+	const short = time.Millisecond
+	reqs := []backend.RateRequest{
+		{Ref: f.ReadableItem},
+		{Ref: f.ReadableItem, RequestedSamplingRate: short},
+		{Ref: f.ReadableItem, RequestedSamplingRate: time.Minute},
+		{Ref: f.ReadableItem, RequestedSamplingRate: time.Second, Default: true},
+	}
+	got, err := reviser.ReviseSamplingRates(context.Background(), reqs)
+	if err != nil {
+		t.Fatalf("ReviseSamplingRates: %v — every item keeps its requested rate then", err)
+	}
+	if len(got) != len(reqs) {
+		t.Fatalf("ReviseSamplingRates returned %d rates for %d requests; the server ignores all of them then", len(got), len(reqs))
+	}
+	fastest, forShort := got[0], got[1]
+	switch {
+	case fastest <= 0 && forShort > short:
+		t.Errorf("a request for %v is revised to %v, but there is no opinion on one for 0. That asks for the fastest "+
+			"practical rate, so it is the same question; return the item's shortest interval.", short, forShort)
+	case fastest > 0 && forShort <= 0:
+		t.Errorf("a request for 0, the fastest practical rate, gets %v, but there is no opinion on one for %v, which "+
+			"would be faster", fastest, short)
+	case fastest > max(forShort, short) && forShort > 0:
+		t.Errorf("a request for 0, the fastest practical rate, gets %v, and one for %v gets %v, which is faster", fastest, short, forShort)
 	}
 }
 

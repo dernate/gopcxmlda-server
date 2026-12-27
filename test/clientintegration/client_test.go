@@ -569,9 +569,8 @@ func TestIntegration_RealClientStillWorksEndToEnd(t *testing.T) {
 	}
 	// The reference client surfaces the per-item RevisedSamplingRate, so
 	// this is a real assertion rather than a structural one: the server
-	// must name a rate it will actually honor. The engine substitutes
-	// Config.DefaultSamplingRate for the client's "fastest practical" (0),
-	// so a zero here would mean the server promised nothing at all.
+	// must name a rate it will actually honor, also to a client that names
+	// none. A zero here would mean the server promised nothing at all.
 	if rate := sub.Response.ItemList.Items[0].RevisedSamplingRate; rate <= 0 {
 		t.Errorf("RevisedSamplingRate = %d, want the rate the server actually scheduled", rate)
 	}

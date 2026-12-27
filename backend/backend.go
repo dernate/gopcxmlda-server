@@ -275,7 +275,10 @@ type PropertyReader interface {
 
 // WatchRequest is one item to watch, for ChangeNotifier.WatchItems.
 type WatchRequest struct {
-	Ref                   ItemRef
+	Ref ItemRef
+	// RequestedSamplingRate is the rate the client was promised, after
+	// SamplingRateReviser had its say: no more than one change per interval
+	// is of interest. It is never zero.
 	RequestedSamplingRate time.Duration
 	// Deadband is 0-100%, meaningful only for analog/array types.
 	Deadband float64
@@ -319,11 +322,19 @@ type ChangeEvent struct {
 // SamplingRateReviser.ReviseSamplingRates.
 type RateRequest struct {
 	Ref ItemRef
-	// RequestedSamplingRate is the rate the server would otherwise promise
-	// the client: the client's own RequestedSamplingRate, or the server's
-	// configured default when the client asked for "fastest practical"
-	// (0). Never zero.
+	// RequestedSamplingRate is the rate the client asks for, and the one it
+	// gets unless ReviseSamplingRates says otherwise.
+	//
+	// Zero is not a missing one. It "indicates that the server should use
+	// the fastest practical rate" (§2.5.3, p.15), which the backend knows
+	// best: return the shortest interval at which sampling this item makes
+	// sense. A backend with no opinion on it leaves the choice to the
+	// server.
 	RequestedSamplingRate time.Duration
+	// Default says that the client named no rate at all.
+	// RequestedSamplingRate then is the server's own default, and any other
+	// rate is as good an answer.
+	Default bool
 }
 
 // SamplingRateReviser is an OPTIONAL enhancement of Reader, detected via a
@@ -344,10 +355,11 @@ type SamplingRateReviser interface {
 	// order (len(result) == len(reqs) always): the rate this backend will
 	// actually achieve for that item.
 	//
-	// A returned rate that differs from the requested one is reported to
-	// the client as that item's RevisedSamplingRate together with
-	// S_UNSUPPORTEDRATE — a success code, so the item is still subscribed
-	// and still carries values. A returned zero (or negative) means "no
+	// The client gets the returned rate as that item's RevisedSamplingRate.
+	// If it asked for another one, S_UNSUPPORTEDRATE goes with it — a
+	// success code, so the item is still subscribed and still carries
+	// values. A client that asked for the fastest rate, or named none, gets
+	// what it asked for either way. A returned zero (or negative) means "no
 	// opinion": the requested rate stands.
 	//
 	// A non-nil error abandons revision for the whole request — every item
