@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -204,5 +206,18 @@ func TestRequestMemory_Keep(t *testing.T) {
 	mem.close()
 	if used := b.used.Load(); used != 600 {
 		t.Errorf("%d bytes are taken after the request, want the 600 of others", used)
+	}
+}
+
+// TestRoomForItems_HoldsNothing: what is encoded to find out how much room
+// there is must not take any of it, or more changes are left out than need be.
+func TestRoomForItems_HoldsNothing(t *testing.T) {
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, Config{}, nil)
+	mem := &requestMemory{budget: &memoryBudget{limit: 1 << 20}}
+	w := &deadlineWriter{ResponseWriter: httptest.NewRecorder(), mem: mem}
+	text := func(xmlda.ErrorCode) string { return strings.Repeat("t", 200<<10) }
+	first := h.roomForItems(w, soap.Version11, xmlda.SubscriptionPolledRefreshResponse{}, text)
+	if again := h.roomForItems(w, soap.Version11, xmlda.SubscriptionPolledRefreshResponse{}, text); mem.held != 0 || again != first || first < 500<<10 {
+		t.Errorf("room for %d bytes, then for %d, with %d held", first, again, mem.held)
 	}
 }

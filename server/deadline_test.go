@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -591,5 +592,35 @@ func TestRequestDeadline_PolledRefresh(t *testing.T) {
 				t.Errorf("got %+v, want an ordinary reply", got)
 			}
 		})
+	}
+}
+
+// TestRequestDeadline_PolledRefreshDuringTheStatusFetch: other operations are
+// answered with E_TIMEDOUT when their deadline passes there, but for a refresh
+// it only counts at receipt (§3.6.1, p.62).
+func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
+	clk := clocktest.New(testEpoch)
+	r := newTestReader()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	st := &blockedStatus{testStatus: newTestStatus(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	h := newTestHandler(t, backend.Backend{Status: st, Reader: r}, Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour}, clk)
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "", `<ItemList><Items ItemName="A"/></ItemList>`)))
+	release := sync.OnceFunc(func() { close(st.release) })
+	defer release()
+	st.blocked.Store(true)
+	done := make(chan *http.Response, 1)
+	go func() {
+		done <- doPostSOAP(h, opElement("SubscriptionPolledRefresh", "", deadlineOptions(deadlineIn)+`<ServerSubHandles>`+sub.ServerSubHandle+`</ServerSubHandles>`))
+	}()
+	<-st.entered
+	clk.Advance(deadlineIn + time.Second)
+	select {
+	case <-done:
+		t.Fatal("answered at the deadline")
+	case <-time.After(20 * time.Millisecond):
+	}
+	release()
+	if got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, <-done); len(got.InvalidServerSubHandles) != 0 || len(got.Errors) != 0 {
+		t.Errorf("got %+v, want an ordinary reply", got)
 	}
 }

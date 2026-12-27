@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -305,14 +306,25 @@ func TestHandleWrite_ResponseTooLarge(t *testing.T) {
 	})
 }
 
-// TestWriteOnlyItem_HasNoValue: for an item that is write-only "the
+// TestWriteOnlyItem: for an item that is write-only "the
 // server will return E_WRITEONLY in the response for this item. The
 // response will provide an empty value element and its type will be
 // xsi:nil" — in the same words for Read (§3.3.2, p.49) and Write (§3.4.1,
-// p.52). Whether the reply has that element is up to writeOnlyAsNil; the
-// backend's value does not get out either way. For the Write that is not a failure: E_WRITEONLY says that the
-// value "may not be ... returned as part of a write response" (p.38).
-func TestWriteOnlyItem_HasNoValue(t *testing.T) {
+// p.52). Whether the reply has that element is up to writeOnlyAsNil, and at
+// present it does not; the backend's value does not get out either way. For
+// the Write that is not a failure: E_WRITEONLY says that the value "may not be
+// ... returned as part of a write response" (p.38).
+func TestWriteOnlyItem(t *testing.T) {
+	if writeOnlyAsNil {
+		t.Error("the owner has not decided for the empty Value yet")
+	}
+	defer func(was bool) { writeOnlyAsNil = was }(writeOnlyAsNil)
+	for _, writeOnlyAsNil = range []bool{false, true} {
+		t.Run(fmt.Sprintf("writeOnlyAsNil=%v", writeOnlyAsNil), testWriteOnlyItem)
+	}
+}
+
+func testWriteOnlyItem(t *testing.T) {
 	written := 0
 	typed := xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"})
 	be := backend.Backend{Status: newTestStatus(),

@@ -102,8 +102,9 @@ func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string
 // type xsi:nil, beside E_WRITEONLY, as §3.3.2 (p.49) and §3.4.1 (p.52) ask
 // for. It is off, and there is no Value element: two of the three foreign
 // clients this library is tested with cannot read the whole reply because of
-// it, if it has no xsi:type.
-const writeOnlyAsNil = false
+// it, if it has no xsi:type. It is a variable only so that tests can hold both
+// forms.
+var writeOnlyAsNil = false
 
 // nilValue is <Value xsi:nil="true"/>, an absent value of no stated type.
 var nilValue = xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})

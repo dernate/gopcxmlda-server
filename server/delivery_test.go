@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -321,3 +322,66 @@ func TestPolledRefresh_FaultKeepsTheSubscription(t *testing.T) {
 		}
 	}
 }
+
+// TestPolledRefresh_ReductionTriesTwice: the first attempt relies on an
+// estimate, which is wrong here because Config.ErrorText has become talkative
+// in the meantime. The latest value of each item still fits.
+func TestPolledRefresh_ReductionTriesTwice(t *testing.T) {
+	h, r, fake, handles := undeliveredSetup(t, Config{MaxResponseBytes: 60_000}, "A")
+	for i := range 30 {
+		r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(string(rune('a'+i%26))+strings.Repeat("v", 3000)))
+		fake.Advance(time.Second)
+	}
+	calls := 0
+	h.cfg.ErrorText = func(xmlda.ErrorCode, string) string {
+		if calls++; calls == 1 {
+			return "short"
+		}
+		return strings.Repeat("t", 10_000)
+	}
+	got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles...)))
+	if s := texts(t, got); s != "!d" || !got.DataBufferOverflow { // the 30th
+		t.Errorf("got %q (overflow %v), want the latest value only", s, got.DataBufferOverflow)
+	}
+}
+
+// TestDelivery_WaitsForTheReset: a client that is gone says so only in answer
+// to the first data, one round trip later. Sending the rest at once would
+// find the connection in order, and the changes would be lost.
+func TestDelivery_WaitsForTheReset(t *testing.T) {
+	h, r, fake, handles := undeliveredSetup(t, Config{}, "A")
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"))
+	fake.Advance(time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.cfg.RequiresFault = func(string, xmlda.ServerState) (bool, xmlda.ErrorCode) {
+		cancel() // net/http does when the client closes
+		return false, xmlda.ErrorCode{}
+	}
+	w := &resetWriter{ResponseRecorder: httptest.NewRecorder(), roundTrip: resetWait / 5}
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(refreshBody("false", handles[0]))).WithContext(ctx))
+	h.cfg.RequiresFault = xmlda.RequiresFault
+	got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles[0])))
+	if s := texts(t, got); s != "a" {
+		t.Errorf("the next refresh has %q, want the change that was not delivered", s)
+	}
+}
+
+// resetWriter is a connection whose peer has gone: writes fail from a round
+// trip after the first one on.
+type resetWriter struct {
+	*httptest.ResponseRecorder
+	roundTrip time.Duration
+	first     time.Time
+}
+
+func (w *resetWriter) Write(p []byte) (int, error) {
+	if w.first.IsZero() {
+		w.first = time.Now()
+	} else if time.Since(w.first) >= w.roundTrip {
+		return 0, errors.New("connection reset by peer")
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *resetWriter) FlushError() error { return nil }
