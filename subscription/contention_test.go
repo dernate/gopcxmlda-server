@@ -67,6 +67,86 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 	}
 }
 
+// TestSuspects_LongSearchLetsOthersIn: the calls never return, so that items
+// are tested singly, and reads are slow. A small subscription must not have
+// to wait until a large one has cleared all of its items.
+func TestSuspects_LongSearchLetsOthersIn(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	r := newSlowDevice(false)
+	m := newSlowManager(t, r, timeout, 1)
+	items, _, dead := manyItems(400, 5*timeout, []int{37})
+	large := subscribe(t, m, items...)
+	var few []CreateItemRequest
+	for i := range 10 {
+		few = append(few, item(fmt.Sprint("small", i), 5*timeout))
+	}
+	small := subscribe(t, m, few...)
+	dead["small3"] = true
+
+	r.set(timeout/10, "37")
+	eventually(t, 20*timeout, "the large subscription's search", func() bool {
+		n := healthyFailing(t, m, dead, large)
+		return n > 0 && n < 399
+	})
+	r.set(timeout/10, "small3")
+	eventually(t, 20*timeout, "the small one to hang", func() bool { return healthyFailing(t, m, dead, small) > 0 })
+	eventually(t, 100*timeout, "the small one to be cleared", func() bool { return healthyFailing(t, m, dead, small) == 0 })
+	if healthyFailing(t, m, dead, large) == 0 {
+		t.Error("the small subscription had to wait for the large one")
+	}
+}
+
+// TestSuspects_HungRetriesTakeTurns: a subscription whose dead items are due
+// all the time must give its slot to others between two tests, or one whose
+// device is back would never find that out.
+func TestSuspects_HungRetriesTakeTurns(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	r := newSlowDevice(false)
+	r.honours = true
+	m := newSlowManager(t, r, timeout, 1)
+	var names []string
+	var items []CreateItemRequest
+	for i := range 6 {
+		names = append(names, fmt.Sprint("gone", i))
+		items = append(items, item(names[i], timeout/2))
+	}
+	gone := subscribe(t, m, items...)
+	r.set(0, names...)
+	eventually(t, 40*timeout, "the dead items to hang", func() bool { return failing(t, m, gone) == 6 })
+	h := subscribe(t, m, item("back", timeout/2))
+	// Twice, because the first time it may be the one that has the slot. Then
+	// the others get it.
+	for range 2 {
+		r.set(0, "back")
+		eventually(t, 40*timeout, "the other one to hang", func() bool { return failing(t, m, h) == 1 })
+		time.Sleep(10 * timeout) // so that all of them are being retried
+		r.mu.Lock()
+		delete(r.dead, "back")
+		r.mu.Unlock()
+		eventually(t, 40*timeout, "the item that is back to be retried", func() bool { return failing(t, m, h) == 0 })
+	}
+}
+
+// TestSuspects_GroupsOnTheRealPath: with a backend that honours its context
+// and is slow, 200 items are cleared with far fewer reads than one for each.
+func TestSuspects_GroupsOnTheRealPath(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	r := newSlowDevice(false)
+	r.honours = true
+	m := newSlowManager(t, r, timeout, 4)
+	items, names, dead := manyItems(200, 20*timeout, []int{37})
+	h := subscribe(t, m, items...)
+	_, before, _ := r.stats()
+	r.set(timeout/5, names...)
+	eventually(t, 40*timeout, "the hung read", func() bool { return healthyFailing(t, m, dead, h) > 0 })
+	eventually(t, 100*timeout, "the healthy items to be cleared", func() bool { return healthyFailing(t, m, dead, h) == 0 })
+	if _, reads, _ := r.stats(); reads-before > 100 {
+		t.Errorf("%d reads to clear 199 items, want several at once", reads-before)
+	} else {
+		t.Logf("%d reads", reads-before)
+	}
+}
+
 // TestSuspects_RetriesKeepTheSamplingRate: a dead item is not read more often
 // than the client asked for, even if nothing else limits its retries.
 func TestSuspects_RetriesKeepTheSamplingRate(t *testing.T) {
@@ -112,6 +192,38 @@ func TestTestSlots(t *testing.T) {
 	}
 }
 
+// TestTestSlot_CancelledWhileWaiting: a retry takes two slots. If it is
+// cancelled while waiting for the second, it must return the first.
+func TestTestSlot_CancelledWhileWaiting(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour, MaxConcurrentPolls: 1})
+	defer shutdownManager(t, m)
+	m.testSem <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := m.testSlot(&subState{ctx: ctx}, true); err == nil {
+		t.Fatal("got a slot although all are taken")
+	}
+	if n := len(m.retrySem); n != 0 {
+		t.Errorf("%d slots for retries are lost", n)
+	}
+}
+
+// TestBeginCallAs_RefusalCostsNothing: what one gate has admitted is taken
+// back if the next one refuses.
+func TestBeginCallAs_RefusalCostsNothing(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	first, full := newCallGate("first", 4, 2, 0, 0), newCallGate("full", 0, 0, 0, 0)
+	for range 10 {
+		if _, err := m.beginCallAs(callKey{}, nil, admission{first, false}, admission{full, false}); err == nil {
+			t.Fatal("admitted by a gate with no room")
+		}
+	}
+	if running, stuck := first.counts(); running != 0 || stuck != 0 {
+		t.Errorf("after ten refusals %d calls are counted, %d of them as stuck", running, stuck)
+	}
+}
+
 // contextReader hangs until the context ends.
 type contextReader struct{ *fakeReader }
 
@@ -141,8 +253,7 @@ func TestReadForPoll_TimeoutIsAHungRead(t *testing.T) {
 
 // TestSuspects_ManySubscriptionsWithADeadItem: the calls never return. More
 // of them are stuck than one subscription may have, but the healthy items
-// of every subscription are cleared, and nothing changes that for them
-// later.
+// of every subscription are cleared, and none stays in error later.
 func TestSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
 	const timeout = 50 * time.Millisecond
 	const subs = 25
@@ -166,9 +277,11 @@ func TestSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
 	})
 	for range 10 {
 		time.Sleep(5 * timeout)
-		if n := healthyFailing(t, m, dead, handles...); n > 25 {
-			t.Errorf("%d healthy items are failing again", n)
-		}
+		// A read that a busy machine delays for a whole timeout makes its
+		// items suspects as well, but they must be cleared again.
+		eventually(t, 400*timeout, "the healthy items to be good", func() bool {
+			return healthyFailing(t, m, dead, handles...) == 0
+		})
 	}
 }
 

@@ -375,6 +375,7 @@ func TestSuspects_SlowReads(t *testing.T) {
 	}{
 		{1, 0, true, 3}, {10, 0, true, 15}, // as without groups
 		{1, 20 * time.Millisecond, true, 25}, {1, 100 * time.Millisecond, true, 25}, {1, 200 * time.Millisecond, true, 40},
+		{1, 400 * time.Millisecond, true, 45},
 		{10, 100 * time.Millisecond, true, 90},
 		{1, 100 * time.Millisecond, false, 110},
 	} {
@@ -396,21 +397,35 @@ func TestSuspects_SlowReads(t *testing.T) {
 	}
 }
 
-// TestSuspects_GroupsFitTheTimeout: a read of several items must not become
-// so large that it cannot be answered in time.
+// TestSuspects_GroupsFitTheTimeout: a read of several items can be too large
+// to be answered in time although each of them is well. That is found out by
+// trying, but must not be tried over and over: such a read says nothing about
+// the items, and each costs a whole timeout. If one of its items turns out
+// to be dead, that explains it, and says nothing against the size.
 func TestSuspects_GroupsFitTheTimeout(t *testing.T) {
-	x := newSearch(t, 1000, nil)
-	x.honours, x.perItem = true, 50*time.Millisecond
-	x.poll(x.items...)
-	most := 0
-	for x.left() > 0 {
-		if items, _ := x.s.nextTest(x.now); len(items) < 100 { // not the one of all
-			most = max(most, len(items))
+	for _, dead := range []int{0, 5} {
+		x := newSearch(t, 1000, every(1000, dead))
+		x.honours, x.perItem = true, 50*time.Millisecond // at most 20 items in time
+		x.poll(x.items...)
+		most, tooLarge := 0, 0
+		for x.left() > 0 {
+			items, _ := x.s.nextTest(x.now)
+			if n := len(items); n < len(x.s.suspects.queue)-dead { // not the one of all
+				if n > 20 {
+					tooLarge++
+				} else {
+					most = max(most, n)
+				}
+			}
+			x.step()
 		}
-		x.step()
-	}
-	if most < 4 || most > 10 {
-		t.Errorf("up to %d items were read at once, want several, but no more than half a timeout is enough for", most)
+		t.Logf("%d dead: %d tests, %d timeouts, %d of them too large", dead, x.tests, x.timeouts(), tooLarge)
+		if most < 10 {
+			t.Errorf("%d dead: up to %d items were read at once, want most of the 20 that fit", dead, most)
+		}
+		if tooLarge > 1+dead {
+			t.Errorf("%d dead: %d reads were of more items than fit, want at most %d", dead, tooLarge, 1+dead)
+		}
 	}
 }
 

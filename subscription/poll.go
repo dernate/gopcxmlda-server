@@ -261,18 +261,19 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 
 // runTests makes the test of items, and then those that are due at once.
 //
-// It keeps its slot from one to the next as long as they are answered: with
-// one test for each item, waiting for a slot every time behind the hanging
-// tests of other subscriptions took hours.
+// It keeps its slot from one to the next for up to a timeout: with one test
+// for each item, waiting for a slot every time behind the hanging tests of
+// other subscriptions took hours. After that, or a test that hung, it is the
+// turn of the others, or they would wait for this search to be over.
 func (m *Manager) runTests(s *subState, items []*itemState) {
 	release, retry := func() {}, false
 	defer func() { release() }()
-	answered := false
+	var since time.Time
 	for items != nil {
 		s.mu.Lock()
 		dead := items[0].dead
 		s.mu.Unlock()
-		if !answered || dead != retry {
+		if since.IsZero() || dead != retry || m.clock.Now().Sub(since) >= m.cfg.callTimeout() {
 			release()
 			var err error
 			if release, err = m.testSlot(s, dead); err != nil { // cancelled
@@ -282,9 +283,9 @@ func (m *Manager) runTests(s *subState, items []*itemState) {
 				s.mu.Unlock()
 				return
 			}
-			retry = dead
+			retry, since = dead, m.clock.Now()
 		}
-		answered = m.testSuspects(s, items)
+		m.testSuspects(s, items)
 		s.mu.Lock()
 		items = s.takeTest(m.clock.Now())
 		s.mu.Unlock()
@@ -394,9 +395,9 @@ func (m *Manager) pollItems(s *subState, items []*itemState) {
 	m.applyPoll(s, items, results, err)
 }
 
-// testSuspects reads items to find out whether they answer again, and
-// reports whether they did. The caller holds a slot for it.
-func (m *Manager) testSuspects(s *subState, items []*itemState) (answered bool) {
+// testSuspects reads items to find out whether they answer again. The caller
+// holds a slot for it.
+func (m *Manager) testSuspects(s *subState, items []*itemState) {
 	// Within the subscription, a test repeats the read of the item that is
 	// stuck. Across all of them only the retry of a dead item counts as a
 	// repeat: any other item may well be healthy, and as many subscriptions
@@ -419,7 +420,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) (answered bool) 
 	results, hung, err := m.readForPoll(s, items, repeat, retry)
 	took := m.clock.Now().Sub(start)
 	if s.ctx.Err() != nil {
-		return false
+		return
 	}
 	// First, so that an item is not read by anybody else until its result
 	// has been recorded.
@@ -436,9 +437,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) (answered bool) 
 		s.suspects.notBefore = now.Add(m.cfg.callTimeout())
 	default:
 		s.testAnswered(items, took)
-		return true
 	}
-	return false
 }
 
 // applyPoll records the outcome of a read of items, or of a read that was
