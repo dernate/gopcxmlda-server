@@ -13,10 +13,9 @@ import (
 // BenchmarkNoIdentifierLimit_LongTypeName is about time, which
 // MaxIdentifierLength < 0 leaves unbounded: the type name of every item is
 // looked up, and its namespace fills the rest of a body of the maximum size.
-//
-// TODO: measure again once Config.MaxItemsPerRequest applies while a
-// request is decoded, which should cap it at 1000 items, and state the
-// result at Config.MaxIdentifierLength.
+// Requests with more than Config.MaxItemsPerRequest items are refused while
+// they are parsed, so 900 is about the worst case. Config.MaxIdentifierLength
+// states its result.
 func BenchmarkNoIdentifierLimit_LongTypeName(b *testing.B) {
 	const item = `<Items><Value xsi:type="q:-"/></Items>`
 	for _, items := range []int{900, 2000, 20_000} {
