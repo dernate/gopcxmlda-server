@@ -268,10 +268,21 @@ type MustUnderstandError struct {
 	Names  []QName
 }
 
+// The namespaces that Namespaces in XML reserves (§3).
+const (
+	nsXML   = "http://www.w3.org/XML/1998/namespace"
+	nsXMLNS = "http://www.w3.org/2000/xmlns/"
+)
+
 // encodeBlocks writes one NotUnderstood header block for each name (SOAP 1.2
 // Part 1, §5.4.8). It ends at some 4 KB of names, since a namespace that a
 // request declares once is repeated with each: a node may stop at any block it
 // does not understand, so the list does not have to be complete.
+//
+// Two namespaces must not be declared for a prefix of ours (Namespaces in XML,
+// §3). That of xml belongs to the prefix xml, which needs no declaration, so
+// the block uses it. That of xmlns can have no prefix at all, so no qname can
+// give such a name, and the block is left out.
 func (e *MustUnderstandError) encodeBlocks(enc *xml.Encoder) error {
 	if e == nil {
 		return nil
@@ -283,12 +294,19 @@ func (e *MustUnderstandError) encodeBlocks(enc *xml.Encoder) error {
 			continue
 		}
 		seen[name] = true
+		if name.Space == nsXMLNS || name.Space == "xmlns" { // the latter from <xmlns:foo>, see encoding/xml
+			continue
+		}
 		if room -= len(name.Space) + len(name.Local); room < 0 {
 			return nil
 		}
 		start := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:NotUnderstood"}}
 		value := name.Local
-		if name.Space != "" {
+		switch name.Space {
+		case "":
+		case nsXML:
+			value = "xml:" + value
+		default:
 			start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:h"}, Value: name.Space})
 			value = "h:" + value
 		}

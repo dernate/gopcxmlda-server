@@ -582,3 +582,29 @@ func TestFault12_HeaderBeforeBody(t *testing.T) {
 		}
 	})
 }
+
+// TestFault12_ReservedNamespaces: no prefix but xml may be bound to the
+// namespace of xml, and none at all to that of xmlns (Namespaces in XML, §3).
+// A fault that did so for a header block of the request is no document for a
+// parser that knows namespaces; that of Go does not mind, hence the bytes.
+func TestFault12_ReservedNamespaces(t *testing.T) {
+	const other = `<SOAP-ENV:NotUnderstood xmlns:h="urn:x" qname="h:h"></SOAP-ENV:NotUnderstood>`
+	for block, want := range map[string]string{
+		`<xml:foo SOAP-ENV:mustUnderstand="1"/>`:                                              `<SOAP-ENV:NotUnderstood qname="xml:foo"></SOAP-ENV:NotUnderstood>`,
+		`<p:foo xmlns:p="http://www.w3.org/2000/xmlns/" SOAP-ENV:mustUnderstand="1"/>`:        "",
+		`<foo xmlns="http://www.w3.org/2000/xmlns/" SOAP-ENV:mustUnderstand="1"/>`:            "",
+		`<xmlns:foo SOAP-ENV:mustUnderstand="1"/>`:                                            "",
+		`<p:foo xmlns:p="http://www.w3.org/XML/1998/namespace" SOAP-ENV:mustUnderstand="1"/>`: `<SOAP-ENV:NotUnderstood qname="xml:foo"></SOAP-ENV:NotUnderstood>`,
+	} {
+		h := newTestHandler(t, amplifyingBackend(), Config{}, nil)
+		body := strings.Replace(getStatusRequestBody("c"), "<SOAP-ENV:Body>",
+			"<SOAP-ENV:Header>"+block+`<x:h xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1"/></SOAP-ENV:Header><SOAP-ENV:Body>`, 1)
+		raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12)))
+		if got := parseFault12(t, raw); got.value != "MustUnderstand" {
+			t.Errorf("%s: %+v, want MustUnderstand", block, got)
+		}
+		if header := "<SOAP-ENV:Header>" + want + other + "</SOAP-ENV:Header>"; !strings.Contains(raw, header) {
+			t.Errorf("%s: want %s in\n%s", block, header, raw)
+		}
+	}
+}
