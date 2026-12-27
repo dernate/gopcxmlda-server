@@ -334,10 +334,10 @@ func (r writeReply) response() xmlda.WriteResponse {
 
 // send writes the response. If it cannot be encoded, above all because it
 // exceeds Config.MaxResponseBytes or what Config.MaxBufferedBytes has left,
-// the reply is reduced to what the client
-// has to know, the result of each write. The fault other operations answer
-// with means that the operation "fails entirely" (§2.6, p.21); here the
-// items have been written, and the client would write them again.
+// the reply is reduced to what the client has to know, the result of each
+// write. The fault other operations answer with means that the operation
+// "fails entirely" (§2.6, p.21); here the items have been written, and the
+// client would write them again.
 func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 	h := r.h
 	resp := r.response()
