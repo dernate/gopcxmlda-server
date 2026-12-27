@@ -725,3 +725,55 @@ func TestSuspects_SlowReadAfterExhaustion(t *testing.T) {
 	time.Sleep(2 * timeout) // that read has been given up, and has returned
 	eventually(t, 60*timeout, "them to be cleared again", func() bool { return isolated(t, m, h, dead) })
 }
+
+// TestSuspects_StallCostsOneSearchItsGroups: a stall that has nothing to do
+// with the number of items hits a read of two. The rest of that search does
+// without groups, which is slow, but the next one makes them again, whether
+// the first dead item is back by then or not.
+func TestSuspects_StallCostsOneSearchItsGroups(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		x := newSearch(t, 1000, nil)
+		first, second := spread(x.items)[0], x.items[500]
+		x.honours, x.work = true, 100*time.Millisecond
+		// clear reads the suspects until all healthy ones are cleared, and
+		// returns the size of the largest group. The first group is stalled
+		// if stall is set.
+		clear := func(stall bool) (largest int) {
+			for x.left() > 0 {
+				items, due := x.s.nextTest(x.now)
+				if n := len(items); n > 1 && n < 400 { // not the one of all
+					if stall {
+						if n != 2 || !first.dead {
+							t.Fatalf("the first group is of %d items, dead item found: %v", n, first.dead)
+						}
+						stall = false
+						x.now = due.Add(time.Second)
+						x.s.testHung(items, &pendingCall{finished: true}, x.now)
+						continue
+					}
+					largest = max(largest, n)
+				}
+				if !x.step() {
+					t.Fatal("no test is left")
+				}
+			}
+			return largest
+		}
+		x.dead[first] = true
+		x.poll(x.items...)
+		if n := clear(true); n != 0 {
+			t.Errorf("a group of %d items after the stall of one of 2: the comments of suspects.go need an update", n)
+		}
+		if back {
+			delete(x.dead, first)
+			for x.left() > 0 {
+				x.step()
+			}
+		}
+		x.dead[second] = true
+		x.poll(slices.DeleteFunc(slices.Clone(x.items), func(it *itemState) bool { return it.suspect })...)
+		if n := clear(false); n < 16 {
+			t.Errorf("first item back: %v: the next search has groups of up to %d items, want at least 16", back, n)
+		}
+	}
+}

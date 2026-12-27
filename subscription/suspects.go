@@ -58,8 +58,12 @@ import (
 //     read again: about 8 T, plus one T for each dead item, plus the number
 //     of items times the duration of a one-item read. If the backend honours
 //     its context, items are read in groups: 1000 then take about 25 T if a
-//     read takes up to 0.1 T, and 35 T at 0.4 T. If more subscriptions than
-//     MaxConcurrentPolls are affected at once, they take turns.
+//     read takes up to 0.1 T, and 35 T at 0.4 T. But if something else holds
+//     up the read of a small group, the rest of that search makes do with
+//     smaller ones: 106 T instead of 8 T were measured for 1000 items at 0.1
+//     T, one of them dead, when it was a group of two. The next search is
+//     not affected. If more subscriptions than MaxConcurrentPolls are
+//     affected at once, they take turns.
 //  2. An item that comes and goes does that to its neighbours every time.
 //     Unreliable devices belong into subscriptions of their own.
 //  3. When n subscriptions die at once, others may report E_TIMEDOUT for
@@ -137,7 +141,10 @@ type suspects struct {
 	size  int
 	spent time.Duration
 	// tooLarge, if not 0, is the size of a group whose read hung and that
-	// contained no dead item as far as is known. No other is made that large.
+	// contained no dead item as far as is known. No other is made that large
+	// until an item is found dead or the queue is empty. It may have been a
+	// stall that had nothing to do with the size: if that hits a group of two
+	// after the dead items have been found, the rest are read singly.
 	tooLarge int
 	// wait is the pause after the latest hung test. searchAt is when items
 	// that have not been tested yet may be, retryAt when dead ones may.
