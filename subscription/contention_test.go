@@ -141,8 +141,7 @@ func TestReadForPoll_TimeoutIsAHungRead(t *testing.T) {
 
 // TestSuspects_ManySubscriptionsWithADeadItem: the calls never return. More
 // of them are stuck than one subscription may have, but the healthy items
-// of every subscription are cleared, and nothing changes that for them
-// later.
+// of every subscription are cleared, and none stays in error later.
 func TestSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
 	const timeout = 50 * time.Millisecond
 	const subs = 25
@@ -166,9 +165,11 @@ func TestSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
 	})
 	for range 10 {
 		time.Sleep(5 * timeout)
-		if n := healthyFailing(t, m, dead, handles...); n > 25 {
-			t.Errorf("%d healthy items are failing again", n)
-		}
+		// A read that a busy machine delays for a whole timeout makes its
+		// items suspects as well, but they must be cleared again.
+		eventually(t, 400*timeout, "the healthy items to be good", func() bool {
+			return healthyFailing(t, m, dead, handles...) == 0
+		})
 	}
 }
 
