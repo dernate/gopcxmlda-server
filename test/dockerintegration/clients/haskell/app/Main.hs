@@ -623,9 +623,9 @@ main = do
         -- code is the Code/Subcode/Value of the fault, and Code/Value one of
         -- SOAP's own codes (SOAP 1.2 Part 1, §5.4.1). Its library parses
         -- Code/Value only, and its SoapFault has no field for the rest. What
-        -- can be asserted here is that the call ends in a fault and that its
-        -- code is Sender; E_BUSY, E_TIMEDOUT and E_FAIL come with Receiver.
-        -- That the Subcode is E_NOSUBSCRIPTION is asserted by
+        -- can be asserted here is that the call ends in a fault, that its code
+        -- is Sender (E_BUSY and E_TIMEDOUT come with Receiver), and that its
+        -- Reason is the one for unknown handles. That the Subcode is E_NOSUBSCRIPTION is asserted by
         -- TestFault12_OnTheWire in package server.
         staleRes <- refresh Nothing 0
         check
@@ -633,6 +633,7 @@ main = do
           (case staleRes of
              Left (Opc.SoapError f) ->
                #code f == Opc.StdSoapFaultCode Opc.SenderStdSoapFaultCode
+                 && #reason f == "None of the supplied subscription handles are valid."
              _ -> False)
           (either show (const "unexpectedly succeeded") staleRes)
         putStrLn
