@@ -306,9 +306,17 @@ type sendingItem struct {
 	current *backend.ItemSample
 	// later is how many of the updates, counted from the newest, Reduce has
 	// left for the next refresh, and purged how many of them, counted from the
-	// oldest, it has left out for good.
+	// oldest, it has left out for good. marked says that what is sent has
+	// S_DATAQUEUEOVERFLOW. All three are for a refresh that was reduced.
 	later, purged int
+	marked        bool
 }
+
+// lost reports whether changes of the item are missing.
+func (si *sendingItem) lost() bool { return si.overflowed || si.purged > 0 }
+
+// lostLater reports whether it is for a later refresh to say so, if they are.
+func (si *sendingItem) lostLater() bool { return si.later > 0 && !si.marked }
 
 // settle ends the delivery of si.
 //
@@ -331,7 +339,7 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 				m.budget.release(int64(sent))
 			}
 			// What is left is put back like after a loss.
-			si.updates, si.overflowed, delivered = si.updates[sent:], sent == si.purged && (si.overflowed || sent > 0), false
+			si.updates, si.overflowed, delivered = si.updates[sent:], si.lost() && si.lostLater(), false
 		}
 	}
 	held := 0 // budget slots of si.updates

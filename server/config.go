@@ -99,10 +99,12 @@ type Config struct {
 	// the operation has run, so set it well above the largest reply the
 	// deployment legitimately produces. A Write is refused before anything
 	// is written if its results alone would exceed the limit; if the values
-	// it is to return do, it is answered without them. A SubscriptionPolledRefresh over the limit is
-	// first reduced by leaving out the oldest changes, down to the latest
-	// value of each item, with DataBufferOverflow set; if it is answered
-	// with the fault even so, no buffered change is lost. Zero applies the
+	// it is to return do, it is answered without them. A
+	// SubscriptionPolledRefresh over the limit is first reduced by leaving out
+	// the oldest changes, down to the latest value of each item, with
+	// DataBufferOverflow set; if it is answered with the fault even so, no
+	// buffered change is lost. A single change over the limit makes that
+	// happen at every refresh until its item changes again. Zero applies the
 	// built-in default (32 MiB); a negative value explicitly requests no
 	// limit, which New accepts only if MaxBufferedBytes is negative too:
 	// every response counts towards that.

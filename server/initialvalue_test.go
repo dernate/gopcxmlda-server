@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,34 +239,155 @@ func TestHandlePolledRefresh_InitialValuesAreNotStarved(t *testing.T) {
 }
 
 // TestHandlePolledRefresh_InitialValueThatNeverFits: one that is too large on
-// its own is what a change of that size is: a fault with every refresh, for the
-// client would not learn of it otherwise. It is over when the value is smaller,
-// and nothing is lost by then.
+// its own does not keep the others and their changes from the client, and is a
+// fault only when it is all there is, or the client would never learn of it. A
+// change of that size is a fault at once, and the other items of the subscription
+// get nothing either, those of another one do. Both are over with the next value
+// of the item, buffered or not, and of all others nothing is lost by then.
 func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
-	clk, r := clocktest.New(testEpoch), newTestReader()
-	r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString(strings.Repeat("h", 9000)))
-	r.Set(backend.ItemRef{ItemName: "small"}, xmlda.NewString("a"))
 	for _, returned := range []string{"false", "true"} { // "true": huge becomes so by a change
-		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
-			Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
-		huge := strings.Repeat("h", 9000)
-		if returned == "true" {
-			r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString("h"))
+		for _, buffering := range []string{"false", "true"} {
+			t.Run("ReturnValuesOnReply="+returned+"/EnableBuffering="+buffering, func(t *testing.T) {
+				clk, r := clocktest.New(testEpoch), newTestReader()
+				set := func(name, value string) {
+					r.Set(backend.ItemRef{ItemName: name}, xmlda.NewString(value))
+				}
+				huge := strings.Repeat("h", 9000)
+				set("small", "a")
+				set("huge", huge)
+				if returned == "true" {
+					set("huge", "h")
+				}
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+					Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
+				subscribe := func(items string) string {
+					return decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="`+returned+`"`,
+						`<ItemList EnableBuffering="`+buffering+`">`+items+`</ItemList>`))).ServerSubHandle
+				}
+				handle := subscribe(`<Items ItemName="huge"/><Items ItemName="small"/>`)
+				other := subscribe(`<Items ItemName="small"/>`)
+				set("huge", huge)
+				for n, small := range []string{"b", "c", "d", ""} {
+					if small != "" {
+						set("small", small)
+					}
+					clk.Advance(time.Second)
+					if returned == "false" && small != "" {
+						want := small
+						if n == 0 && buffering == "true" {
+							want = "ab"
+						}
+						if s := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))); s != want {
+							t.Errorf("next to the huge value: got %q, want %q", s, want)
+						}
+						continue
+					}
+					if f := decodeFault(t, postSOAP(t, h, refreshBody("false", handle))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+						t.Errorf("with the huge value: %+v, want E_OUTOFMEMORY", f)
+					}
+				}
+				if s := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", other)))); !strings.HasSuffix(s, "d") {
+					t.Errorf("the other subscription got %q", s)
+				}
+				set("huge", "i")
+				clk.Advance(time.Second)
+				want := map[string]string{"false/false": "i", "false/true": "!i", "true/false": "id",
+					"true/true": "!ibcd"}[returned+"/"+buffering] // "!": the item says that a change is missing
+				got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))
+				if s := texts(t, got); s != want {
+					t.Errorf("got %q, want %q", s, want)
+				}
+				if got.DataBufferOverflow != (buffering == "true") {
+					t.Errorf("DataBufferOverflow is %v", got.DataBufferOverflow)
+				}
+			})
 		}
-		handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="`+returned+`"`,
-			`<ItemList><Items ItemName="huge"/><Items ItemName="small"/></ItemList>`))).ServerSubHandle
-		r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString(huge))
-		for _, small := range []string{"b", "c", "d"} {
-			r.Set(backend.ItemRef{ItemName: "small"}, xmlda.NewString(small))
-			clk.Advance(time.Second)
-			if f := decodeFault(t, postSOAP(t, h, refreshBody("false", handle))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
-				t.Errorf("ReturnValuesOnReply=%s, with the huge value: %+v, want E_OUTOFMEMORY", returned, f)
+	}
+}
+
+// TestHandlePolledRefresh_OversizeEntryDoesNotBlock: a buffered value that is too
+// large for any reply goes as soon as its item has another one. It stayed the
+// oldest, which goes first of an item that waits, and so the first in line, until
+// its buffer overflowed; if the item did not change that often, for ever.
+func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
+	const items, refreshes = 6, 200
+	for name, tc := range map[string]struct {
+		oversize, last int // the steps at which item 2 is too large, and all change for the last time
+	}{
+		"as the first value":       {0, 0},
+		"as a change, in the line": {20, 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk, r := clocktest.New(testEpoch), newTestReader()
+			change := func(step int) {
+				for i := range items {
+					size := 900
+					if i == 2 && step == tc.oversize {
+						size = 9000
+					}
+					if step <= tc.last || i == 2 && step == tc.oversize+1 {
+						r.Set(backend.ItemRef{ItemName: fmt.Sprint(i)}, xmlda.NewString(fmt.Sprintf("%0*d", size, step)))
+					}
+				}
 			}
-		}
-		r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString("i"))
-		clk.Advance(time.Second)
-		if s := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))); s != "id" {
-			t.Errorf("ReturnValuesOnReply=%s: got %q, want both present values", returned, s)
-		}
+			var list strings.Builder
+			for i := range items {
+				fmt.Fprintf(&list, `<Items ItemName="%d" ClientItemHandle="%d"/>`, i, i)
+			}
+			change(0)
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+				Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
+			handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
+				`<ItemList EnableBuffering="true">`+list.String()+`</ItemList>`))).ServerSubHandle
+			faults, overflows := 0, 0
+			var marked, got, want [items][]int
+			for step := range refreshes {
+				resp := postSOAP(t, h, refreshBody("false", handle))
+				raw := readBody(t, resp)
+				if strings.Contains(raw, "E_OUTOFMEMORY") {
+					faults++
+				} else {
+					res := decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+					marks := 0
+					for _, l := range res.RItemList {
+						for _, it := range l.Items {
+							i, _ := strconv.Atoi(it.ClientItemHandle)
+							s, _ := it.Value.String()
+							v, _ := strconv.Atoi(s)
+							got[i] = append(got[i], v)
+							if it.ResultID == xmlda.SuccessDataQueueOverflow {
+								marked[i] = append(marked[i], v)
+								marks++
+							}
+						}
+					}
+					if res.DataBufferOverflow != (marks > 0) {
+						t.Errorf("refresh %d: DataBufferOverflow is %v, but %d items say so", step, res.DataBufferOverflow, marks)
+					}
+					if res.DataBufferOverflow {
+						overflows++
+					}
+				}
+				change(step + 1)
+				clk.Advance(time.Second)
+			}
+			if faults > 0 || overflows != 1 {
+				t.Errorf("%d faults, want none; an overflow in %d replies, want 1", faults, overflows)
+			}
+			for i := range items {
+				for v := range tc.last + 1 {
+					if i != 2 || v != tc.oversize {
+						want[i] = append(want[i], v)
+					}
+				}
+			}
+			want[2] = append(want[2], tc.oversize+1)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got  %v\nwant %v", got, want)
+			}
+			if want := [items][]int{2: {tc.oversize + 1}}; !reflect.DeepEqual(marked, want) {
+				t.Errorf("S_DATAQUEUEOVERFLOW at %v, want %v", marked, want)
+			}
+		})
 	}
 }

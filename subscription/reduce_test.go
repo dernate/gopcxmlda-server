@@ -239,3 +239,170 @@ func TestReduce_WaitingItemsTakeTurns(t *testing.T) {
 		t.Errorf("got %s, want %s", s, want)
 	}
 }
+
+// TestReduce_EveryLossIsReportedOnce polls items of which some are buffered and
+// some have values that are too large for any reply, now and then, as the server
+// does: once with the room there is, and once without any. Replies are lost or
+// turn out to be faults, buffers and the budget overflow. Of a buffered item, an
+// entry says that changes are missing if and only if some are, just before it,
+// and the reply says so with it. Nothing comes twice or out of order, every item
+// ends up with its latest value, no slot of the budget is lost, and an item with
+// something to report gets an entry in one of as many replies as there are items,
+// unless its value is too large.
+func TestReduce_EveryLossIsReportedOnce(t *testing.T) {
+	const items, room = 5, 6
+	marks, faults, oversize, reduced := 0, 0, 0, 0
+	for seed := range int64(500) {
+		rng := rand.New(rand.NewSource(seed))
+		r, clk := newFakeReader(), clocktest.New(testEpoch)
+		m := newTestManager(r, clk, Config{ReapInterval: 1000 * time.Hour,
+			MaxBufferedSamplesPerItem: []int{3, 100}[rng.Intn(2)], MaxTotalBufferedSamples: []int{4, 1000}[rng.Intn(2)]})
+		// A value is ten times its number, plus its size.
+		var number, last, waited [items]int32
+		var buffered, tooLarge [items]bool
+		set := func(i int, size int32) {
+			number[i]++
+			r.Set(backend.ItemRef{ItemName: fmt.Sprint(i)}, xmlda.NewInt32(number[i]*10+size))
+		}
+		change := func(i int) {
+			size := 1 + rng.Int31n(2)
+			if rng.Intn(8) == 0 {
+				size = room + 1 + rng.Int31n(2)
+				oversize++
+			}
+			set(i, size)
+			tooLarge[i] = size > room
+		}
+		var handles []Handle
+		for _, own := range [][]int{{0, 1, 2}, {3, 4}} {
+			var reqs []CreateItemRequest
+			for _, i := range own {
+				change(i)
+				buffered[i] = rng.Intn(4) > 0
+				reqs = append(reqs, CreateItemRequest{Ref: backend.ItemRef{ItemName: fmt.Sprint(i)}, RequestedSamplingRate: time.Second, EnableBuffering: buffered[i]})
+			}
+			res, err := m.Create(context.Background(), CreateRequest{Items: reqs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handles = append(handles, res.Handle)
+		}
+		refresh := func(all, lost bool) {
+			size := func(e RefreshItemResult) int64 {
+				v, _ := e.Sample.Value.Int32()
+				return int64(v % 10)
+			}
+			_ = m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: handles, ReturnAllItems: all}, func(res *RefreshResult) error {
+				total := func() (n int64) {
+					for _, s := range res.Subscriptions {
+						for _, e := range s.Items {
+							n += size(e)
+						}
+					}
+					return n
+				}
+				for _, room := range []int64{room, 0} {
+					if total() > 6 && res.Reduce(room, size) {
+						reduced++
+					}
+				}
+				if total() > room {
+					faults++
+					return ErrFaulted
+				}
+				if lost {
+					return errLost
+				}
+				marked := false
+				var got [items]bool
+				for _, s := range res.Subscriptions {
+					for _, e := range s.Items {
+						i, _ := strconv.Atoi(e.Ref.ItemName)
+						v, _ := e.Sample.Value.Int32()
+						v /= 10
+						if v < last[i] || v == last[i] && !all {
+							t.Errorf("seed %d, item %d: %d after %d", seed, i, v, last[i])
+						}
+						mark := e.ResultID == xmlda.SuccessDataQueueOverflow
+						if missing := v > last[i]+1; buffered[i] && mark != missing {
+							t.Errorf("seed %d, item %d: %d after %d, marked: %v", seed, i, v, last[i], mark)
+						}
+						if mark {
+							marks++
+						}
+						marked = marked || mark
+						last[i], got[i] = v, true
+					}
+				}
+				if res.DataBufferOverflow != marked {
+					t.Errorf("seed %d: DataBufferOverflow is %v, an item says so: %v", seed, res.DataBufferOverflow, marked)
+				}
+				for i := range items {
+					waited[i]++
+					if got[i] || last[i] == number[i] || tooLarge[i] {
+						waited[i] = 0
+					}
+					if waited[i] >= items {
+						t.Errorf("seed %d, item %d: waited for %d replies", seed, i, waited[i])
+					}
+				}
+				return nil
+			})
+		}
+		for range 60 {
+			for i := range items {
+				if rng.Intn(3) == 0 {
+					change(i)
+				}
+			}
+			clk.Advance(time.Second)
+			if rng.Intn(3) > 0 {
+				refresh(rng.Intn(12) == 0, rng.Intn(5) == 0)
+			}
+		}
+		for i := range items {
+			set(i, 1)
+			tooLarge[i] = false
+		}
+		clk.Advance(time.Second)
+		for range 200 {
+			refresh(false, false)
+		}
+		if last != number {
+			t.Errorf("seed %d: the client has %v, want %v", seed, last, number)
+		}
+		if n := m.budget.count(); n != 0 {
+			t.Errorf("seed %d: %d budget slots are still taken", seed, n)
+		}
+		shutdownManager(t, m)
+		if t.Failed() {
+			return
+		}
+	}
+	if marks == 0 || faults == 0 || reduced == 0 {
+		t.Error("nothing was tested")
+	}
+	t.Logf("%d oversize values, %d faults, %d reductions, %d marks", oversize, faults, reduced, marks)
+}
+
+// TestReduce_WithoutRoomNothingIsTooLarge: the second attempt of the server has
+// no room to give. It says nothing about the size of an entry, and must not cost
+// an item that waits all but its last one.
+func TestReduce_WithoutRoomNothingIsTooLarge(t *testing.T) {
+	a, b := &itemState{}, &itemState{}
+	entry := func(it *itemState, since uint64) RefreshItemResult {
+		return RefreshItemResult{item: it, waitsSince: since}
+	}
+	res := RefreshResult{Subscriptions: []RefreshSubscriptionResult{{Items: []RefreshItemResult{
+		entry(a, 2), entry(a, 2), entry(b, 1), entry(b, 1), entry(b, 1)}}},
+		sending: []sendingItem{{it: a, updates: make([]update, 2)}, {it: b, updates: make([]update, 3)}}}
+	if !res.Reduce(0, func(RefreshItemResult) int64 { return 1 }) {
+		t.Fatal("nothing was left out")
+	}
+	if got := res.Subscriptions[0].Items; len(got) != 1 || got[0].item != b || !got[0].ResultID.IsZero() {
+		t.Errorf("got %+v, want the first entry of the item that has waited longest", got)
+	}
+	if res.purged != 0 || res.DataBufferOverflow || res.sending[0].later != 2 || res.sending[1].later != 2 {
+		t.Errorf("%d entries are lost, overflow %v, %+v", res.purged, res.DataBufferOverflow, res.sending)
+	}
+}

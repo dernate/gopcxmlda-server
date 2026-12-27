@@ -116,10 +116,10 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // go before all else then, for which changes of other items may have to wait
 // (subscription.RefreshResult.Reduce). Only if not even that fits is there a
 // fault, and the changes stay available to a refresh that asks for less. One
-// value that is too large for a reply of its own, be it a first one or a change,
-// is therefore a fault at every refresh until the item has another. The same goes for all the
-// changes if it is other requests that leave no memory: that is over soon,
-// and no reason to give up any.
+// change that is too large for a reply of its own is therefore a fault at every
+// refresh, for all items in it, until the item has another value; what waits lets
+// the other items go ahead, and is one if there is nothing else. The same goes for all the changes if it is other requests that leave
+// no memory: that is over soon, and no reason to give up any.
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
 	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
