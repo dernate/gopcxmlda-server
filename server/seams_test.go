@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -124,5 +126,49 @@ func TestClientTexts_HaveNoPackageNames(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestWrite_UnknownOutcomeIsSaid: if the backend panics, or its results
+// cannot be told apart, nobody knows what was written. That is the same
+// uncertainty as after a timeout, and the client needs the same hint.
+func TestWrite_UnknownOutcomeIsSaid(t *testing.T) {
+	for name, tc := range map[string]struct {
+		write funcWriter
+		fault bool
+	}{
+		"panic": {func(context.Context, []backend.WriteRequestItem) (writeResults, error) { panic("half way through") }, true},
+		"one result too few": {func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+			return make(writeResults, len(items)-1), nil
+		}, false},
+	} {
+		for _, timeout := range []string{"", "BackendTimeout"} {
+			t.Run(name+timeout, func(t *testing.T) {
+				be, _, _ := newRWBackend(t)
+				be.Writer = tc.write
+				cfg := Config{BackendTimeout: -1}
+				if timeout != "" {
+					cfg.BackendTimeout = eventually
+				}
+				h := newTestHandler(t, be, cfg, clock.Real{})
+				metrics, log := newCauseMetrics(), &recordingLogger{}
+				h.metrics, h.log = metrics, log
+				raw := readBody(t, postSOAP(t, h, writeBody("true", diagOptions, writeItem("A", intValue)+writeItem("B", intValue))))
+				if !strings.Contains(raw, "E_FAIL") || !strings.Contains(raw, writeOutcomeUnknown) || strings.Contains(raw, "half way") {
+					t.Errorf("want E_FAIL and the hint: %s", raw)
+				}
+				if tc.fault {
+					if n := metrics.count("Write:panic"); n != 1 || !strings.Contains(strings.Join(log.Lines(), "\n"), "half way through") {
+						t.Errorf("the panic was counted %d times, want 1; log %s", n, strconv.Quote(strings.Join(log.Lines(), "\n")))
+					}
+					return
+				}
+				for _, iv := range decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items {
+					if iv.ResultID != xmlda.ErrFail || !strings.Contains(deref(iv.DiagnosticInfo), "may or may not have been written") {
+						t.Errorf("item %+v, want E_FAIL and the hint", iv)
+					}
+				}
+			})
+		}
 	}
 }

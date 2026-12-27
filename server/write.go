@@ -12,9 +12,9 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// What the client is told of items that were not reported on in time. It is
-// part of the text of E_TIMEDOUT, which a client gets unless it declines
-// error texts, while DiagnosticInfo has to be asked for: one that takes the
+// What the client is told of items the backend has not reported on, in time
+// or in a way that can be used. It is part of the text of E_TIMEDOUT or
+// E_FAIL, which a client gets unless it declines error texts, while DiagnosticInfo has to be asked for: one that takes the
 // code alone for "not written" would write a second time.
 const (
 	writeOutcomeUnknown = "The items may or may not have been written; read them to find out."
@@ -181,39 +181,46 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		// during the call, the device may have been written to, now or even
 		// after this reply, because a call cannot be taken back; the client
 		// has to read the item to find out. The same is unknown if one of
-		// the server's own timeouts ended the call, or the backend gave up.
-		// Then "the whole request will fail" (p.34), and the fault says it.
+		// the server's own timeouts ended the call, or the backend gave up
+		// or panicked. Then "the whole request will fail" (p.34), and the fault says it.
 		switch {
 		case len(writeItems) == 0:
 		case requestDeadlineExpired(ctx):
-			reply.timedOut = writeNotStarted
+			reply.hintCode, reply.hint = xmlda.ErrTimedOut, writeNotStarted
 			for _, i := range origIdx {
 				results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrTimedOut,
 					DiagnosticInfo: "the RequestDeadline passed before the item could be written; it was not written"}
 			}
 		default:
-			backendResults, err := observeBackend(ctx, h.metrics, h.clk, "Write", h.cfg.BackendTimeout, func() ([]backend.Result[backend.WriteOutcome], error) {
-				return h.backend.Writer.Write(ctx, writeItems)
-			})
+			backendResults, err := h.writeRecovered(ctx, writeItems)
 			timedOut := err != nil && (requestDeadlineExpired(ctx) || backend.ErrorCodeFor(err) == xmlda.ErrTimedOut)
 			if timedOut {
 				h.log.Warn("time ran out while writing; whether the items were written is unknown",
 					"operation", "Write", "items", len(writeItems), "error", err.Error())
 			}
 			if err != nil && requestDeadlineExpired(ctx) {
-				reply.timedOut = writeOutcomeUnknown
+				reply.hintCode, reply.hint = xmlda.ErrTimedOut, writeOutcomeUnknown
 				backendResults = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: xmlda.ErrTimedOut,
 					DiagnosticInfo: "the RequestDeadline passed while the item was being written; it may or may not have been written"}}, len(writeItems))
 			} else if err != nil {
 				h.noteBackendFailure("Write", err)
 				f := backendErrorFault(err)
-				if timedOut {
+				switch {
+				case timedOut:
 					f.Text = "The write did not complete within the allowed time. " + writeOutcomeUnknown
+				case errors.Is(err, errBackendPanicked):
+					f.Text = "The write was interrupted by an internal error. " + writeOutcomeUnknown
 				}
 				writeFault(w, soapVersion(doc), f)
 				return
 			}
-			backendResults = checkedResults(h, "Write", backendResults, len(writeItems))
+			if len(backendResults) != len(writeItems) {
+				reply.hintCode, reply.hint = xmlda.ErrFail, writeOutcomeUnknown
+				backendResults = checkedResults(h, "Write", backendResults, len(writeItems))
+				for j := range backendResults {
+					backendResults[j].DiagnosticInfo = "the result of the write is not known; the item may or may not have been written"
+				}
+			}
 			for j, i := range origIdx {
 				results[i] = backendResults[j]
 			}
@@ -227,6 +234,20 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	reply.send(w, soapVersion(doc))
 }
 
+// writeRecovered calls Writer.Write and turns a panic into an error.
+// ServeHTTP would answer it with a fault that says nothing about the items.
+func (h *Handler) writeRecovered(ctx context.Context, items []backend.WriteRequestItem) (results []backend.Result[backend.WriteOutcome], err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			h.logPanic("Write", rec)
+			err = errBackendPanicked
+		}
+	}()
+	return observeBackend(ctx, h.metrics, h.clk, "Write", h.cfg.BackendTimeout, func() ([]backend.Result[backend.WriteOutcome], error) {
+		return h.backend.Writer.Write(ctx, items)
+	})
+}
+
 // writeReply assembles the response to a Write, several times if need be.
 type writeReply struct {
 	h    *Handler
@@ -237,8 +258,9 @@ type writeReply struct {
 	// is nil if none were asked for.
 	results []backend.Result[backend.WriteOutcome]
 	values  []writtenValue
-	// timedOut is what to add to the text of E_TIMEDOUT, if anything.
-	timedOut string
+	// hint is what to add to the text of hintCode, if anything.
+	hintCode xmlda.ErrorCode
+	hint     string
 	// withoutErrors is set where the Errors are not needed, which
 	// Config.ErrorText would be asked for.
 	withoutErrors bool
@@ -293,11 +315,11 @@ func (r writeReply) response() xmlda.WriteResponse {
 	if r.withoutErrors {
 		textOf = nil
 	}
-	if textOf != nil && r.timedOut != "" {
+	if textOf != nil && r.hint != "" {
 		plain := textOf
 		textOf = func(c xmlda.ErrorCode) string {
-			if c == xmlda.ErrTimedOut {
-				return plain(c) + " " + r.timedOut
+			if c == r.hintCode {
+				return plain(c) + " " + r.hint
 			}
 			return plain(c)
 		}
