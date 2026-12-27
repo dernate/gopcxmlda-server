@@ -168,8 +168,9 @@ type BrowseRequest struct {
 	// lifetime, and the address space it pointed into may have changed
 	// underneath it — so a cursor used as an index, an offset, a key or a
 	// path must be range-checked and existence-checked like any other
-	// client-supplied value. Return an error (or an empty page) for a
-	// cursor that no longer makes sense; never dereference it blindly.
+	// client-supplied value. For a cursor that no longer makes sense return
+	// a BackendError with xmlda.ErrInvalidContinuationPoint, not an empty
+	// page, which would tell the client that it has seen everything.
 	ContinuationPoint    string
 	MaxElementsReturned  int
 	Filter               xmlda.BrowseFilter
@@ -203,7 +204,13 @@ type BrowseResult struct {
 	MoreElements      bool
 }
 
-// Browser browses the address space.
+// Browser browses the address space, one level at a time.
+//
+// If Ref is no part of the address space, or the backend cannot use the
+// continuation point or a filter, that is an error with the code for it; see
+// BackendError. An empty result says something else: "If the level … is
+// valid, but does not have any children, then the Browse will succeed" (§3.8.2,
+// p.73), as it does if the filters leave nothing.
 type Browser interface {
 	Browse(ctx context.Context, req BrowseRequest) (BrowseResult, error)
 }
@@ -255,29 +262,37 @@ type WatchRequest struct {
 	Deadband float64
 }
 
-// ChangeEvent is one pushed change from a ChangeNotifier. Err, if
-// non-nil, means this specific item's watch broke: the subscription
-// manager logs a warning and records the mapped condition
-// (ErrorCodeFor(Err)) as that item's ResultID, which the client sees on
-// its next SubscriptionPolledRefresh. It does NOT stop watching the item
-// and does not fall back to polling it individually — this subscription
-// remains push-mode overall, and any later event for the same Ref is
-// applied normally. That is what makes recovery possible: send a normal
-// event (Err nil) once the item is readable again and the client is told
-// it is healthy. An item that will never recover simply keeps reporting
-// its condition until the subscription is cancelled.
+// ChangeEvent is one pushed change from a ChangeNotifier.
+//
+// ResultID means what Result.ResultID means for an item that is read:
+//
+//   - zero: Sample is the item's new state.
+//   - an S_ code, such as a vendor's own: the same, and the client gets the
+//     code with the value, which "is useful" then (§2.6, p.21).
+//   - an E_ code: the item cannot be read at present. Sample is ignored, and
+//     the client gets the code instead of a value.
+//
+// Each event stands for itself: the next one for the same Ref replaces the
+// condition along with the value. So an item recovers with an event that has
+// a Sample and no E_ code; one that never does keeps reporting its condition
+// until the subscription is cancelled. Neither ends the watch or makes the
+// server poll the item.
 //
 // If the backend's watch is broken more broadly rather than for just one
 // item, close the whole channel instead (see ChangeNotifier.WatchItems)
 // to trigger the subscription-wide poll-mode fallback.
 type ChangeEvent struct {
-	Ref    ItemRef
-	Sample ItemSample
-	Err    error
+	Ref      ItemRef
+	Sample   ItemSample
+	ResultID xmlda.ErrorCode
+	// Err is the cause of a failure, for the server's log. An event with
+	// Err is a failure whatever ResultID says: unless that is an E_ code,
+	// the client gets ErrorCodeFor(Err).
+	Err error
 	// DiagnosticInfo is optional per-item diagnostic text for this event,
 	// reported to a client that asked for RequestOptions.
 	// ReturnDiagnosticInfo — the push-mode counterpart of
-	// Result.DiagnosticInfo. Most useful alongside Err.
+	// Result.DiagnosticInfo. Most useful alongside an E_ code.
 	DiagnosticInfo string
 }
 
@@ -338,82 +353,64 @@ type ChangeNotifier interface {
 	WatchItems(ctx context.Context, items []WatchRequest) (<-chan ChangeEvent, error)
 }
 
-// FaultCode is a small, backend-facing vocabulary for signaling a
-// whole-operation failure precisely, via BackendError. Most backends
-// never need this — see docs/architecture/decisions/005-backend-error-mapping.md.
-type FaultCode string
-
-// Standard FaultCode values.
-const (
-	FaultBusy         FaultCode = "busy"
-	FaultAccessDenied FaultCode = "access_denied"
-	FaultServerState  FaultCode = "server_state"
-	FaultOutOfMemory  FaultCode = "out_of_memory"
-	FaultTimedOut     FaultCode = "timed_out"
-	FaultNotSupported FaultCode = "not_supported"
-)
-
-// ErrorCode maps fc to the xmlda.ErrorCode it denotes. An unrecognized
-// FaultCode maps to E_FAIL.
-func (fc FaultCode) ErrorCode() xmlda.ErrorCode {
-	switch fc {
-	case FaultBusy:
-		return xmlda.ErrBusy
-	case FaultAccessDenied:
-		return xmlda.ErrAccessDenied
-	case FaultServerState:
-		return xmlda.ErrServerState
-	case FaultOutOfMemory:
-		return xmlda.ErrOutOfMemory
-	case FaultTimedOut:
-		return xmlda.ErrTimedOut
-	case FaultNotSupported:
-		return xmlda.ErrNotSupported
-	default:
-		return xmlda.ErrFail
-	}
-}
-
-// ErrorCodeFor maps an arbitrary error from a backend call to the
-// xmlda.ErrorCode it should be reported as (ADR-005): an opt-in
-// *BackendError is honored precisely, context.DeadlineExceeded becomes
-// E_TIMEDOUT, and anything else becomes E_FAIL. It is the single mapping
-// used both for whole-operation SOAP faults (server layer) and for the
-// per-item ResultID of an asynchronously-failing subscribed item
-// (subscription layer), so the two can never drift apart.
-func ErrorCodeFor(err error) xmlda.ErrorCode {
-	var be *BackendError
-	if errors.As(err, &be) {
-		return be.Fault.ErrorCode()
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return xmlda.ErrTimedOut
-	}
-	return xmlda.ErrFail
-}
-
-// BackendError lets a backend precisely signal a whole-operation failure
-// (e.g. busy/access-denied) instead of relying on the server's
-// deterministic default mapping (context.DeadlineExceeded → E_TIMEDOUT,
-// else E_FAIL). The server layer checks for this via errors.As before
-// falling back to the default.
+// BackendError is an error that says what the client is told. Return it from
+// a backend method, as it is or wrapped, if the whole call failed for a
+// reason the specification or the vendor has a code for:
+//
+//	return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+//
+// The client gets a SOAP fault with Code and the text for it, never Err,
+// which goes to the server's log alone. Any other error becomes E_TIMEDOUT
+// if it is context.DeadlineExceeded, and otherwise E_FAIL. The
+// specification names these codes, besides E_FAIL, E_OUTOFMEMORY,
+// E_SERVERSTATE and E_TIMEDOUT, which fit every operation:
+//
+//   - Browse (§3.8.2, p.74): E_INVALIDCONTINUATIONPOINT, E_INVALIDFILTER,
+//     E_INVALIDITEMNAME, E_INVALIDITEMPATH, E_UNKNOWNITEMNAME,
+//     E_UNKNOWNITEMPATH.
+//   - GetProperties, Read, Write: none. What is wrong with one item belongs
+//     in that item's Result.ResultID; an error would take the results of
+//     all others away.
 type BackendError struct {
-	Fault FaultCode
-	Err   error
+	// Code is a critical code, one of xmlda's or the vendor's own, which
+	// "must be qualified with a vendor-specific namespace" (§3.1.9, p.38)
+	// and begins with "E_" as well. If it is missing or does not begin so,
+	// the client gets E_FAIL: an error has no value that an S_ code could be
+	// about. S_ codes go into Result.ResultID, Property.ResultID or
+	// ChangeEvent.ResultID, next to the value.
+	Code xmlda.ErrorCode
+	// Err is the cause. It may be nil.
+	Err error
 }
 
-// Error implements the error interface. Safe to call even if Err was left
-// nil (e.g. a backend author set Fault but forgot Err) — falls back to a
-// message derived from Fault rather than panicking on the nil dereference.
+// Error implements the error interface.
 func (e *BackendError) Error() string {
 	if e.Err == nil {
-		return "backend: " + string(e.Fault)
+		return "backend: " + ErrorCodeFor(e).Local
 	}
 	return e.Err.Error()
 }
 
 // Unwrap supports errors.Is/errors.As against the wrapped error.
 func (e *BackendError) Unwrap() error { return e.Err }
+
+// ErrorCodeFor maps an error from a backend call to the xmlda.ErrorCode it is
+// reported as (ADR-005); BackendError says how. It is the single mapping used
+// both for whole-operation SOAP faults (server layer) and for the per-item
+// ResultID of an asynchronously-failing subscribed item (subscription
+// layer), so the two can never drift apart.
+func ErrorCodeFor(err error) xmlda.ErrorCode {
+	var be *BackendError
+	switch {
+	case errors.As(err, &be):
+		if be.Code.IsError() {
+			return be.Code
+		}
+	case errors.Is(err, context.DeadlineExceeded):
+		return xmlda.ErrTimedOut
+	}
+	return xmlda.ErrFail
+}
 
 // Backend composes the capabilities an application's data source
 // implements. Status and Reader are required; Writer, Browser, and

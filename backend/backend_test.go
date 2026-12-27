@@ -84,7 +84,7 @@ func TestChangeNotifier_DetectedViaTypeAssertion(t *testing.T) {
 
 func TestBackendError_ErrorAndUnwrap(t *testing.T) {
 	inner := errors.New("connection refused")
-	be := &BackendError{Fault: FaultBusy, Err: inner}
+	be := &BackendError{Code: xmlda.ErrBusy, Err: inner}
 	if be.Error() != inner.Error() {
 		t.Fatalf("got %q, want %q", be.Error(), inner.Error())
 	}
@@ -92,17 +92,17 @@ func TestBackendError_ErrorAndUnwrap(t *testing.T) {
 		t.Fatalf("expected errors.Is to see through BackendError via Unwrap")
 	}
 	var target *BackendError
-	if !errors.As(be, &target) || target.Fault != FaultBusy {
+	if !errors.As(be, &target) || target.Code != xmlda.ErrBusy {
 		t.Fatalf("expected errors.As to recover the BackendError, got %+v", target)
 	}
 }
 
 // TestBackendError_NilErr_DoesNotPanic is a regression test: a backend
-// author setting Fault but forgetting Err (an easy mistake, since Fault
+// author setting Code but forgetting Err (an easy mistake, since Code
 // is the field that carries the interesting semantic content) must get a
 // usable message, not a nil-pointer-dereference panic.
 func TestBackendError_NilErr_DoesNotPanic(t *testing.T) {
-	be := &BackendError{Fault: FaultBusy}
+	be := &BackendError{Code: xmlda.ErrBusy}
 	got := be.Error()
 	if got == "" {
 		t.Fatalf("expected a non-empty error message")

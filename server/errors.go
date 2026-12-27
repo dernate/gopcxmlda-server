@@ -45,6 +45,35 @@ func backendErrorFault(err error) *soap.Fault {
 // so the log is where the cause can be found, and the only place.
 func (h *Handler) backendFailed(w http.ResponseWriter, version soap.Version, opName string, err error) {
 	h.noteBackendFailure(opName, err)
+	code := backend.ErrorCodeFor(err)
+	h.noteCode(code)
+	h.logAlteredCode("fault code", opName, code)
+	writeFault(w, version, backendErrorFault(err))
+}
+
+// browseRefusals are the codes a backend answers a Browse with that names
+// something it does not have or cannot use (§3.8.2, p.74), with the reason
+// that telemetry.Metrics gets.
+var browseRefusals = map[xmlda.ErrorCode]string{
+	xmlda.ErrInvalidContinuationPoint: "invalid_continuation_point",
+	xmlda.ErrInvalidFilter:            "invalid_filter",
+	xmlda.ErrInvalidItemName:          "invalid_item",
+	xmlda.ErrInvalidItemPath:          "invalid_item",
+	xmlda.ErrUnknownItemName:          "unknown_item",
+	xmlda.ErrUnknownItemPath:          "unknown_item",
+}
+
+// browseFailed is backendFailed for Browse, whose errors include those of the
+// client. They are no problem of this server, and a client can cause any
+// number of them.
+func (h *Handler) browseFailed(w http.ResponseWriter, version soap.Version, err error) {
+	reason, ok := browseRefusals[backend.ErrorCodeFor(err)]
+	if !ok {
+		h.backendFailed(w, version, "Browse", err)
+		return
+	}
+	h.log.Debug("the backend refused a Browse", "reason", reason, "error", err.Error())
+	h.metrics.IncRequestError("Browse", reason)
 	writeFault(w, version, backendErrorFault(err))
 }
 

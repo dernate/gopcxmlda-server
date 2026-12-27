@@ -91,12 +91,12 @@ func TestHandleGetProperties_RequestReachesTheBackend(t *testing.T) {
 // TestHandleGetProperties_BackendErrors: the faults of §3.9.2 (p.79) a
 // backend can cause.
 func TestHandleGetProperties_BackendErrors(t *testing.T) {
-	for fault, want := range map[backend.FaultCode]string{"": "E_FAIL", backend.FaultOutOfMemory: "E_OUTOFMEMORY",
-		backend.FaultServerState: "E_SERVERSTATE", backend.FaultTimedOut: "E_TIMEDOUT"} {
-		f := failingBackend{&backend.BackendError{Fault: fault}}
+	for fault, want := range map[xmlda.ErrorCode]string{{}: "E_FAIL", xmlda.ErrOutOfMemory: "E_OUTOFMEMORY",
+		xmlda.ErrServerState: "E_SERVERSTATE", xmlda.ErrTimedOut: "E_TIMEDOUT"} {
+		f := failingBackend{&backend.BackendError{Code: fault}}
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: f, Properties: f}, Config{}, nil)
 		if got := decodeFault(t, postSOAP(t, h, getPropertiesRequestBody("A"))); got == nil || got.Code.Local != want {
-			t.Errorf("%q: got %+v, want %s", fault, got, want)
+			t.Errorf("%v: got %+v, want %s", fault, got, want)
 		}
 	}
 }

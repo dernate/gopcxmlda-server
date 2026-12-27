@@ -313,8 +313,16 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
 	parent := req.Ref.ItemName
 	b.mu.RLock()
-	children := append([]string(nil), b.tree[parent]...)
+	level, isBranch := b.tree[parent]
+	children := append([]string(nil), level...)
+	_, isItem := b.items[req.Ref]
 	b.mu.RUnlock()
+	switch {
+	case req.Ref.ItemPath != "":
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemPath}
+	case !isBranch && !isItem:
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+	}
 
 	var candidates []backend.BrowseElement
 	for _, name := range children {
@@ -331,7 +339,7 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		if req.Filter == xmlda.BrowseFilterItem && !isItem {
 			continue
 		}
-		if req.Filter == xmlda.BrowseFilterBranch && !hasChildren {
+		if req.Filter == xmlda.BrowseFilterBranch && isItem && !hasChildren {
 			continue
 		}
 
@@ -355,7 +363,8 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 	if req.ContinuationPoint != "" {
 		n, err := strconv.Atoi(req.ContinuationPoint)
 		if err != nil || n < 0 || n > len(candidates) {
-			return backend.BrowseResult{}, fmt.Errorf("plantbackend: unusable continuation point %q", req.ContinuationPoint)
+			return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrInvalidContinuationPoint,
+				Err: fmt.Errorf("plantbackend: unusable continuation point %q", req.ContinuationPoint)}
 		}
 		offset = n
 	}

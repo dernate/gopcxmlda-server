@@ -32,6 +32,7 @@ package backendtest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -85,8 +86,10 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"WriteResultShape", testWriteResultShape},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity},
 		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
+		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel},
 		{"GetPropertiesResultShape", testGetPropertiesResultShape},
 		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone},
+		{"WatchEventsStandForThemselves", testWatchEvents},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -101,6 +104,40 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 func testValidate(t *testing.T, f Fixture) {
 	if err := f.Backend.Validate(); err != nil {
 		t.Fatalf("Backend.Validate: %v — Status and Reader are both required", err)
+	}
+}
+
+// checkCode checks the form of a result code (§3.1.9, p.38): "Vendors may
+// choose to create their own custom result codes, but these must be qualified
+// with a vendor-specific namespace", and "critical errors are prefixed with
+// 'E_' and none critical errors are prefixed with 'S_'". The server acts on
+// the prefix: it sends no value with an E_ code.
+func checkCode(t *testing.T, what string, code xmlda.ErrorCode) {
+	t.Helper()
+	switch {
+	case code.IsZero():
+	case !code.IsError() && !code.IsSuccess():
+		t.Errorf("%s is %q; a result code begins with E_ or S_", what, code.Local)
+	case code.Space == "":
+		t.Errorf("%s is %s without a namespace; a vendor's own code needs the vendor's, and the "+
+			"standard ones are variables of package xmlda", what, code.Local)
+	case code.Space == xmlda.Namespace && xmlda.StandardErrorText(code) == "":
+		t.Errorf("%s is %s in the OPC XML-DA namespace, which defines no such code; a vendor's own "+
+			"code needs the vendor's namespace", what, code.Local)
+	}
+}
+
+// checkFailure checks the code of a whole-operation error.
+func checkFailure(t *testing.T, what string, err error) {
+	t.Helper()
+	var be *backend.BackendError
+	if !errors.As(err, &be) {
+		return
+	}
+	checkCode(t, what+"'s BackendError.Code", be.Code)
+	if !be.Code.IsError() {
+		t.Errorf("%s returned a BackendError with the code %q. An error needs an E_ code; the client "+
+			"gets E_FAIL instead.", what, be.Code.Local)
 	}
 }
 
@@ -123,6 +160,7 @@ func testReadResultShape(t *testing.T, f Fixture) {
 			"so a shorter or longer slice mislabels every item after the discrepancy", len(got), len(items))
 	}
 	for i, r := range got {
+		checkCode(t, "Read's ResultID", r.ResultID)
 		if r.ResultID.IsError() {
 			t.Errorf("result %d for a readable item reports %v", i, r.ResultID)
 		}
@@ -147,6 +185,7 @@ func testReadUnknownItemIsPerItem(t *testing.T, f Fixture) {
 	if len(got) != 2 {
 		t.Fatalf("Read returned %d results for 2 items", len(got))
 	}
+	checkCode(t, "Read's ResultID for the unknown item", got[1].ResultID)
 	if !got[1].ResultID.IsError() {
 		t.Errorf("the unknown item reports ResultID %v, want an E_ code (E_UNKNOWNITEMNAME)", got[1].ResultID)
 	}
@@ -273,12 +312,23 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 // backend.BrowseRequest.ContinuationPoint: the framework authenticates the
 // token, which proves the server issued it — not that it is still
 // meaningful. A backend must range-check and existence-check it like any
-// other client-supplied value.
+// other client-supplied value, and say so if it cannot use it
+// (E_INVALIDCONTINUATIONPOINT, §3.8.2 p.74): an empty page tells the client
+// that it has seen everything, and the first page sends it round in circles.
+//
+// A backend that returns no cursor for a page of one element is taken not to
+// page. It never gets a cursor, so what it does with one does not matter.
 func testBrowseCursorIsUntrusted(t *testing.T, f Fixture) {
 	if f.Backend.Browser == nil {
 		t.Skip("Backend has no Browser")
 	}
-	for _, cursor := range []string{"", "../../etc/passwd", "999999999999999999", "\x00\xff", "not a cursor"} {
+	first, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{
+		Ref: f.BrowseRoot, MaxElementsReturned: 1, Filter: xmlda.BrowseFilterAll})
+	if err != nil {
+		t.Fatalf("Browse of Fixture.BrowseRoot: %v", err)
+	}
+	pages := first.ContinuationPoint != ""
+	for _, cursor := range []string{"../../etc/passwd", "999999999999999999", "\x00\xff", "not a cursor"} {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -292,8 +342,34 @@ func testBrowseCursorIsUntrusted(t *testing.T, f Fixture) {
 				ContinuationPoint: cursor,
 				Filter:            xmlda.BrowseFilterAll,
 			})
-			_ = err // an error (or an empty page) is the correct answer; a panic is not
+			if code := backend.ErrorCodeFor(err); pages && (err == nil || code != xmlda.ErrInvalidContinuationPoint) {
+				t.Errorf("Browse with the continuation point %q, which the backend never issued, returned the error %v; "+
+					"want a backend.BackendError with xmlda.ErrInvalidContinuationPoint", cursor, err)
+			}
 		}()
+	}
+}
+
+// testBrowseUnknownLevel checks that a level that does not exist is told from
+// one that is empty: §3.8.2 (p.73) has only a valid one succeed.
+func testBrowseUnknownLevel(t *testing.T, f Fixture) {
+	if f.Backend.Browser == nil {
+		t.Skip("Backend has no Browser")
+	}
+	if f.UnknownItem == (backend.ItemRef{}) {
+		t.Skip("Fixture.UnknownItem not set")
+	}
+	_, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{Ref: f.UnknownItem, Filter: xmlda.BrowseFilterAll})
+	if err == nil {
+		t.Fatal("Browse of a level that does not exist succeeded. The client takes that for a level without " +
+			"children; return a backend.BackendError with xmlda.ErrUnknownItemName.")
+	}
+	checkFailure(t, "Browse", err)
+	switch code := backend.ErrorCodeFor(err); code {
+	case xmlda.ErrUnknownItemName, xmlda.ErrUnknownItemPath, xmlda.ErrInvalidItemName, xmlda.ErrInvalidItemPath:
+	default:
+		t.Errorf("Browse of a level that does not exist fails with %s (%v); the client has to get the code that "+
+			"says so, for example a backend.BackendError with xmlda.ErrUnknownItemName", code.Local, err)
 	}
 }
 
@@ -313,7 +389,9 @@ func testGetPropertiesResultShape(t *testing.T, f Fixture) {
 		t.Fatalf("GetProperties returned %d results for %d requests", len(got), len(reqs))
 	}
 	for i, r := range got {
+		checkCode(t, "GetProperties' ResultID", r.ResultID)
 		for j, p := range r.Value {
+			checkCode(t, "a property's ResultID", p.ResultID)
 			if p.ResultID.IsError() {
 				continue
 			}
@@ -364,5 +442,63 @@ func testWatchClosesOnDone(t *testing.T, f Fixture) {
 				"backend.ChangeNotifier requires the backend to close it when ctx is done.")
 			return
 		}
+	}
+}
+
+// watchEventWait is how long testWatchEvents waits for an event.
+const watchEventWait = 2 * time.Second
+
+// testWatchEvents checks the events a backend sends of its own accord, or
+// because WritableItem is written: each is about a watched item and says what
+// its state is, either with a value or with an E_ code or an Err.
+func testWatchEvents(t *testing.T, f Fixture) {
+	cn, ok := f.Backend.Reader.(backend.ChangeNotifier)
+	if !ok {
+		t.Skip("Reader does not implement ChangeNotifier")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watched := []backend.WatchRequest{{Ref: f.ReadableItem, RequestedSamplingRate: 100 * time.Millisecond}}
+	write := f.Backend.Writer != nil && f.WritableItem != (backend.ItemRef{}) && f.WriteValue.IsValid()
+	if write && f.WritableItem != f.ReadableItem {
+		watched = append(watched, backend.WatchRequest{Ref: f.WritableItem, RequestedSamplingRate: 100 * time.Millisecond})
+	}
+	ch, err := cn.WatchItems(ctx, watched)
+	if err != nil {
+		t.Fatalf("WatchItems: %v", err)
+	}
+	if write {
+		if _, err := f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	select {
+	case ev, open := <-ch:
+		if !open {
+			t.Fatal("WatchItems' channel was closed although its context is not done; the subscription would " +
+				"be polled from then on")
+		}
+		checkEvent(t, ev, watched)
+	case <-time.After(watchEventWait):
+		t.Skipf("no event within %v; nothing to check", watchEventWait)
+	}
+}
+
+func checkEvent(t *testing.T, ev backend.ChangeEvent, watched []backend.WatchRequest) {
+	t.Helper()
+	if !slices.ContainsFunc(watched, func(w backend.WatchRequest) bool { return w.Ref == ev.Ref }) {
+		t.Errorf("the event is about %+v, which is not watched; Ref must be the one of the WatchRequest", ev.Ref)
+	}
+	checkCode(t, "ChangeEvent.ResultID", ev.ResultID)
+	if ev.Err != nil {
+		checkFailure(t, "ChangeEvent.Err", ev.Err)
+		if ev.ResultID.IsSuccess() {
+			t.Errorf("the event has an Err and the success code %s; the client gets it as a failure", ev.ResultID.Local)
+		}
+		return
+	}
+	if !ev.ResultID.IsError() && !ev.Sample.Value.IsValid() {
+		t.Error("the event has neither an error nor a value that was constructed. An S_ code comes with a value " +
+			"too; use an E_ code if there is none, or xmlda.NewNil and a bad quality.")
 	}
 }

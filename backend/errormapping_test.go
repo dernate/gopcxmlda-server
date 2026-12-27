@@ -29,14 +29,17 @@ func TestErrorCodeFor(t *testing.T) {
 			fmt.Errorf("reading tag: %w", context.DeadlineExceeded), xmlda.ErrTimedOut},
 		{"cancellation is not a timeout", context.Canceled, xmlda.ErrFail},
 		{"BackendError is honored precisely",
-			&backend.BackendError{Fault: backend.FaultAccessDenied}, xmlda.ErrAccessDenied},
+			&backend.BackendError{Code: xmlda.ErrAccessDenied}, xmlda.ErrAccessDenied},
 		{"wrapped BackendError is still honored",
-			fmt.Errorf("layer: %w", &backend.BackendError{Fault: backend.FaultBusy}), xmlda.ErrBusy},
+			fmt.Errorf("layer: %w", &backend.BackendError{Code: xmlda.ErrBusy}), xmlda.ErrBusy},
 		{"BackendError wins over the deadline it wraps",
-			&backend.BackendError{Fault: backend.FaultServerState, Err: context.DeadlineExceeded},
+			&backend.BackendError{Code: xmlda.ErrServerState, Err: context.DeadlineExceeded},
 			xmlda.ErrServerState},
-		{"unknown FaultCode falls back to E_FAIL",
-			&backend.BackendError{Fault: backend.FaultCode("nonsense")}, xmlda.ErrFail},
+		{"a vendor's code is kept", &backend.BackendError{Code: vendorCode("E_BUS_OFF")}, vendorCode("E_BUS_OFF")},
+		{"no code falls back to E_FAIL", &backend.BackendError{}, xmlda.ErrFail},
+		{"no code hides the deadline it wraps", &backend.BackendError{Err: context.DeadlineExceeded}, xmlda.ErrFail},
+		{"a success code is no failure", &backend.BackendError{Code: xmlda.SuccessClamp}, xmlda.ErrFail},
+		{"neither is a code without prefix", &backend.BackendError{Code: vendorCode("BUS_OFF")}, xmlda.ErrFail},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := backend.ErrorCodeFor(tc.err); got != tc.want {
@@ -46,29 +49,16 @@ func TestErrorCodeFor(t *testing.T) {
 	}
 }
 
-func TestFaultCode_ErrorCode(t *testing.T) {
-	for fc, want := range map[backend.FaultCode]xmlda.ErrorCode{
-		backend.FaultBusy:         xmlda.ErrBusy,
-		backend.FaultAccessDenied: xmlda.ErrAccessDenied,
-		backend.FaultServerState:  xmlda.ErrServerState,
-		backend.FaultOutOfMemory:  xmlda.ErrOutOfMemory,
-		backend.FaultTimedOut:     xmlda.ErrTimedOut,
-		backend.FaultNotSupported: xmlda.ErrNotSupported,
-		backend.FaultCode(""):     xmlda.ErrFail,
-		backend.FaultCode("???"):  xmlda.ErrFail,
-	} {
-		if got := fc.ErrorCode(); got != want {
-			t.Errorf("FaultCode(%q).ErrorCode() = %v, want %v", fc, got, want)
-		}
-	}
+func vendorCode(local string) xmlda.ErrorCode {
+	return xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:vendor", Local: local}}
 }
 
 // TestBackendError_SurvivesAForgottenErr pins the one thing a backend
-// author gets wrong by accident: setting Fault and leaving Err nil. The
+// author gets wrong by accident: setting Code and leaving Err nil. The
 // type must not panic on the nil dereference, because the message is
 // produced on the error path of a request that has already gone wrong.
 func TestBackendError_SurvivesAForgottenErr(t *testing.T) {
-	e := &backend.BackendError{Fault: backend.FaultBusy}
+	e := &backend.BackendError{Code: xmlda.ErrBusy}
 	if got := e.Error(); got == "" {
 		t.Error("Error() on a BackendError with no wrapped error produced an empty message")
 	}
@@ -80,7 +70,7 @@ func TestBackendError_SurvivesAForgottenErr(t *testing.T) {
 	}
 
 	inner := errors.New("device offline")
-	wrapped := &backend.BackendError{Fault: backend.FaultTimedOut, Err: inner}
+	wrapped := &backend.BackendError{Code: xmlda.ErrTimedOut, Err: inner}
 	if wrapped.Error() != inner.Error() {
 		t.Errorf("Error() = %q, want the wrapped error's own message", wrapped.Error())
 	}

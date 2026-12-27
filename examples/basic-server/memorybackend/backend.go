@@ -305,15 +305,15 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 }
 
 // browseFilterMatches implements REQ-BROWSE-004's IsItem/HasChildren
-// truth table for xmlda.BrowseFilter: "item" keeps only actionable items,
-// "branch" keeps only elements with children, "all" (or unset) keeps
-// everything.
+// truth table for xmlda.BrowseFilter (§3.8.1, p.71): "item" keeps only
+// actionable items, "branch" what is no mere item, an empty branch included,
+// and "all" (or unset) everything.
 func browseFilterMatches(filter xmlda.BrowseFilter, isItem, hasChildren bool) bool {
 	switch filter {
 	case xmlda.BrowseFilterItem:
 		return isItem
 	case xmlda.BrowseFilterBranch:
-		return hasChildren
+		return hasChildren || !isItem
 	default: // "" or BrowseFilterAll
 		return true
 	}
@@ -425,8 +425,18 @@ func propertiesFor(itm *item, all bool, ids []xmlda.PropertyID, includeValue boo
 func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
 	parent := req.Ref.ItemName
 	b.mu.RLock()
-	children := append([]string(nil), b.tree[parent]...)
+	level, isBranch := b.tree[parent]
+	children := append([]string(nil), level...)
+	_, isItem := b.items[req.Ref]
 	b.mu.RUnlock()
+	// No item here has a path. An item without children is a valid level, and
+	// empty; what does not exist is an error, with the code that says so.
+	switch {
+	case req.Ref.ItemPath != "":
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemPath}
+	case !isBranch && !isItem:
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+	}
 	sort.Strings(children) // deterministic order, required for stable pagination across calls
 
 	var wantIDs []xmlda.PropertyID
@@ -466,7 +476,8 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 	if req.ContinuationPoint != "" {
 		n, err := strconv.Atoi(req.ContinuationPoint)
 		if err != nil || n < 0 || n > len(candidates) {
-			return backend.BrowseResult{}, fmt.Errorf("memorybackend: invalid continuation point %q", req.ContinuationPoint)
+			return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrInvalidContinuationPoint,
+				Err: fmt.Errorf("memorybackend: invalid continuation point %q", req.ContinuationPoint)}
 		}
 		start = n
 	}

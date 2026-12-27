@@ -2,7 +2,6 @@ package backendtest
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +61,7 @@ func (w wholeOpErrorReader) Read(ctx context.Context, items []backend.ReadReques
 	return w.goodReader.Read(ctx, items)
 }
 
-var errUnknown = &backend.BackendError{Fault: backend.FaultNotSupported}
+var errUnknown = &backend.BackendError{Code: xmlda.ErrNotSupported}
 
 // No embedded goodReader: backend.Reader is a single-method interface
 // and this type overrides that method, so the embedding was dead weight.
@@ -159,5 +158,132 @@ func TestFixture_SkipsWhatItDoesNotDescribe(t *testing.T) {
 			t.Errorf("check %q failed on a fixture that does not describe it; it should skip", name)
 		}
 	}
-	_ = strings.TrimSpace("")
+}
+
+var vendorCode = xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:vendor", Local: "S_ESTIMATED"}}
+
+// codeReader gives every sample the same result code.
+type codeReader struct {
+	goodReader
+	code xmlda.ErrorCode
+}
+
+func (r codeReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out, err := r.goodReader.Read(ctx, items)
+	for i := range out {
+		out[i].ResultID = r.code
+	}
+	return out, err
+}
+
+func TestSuite_ChecksTheFormOfResultCodes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code  xmlda.ErrorCode
+		fails bool
+	}{
+		"standard code":                  {xmlda.SuccessClamp, false},
+		"vendor code":                    {vendorCode, false},
+		"no namespace":                   {xmlda.ErrorCode{QName: xmlda.QName{Local: "S_ESTIMATED"}}, true},
+		"not one of the OPC namespace's": {xmlda.ErrorCode{QName: xmlda.QName{Space: xmlda.Namespace, Local: "S_ESTIMATED"}}, true},
+		"neither E_ nor S_":              {xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:vendor", Local: "ESTIMATED"}}, true},
+	} {
+		if failed := runCapturing(t, "code", testReadResultShape, fixtureFor(codeReader{code: tc.code})); failed != tc.fails {
+			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
+		}
+	}
+}
+
+// browserFunc is a backend.Browser made of a function.
+type browserFunc func(backend.BrowseRequest) (backend.BrowseResult, error)
+
+func (f browserFunc) Browse(_ context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
+	return f(req)
+}
+
+// goodBrowse has two elements at the root and hands out the cursor "1".
+func goodBrowse(req backend.BrowseRequest) (backend.BrowseResult, error) {
+	all := []backend.BrowseElement{{Name: "ok", Ref: &backend.ItemRef{ItemName: "ok"}, IsItem: true}, {Name: "b", IsItem: true}}
+	switch {
+	case req.Ref.ItemName == "missing":
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+	case req.ContinuationPoint == "1":
+		return backend.BrowseResult{Elements: all[1:]}, nil
+	case req.ContinuationPoint != "":
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrInvalidContinuationPoint}
+	case req.MaxElementsReturned == 1:
+		return backend.BrowseResult{Elements: all[:1], ContinuationPoint: "1", MoreElements: true}, nil
+	}
+	return backend.BrowseResult{Elements: all}, nil
+}
+
+func TestSuite_ChecksTheErrorsOfBrowse(t *testing.T) {
+	// answer replaces what goodBrowse says about a cursor or level it
+	// refuses.
+	answer := func(res backend.BrowseResult, err error) browserFunc {
+		return func(req backend.BrowseRequest) (backend.BrowseResult, error) {
+			if _, refused := goodBrowse(req); refused != nil {
+				return res, err
+			}
+			return goodBrowse(req)
+		}
+	}
+	notPaging := func(req backend.BrowseRequest) (backend.BrowseResult, error) {
+		req.MaxElementsReturned, req.ContinuationPoint = 0, ""
+		return goodBrowse(req)
+	}
+	for name, tc := range map[string]struct {
+		browse                  browserFunc
+		cursorFails, levelFails bool
+	}{
+		"good":            {goodBrowse, false, false},
+		"does not page":   {notPaging, false, false},
+		"empty success":   {answer(backend.BrowseResult{}, nil), true, true},
+		"plain error":     {answer(backend.BrowseResult{}, context.Canceled), true, true},
+		"a success code":  {answer(backend.BrowseResult{}, &backend.BackendError{Code: xmlda.SuccessClamp}), true, true},
+		"only a vendor's": {answer(backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:v", Local: "E_GONE"}}}), true, true},
+	} {
+		f := fixtureFor(goodReader{})
+		f.Backend.Browser = tc.browse
+		if failed := runCapturing(t, "cursor", testBrowseCursorIsUntrusted, f); failed != tc.cursorFails {
+			t.Errorf("%s: the check of cursors failed: %v, want %v", name, failed, tc.cursorFails)
+		}
+		if failed := runCapturing(t, "level", testBrowseUnknownLevel, f); failed != tc.levelFails {
+			t.Errorf("%s: the check of levels failed: %v, want %v", name, failed, tc.levelFails)
+		}
+	}
+}
+
+// eventReader is a ChangeNotifier that sends one event.
+type eventReader struct {
+	goodReader
+	ev backend.ChangeEvent
+}
+
+func (r eventReader) WatchItems(ctx context.Context, _ []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	ch := make(chan backend.ChangeEvent, 1)
+	ch <- r.ev
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch, nil
+}
+
+func TestSuite_ChecksEvents(t *testing.T) {
+	ok, value := backend.ItemRef{ItemName: "ok"}, backend.ItemSample{Value: xmlda.NewInt32(1)}
+	for name, tc := range map[string]struct {
+		ev    backend.ChangeEvent
+		fails bool
+	}{
+		"value":                     {backend.ChangeEvent{Ref: ok, Sample: value}, false},
+		"value with an S_ code":     {backend.ChangeEvent{Ref: ok, Sample: value, ResultID: vendorCode}, false},
+		"E_ code":                   {backend.ChangeEvent{Ref: ok, ResultID: xmlda.ErrAccessDenied}, false},
+		"Err":                       {backend.ChangeEvent{Ref: ok, Err: context.Canceled}, false},
+		"nothing":                   {backend.ChangeEvent{Ref: ok}, true},
+		"S_ code without a value":   {backend.ChangeEvent{Ref: ok, ResultID: vendorCode}, true},
+		"S_ code with an Err":       {backend.ChangeEvent{Ref: ok, Sample: value, ResultID: vendorCode, Err: context.Canceled}, true},
+		"Err without a usable code": {backend.ChangeEvent{Ref: ok, Err: &backend.BackendError{}}, true},
+		"another item":              {backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "other"}, Sample: value}, true},
+	} {
+		if failed := runCapturing(t, "event", testWatchEvents, fixtureFor(eventReader{ev: tc.ev})); failed != tc.fails {
+			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
+		}
+	}
 }

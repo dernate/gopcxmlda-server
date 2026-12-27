@@ -26,7 +26,7 @@ func TestFaultText_IsLocalized(t *testing.T) {
 	cases := map[string]struct {
 		body   string
 		state  xmlda.ServerState
-		failed bool   // the backend fails with a FaultAccessDenied
+		failed bool   // the backend fails with E_ACCESS_DENIED
 		code   string // of the fault
 		detail string // follows the text of the code
 	}{
@@ -59,7 +59,7 @@ func TestFaultText_IsLocalized(t *testing.T) {
 				r.Set(backend.ItemRef{ItemName: "big"}, xmlda.NewString(strings.Repeat("v", 6000)))
 				be := backend.Backend{Status: st, Reader: r, Writer: echoWriter{}, Browser: &testBrowser{}}
 				if tc.failed {
-					f := failingBackend{&backend.BackendError{Fault: backend.FaultAccessDenied}}
+					f := failingBackend{&backend.BackendError{Code: xmlda.ErrAccessDenied}}
 					be.Reader, be.Writer, be.Browser = f, f, f
 				}
 				h := newTestHandler(t, be, Config{ErrorText: hookText, MaxItemsPerRequest: 5, MaxIdentifierLength: 100, MaxResponseBytes: 5000}, clocktest.New(testEpoch))

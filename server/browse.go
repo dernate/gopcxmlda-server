@@ -104,7 +104,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		return h.backend.Browser.Browse(ctx, breq)
 	})
 	if err != nil {
-		h.backendFailed(w, soapVersion(doc), "Browse", err)
+		h.browseFailed(w, soapVersion(doc), err)
 		return
 	}
 

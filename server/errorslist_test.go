@@ -258,7 +258,7 @@ func TestEngineResultIDsHaveTheirErrorsEntry(t *testing.T) {
 		check("overflow", "S_DATAQUEUEOVERFLOW")
 		check("nothing new")
 		r.read = func(context.Context, int) (int, error) {
-			return 0, &backend.BackendError{Fault: backend.FaultAccessDenied}
+			return 0, &backend.BackendError{Code: xmlda.ErrAccessDenied}
 		}
 		check("failed read, mapped", "E_ACCESS_DENIED")
 		r.read = func(context.Context, int) (int, error) { return 1, nil }
