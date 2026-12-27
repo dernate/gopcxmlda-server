@@ -128,7 +128,8 @@ func TestReduce_FirstValuesAreNeitherLostNorRepeated(t *testing.T) {
 	for seed := range int64(300) {
 		rng := rand.New(rand.NewSource(seed))
 		r, clk := newFakeReader(), clocktest.New(testEpoch)
-		m := newTestManager(r, clk, Config{ReapInterval: time.Hour})
+		// The budget is never used up, but without one no slots are counted.
+		m := newTestManager(r, clk, Config{ReapInterval: time.Hour, MaxTotalBufferedSamples: 1000})
 		const items = 6
 		value, want, got := [items]int32{}, [items][]int32{}, [items][]int32{}
 		var reqs []CreateItemRequest
@@ -174,6 +175,9 @@ func TestReduce_FirstValuesAreNeitherLostNorRepeated(t *testing.T) {
 			}
 			clk.Advance(time.Second)
 		}
+		if m.budget.count() == 0 {
+			t.Fatal("no budget slots are in use")
+		}
 		for range 100 {
 			refresh(1 + rng.Int63n(5))
 		}
@@ -187,5 +191,51 @@ func TestReduce_FirstValuesAreNeitherLostNorRepeated(t *testing.T) {
 		if t.Failed() {
 			return
 		}
+	}
+}
+
+// TestReduce_WaitingItemsTakeTurns: an item that always has more waiting, as it
+// is buffered and goes on changing, does not get ahead of the others with each
+// entry it is given, and a lost reply is nobody's turn.
+func TestReduce_WaitingItemsTakeTurns(t *testing.T) {
+	r, clk := newFakeReader(), clocktest.New(testEpoch)
+	m := newTestManager(r, clk, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	var reqs []CreateItemRequest
+	value := int32(0)
+	change := func() {
+		value++
+		for i := range 3 {
+			r.Set(backend.ItemRef{ItemName: fmt.Sprint(i)}, xmlda.NewInt32(value))
+		}
+	}
+	change()
+	for i := range 3 {
+		reqs = append(reqs, CreateItemRequest{Ref: backend.ItemRef{ItemName: fmt.Sprint(i)}, RequestedSamplingRate: time.Second, EnableBuffering: true})
+	}
+	created, err := m.Create(context.Background(), CreateRequest{Items: reqs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for n := range 12 {
+		_ = m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{created.Handle}}, func(res *RefreshResult) error {
+			res.Reduce(1, func(RefreshItemResult) int64 { return 1 })
+			if n%4 == 3 {
+				return errLost
+			}
+			for _, s := range res.Subscriptions {
+				for _, e := range s.Items {
+					v, _ := e.Sample.Value.Int32()
+					got = append(got, fmt.Sprint(e.Ref.ItemName, "=", v))
+				}
+			}
+			return nil
+		})
+		change()
+		clk.Advance(time.Second)
+	}
+	if s, want := strings.Join(got, " "), "0=1 1=1 2=1 0=2 1=2 2=2 0=3 1=3 2=3"; s != want {
+		t.Errorf("got %s, want %s", s, want)
 	}
 }
