@@ -34,13 +34,17 @@ type Config struct {
 	// at once, regardless of how many subscriptions are due to poll at
 	// the same instant.
 	//
-	// A call that was given up because it did not return in time no longer
-	// counts, and while there are such calls, slow ones give up their place
-	// early. At most 128 times this many calls can be inside the backend
-	// altogether, however long it stays stuck, and at most 24 for one
-	// subscription; what cannot be read for that reason reports E_TIMEDOUT.
-	// Reads that test whether items answer again after such a call are
-	// limited to MaxConcurrentPolls at once on their own.
+	// The limit is exact as long as every call returns within its timeout.
+	// While some have not, it is at most three times this many: as many
+	// again for reads that are slow and may be about to hang as well, and
+	// as many for reads that test whether items answer again. So a device
+	// that cannot take more than n reads at once wants n/3 here.
+	//
+	// Calls that were given up at their timeout and are still inside the
+	// backend come on top. They exist only if the backend ignores its
+	// context. There are at most 128 times this many altogether, however
+	// long it stays stuck, and at most 24 for one subscription; what cannot
+	// be read for that reason reports E_TIMEDOUT.
 	MaxConcurrentPolls int
 	// ReapInterval is how often the abandonment reaper sweeps.
 	ReapInterval time.Duration
@@ -206,8 +210,9 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	// pollSem holds the MaxConcurrentPolls slots, testSem those for reads
-	// of suspects (suspects.go).
-	pollSem, testSem chan struct{}
+	// of suspects (suspects.go), and lentSem those that slow reads have
+	// given back early (pollSlot).
+	pollSem, testSem, lentSem chan struct{}
 	// pollGate, createGate and optionalGate are the hard limits on calls
 	// inside the backend: for polls, for Subscribe's reads, and for
 	// ReviseSamplingRates and WatchItems.
@@ -250,6 +255,7 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 		rootCancel: cancel,
 		pollSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		testSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
+		lentSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		budget:     &sampleBudget{max: int64(cfg.MaxTotalBufferedSamples)},
 	}
 	gate := func(name string, limit int) *callGate {
@@ -350,6 +356,9 @@ type itemState struct {
 	// Guarded by the subState's mu, not by mu above.
 	reading bool // a poll that includes this item is in flight
 	suspect bool // its read hung; read only by testSuspects
+	// dead says that a read of only this suspect hung, returned that a hung
+	// read of it has returned, and none of only this item is stuck since.
+	dead, returned bool
 }
 
 // subState is one subscription's full state.
@@ -386,10 +395,10 @@ type subState struct {
 	// rereads counts the results of rereadWatched that have been dealt with.
 	rereads atomic.Int32
 
-	// incidents are the reads that hung and are not cleared up yet, testing
-	// says that a test of one is in flight (suspects.go).
-	incidents []*incident
-	testing   bool
+	// suspects are the items whose reads hung, testing says that a test of
+	// some is in flight (suspects.go).
+	suspects suspects
+	testing  bool
 	// callGate limits this subscription's own polls inside the backend.
 	callGate *callGate
 

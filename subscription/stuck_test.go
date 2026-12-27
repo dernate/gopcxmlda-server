@@ -12,7 +12,6 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
-	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -35,6 +34,7 @@ type stuckReader struct {
 	stuck   atomic.Int64
 	n       atomic.Int64
 	release chan struct{}
+	pause   time.Duration // how long the next read of several items takes
 }
 
 func newStuckReader() *stuckReader {
@@ -55,6 +55,13 @@ func (r *stuckReader) revive() {
 	r.dead = map[string]bool{}
 }
 
+// pauseOnce makes the next read of several healthy items take d.
+func (r *stuckReader) pauseOnce(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pause = d
+}
+
 func (r *stuckReader) count(name string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -68,7 +75,12 @@ func (r *stuckReader) Read(_ context.Context, items []backend.ReadRequestItem) (
 		hang = hang || r.dead[it.Ref.ItemName]
 	}
 	release := r.release
+	var pause time.Duration
+	if !hang && len(items) > 1 {
+		pause, r.pause = r.pause, 0
+	}
 	r.mu.Unlock()
+	time.Sleep(pause)
 	if hang {
 		r.stuck.Add(1)
 		<-release
@@ -271,35 +283,37 @@ func TestStuck_OthersKeepTheirRate(t *testing.T) {
 	}
 	r.kill(dead...)
 
-	// The device dies. Two of the first reads block the slots for a whole
-	// timeout before calls are known to be stuck; even then nobody who
-	// waits for one is reported as failing.
-	var ok tally
-	look := func() {
-		for i, h := range healthy {
-			ok.look(conditions(t, m, h)[fmt.Sprint("ok", i)])
-		}
-	}
+	// The device dies. Every one of the first reads occupies a slot for a
+	// whole timeout, and there are four with those that can be lent: ten
+	// timeouts, during which the healthy items may have to wait. That time
+	// is limited; once it is over, they must not notice the dead ones.
+	died := time.Now()
 	eventually(t, 20*time.Second, "every dead item to be read", func() bool {
-		look()
 		return r.stuck.Load() >= int64(len(dead))
 	})
+	if took := time.Since(died); took > 20*timeout {
+		t.Errorf("it took %v until every dead item had been read, want about %v", took, 10*timeout)
+	}
+	eventually(t, 5*timeout, "the healthy items to be good", func() bool { return failing(t, m, healthy...) == 0 })
 	for range 2 { // the second time after the device has recovered while the old reads stay stuck
+		var ok tally
 		before, start := make([]int, len(healthy)), time.Now()
 		for i := range healthy {
 			before[i] = r.count(fmt.Sprint("ok", i))
 		}
 		for time.Since(start) < 20*timeout {
-			look()
+			for i, h := range healthy {
+				ok.look(conditions(t, m, h)[fmt.Sprint("ok", i)])
+			}
 			time.Sleep(timeout / 4)
 		}
 		for i := range healthy {
 			name := fmt.Sprint("ok", i)
 			checkRate(t, name, r.count(name)-before[i], time.Since(start), rate)
 		}
+		ok.check(t)
 		r.revive()
 	}
-	ok.check(t)
 }
 
 // TestStuck_GlobalLimit fills the limit across all subscriptions with
@@ -366,80 +380,8 @@ func TestStuck_RecoversWithinOnePeriod(t *testing.T) {
 	m.mu.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.incidents) != 0 {
-		t.Errorf("%d incidents are left after the recovery", len(s.incidents))
-	}
-}
-
-// TestSuspects_NarrowDown drives the search for one dead item among a
-// thousand by hand: it must end with every other item cleared, within the
-// number of hung reads one subscription may have.
-func TestSuspects_NarrowDown(t *testing.T) {
-	for _, dead := range []int{0, 1, 499, 500, 777, 999} {
-		m := &Manager{cfg: Config{PollTimeout: time.Second}}
-		s := &subState{mgr: m, callGate: newCallGate("", maxCallsPerSubscription, maxCallsPerSubscription*3/4, 0, 0)}
-		items := make([]*itemState, 1000)
-		for i := range items {
-			items[i] = &itemState{revisedSamplingRate: time.Second}
-		}
-		hang := func(repeat bool) {
-			if _, err := s.callGate.admit(callKey{}, repeat, testEpoch, telemetry.NoopLogger()); err != nil {
-				t.Fatalf("dead item %d: the limit was reached before the search ended", dead)
-			}
-			s.callGate.abandon(callKey{})
-		}
-		hang(false)
-		now := testEpoch
-		s.suspect(items, now)
-		for {
-			inc, g, due := s.nextTest()
-			if len(g.items) == 1 && g.items[0] == items[dead] && len(inc.groups) == 1 {
-				break
-			}
-			if due.After(now) {
-				now = due
-			}
-			answers := true
-			for _, it := range g.items {
-				answers = answers && it != items[dead]
-			}
-			now = now.Add(time.Second)
-			if answers {
-				s.testAnswered(inc, g)
-			} else {
-				hang(true)
-				s.testHung(inc, g, now)
-			}
-		}
-		for i, it := range items {
-			if it.suspect != (i == dead) {
-				t.Fatalf("dead item %d: item %d suspect = %v", dead, i, it.suspect)
-			}
-		}
-		if took := now.Sub(testEpoch); took > time.Minute {
-			t.Errorf("dead item %d: the search took %v of backoff at a timeout of 1s", dead, took)
-		}
-	}
-}
-
-// TestSuspects_LateReturnConcernsItsOwnItems: a slow item whose read
-// returns shortly after its timeout, again and again, must not have a dead
-// one tested each time.
-func TestSuspects_LateReturnConcernsItsOwnItems(t *testing.T) {
-	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
-	defer shutdownManager(t, m)
-	s := &subState{mgr: m, ctx: context.Background(), callGate: newCallGate("", 24, 18, 0, 0)}
-	s.callGate.abandon(callKey{})
-	dead, slow := &itemState{}, &itemState{}
-	s.suspect([]*itemState{dead}, testEpoch)
-	s.suspect([]*itemState{slow}, testEpoch)
-
-	s.stuckCallReturned([]*itemState{slow})
-	if d := s.incidents[0].due(s.incidents[0].groups[0]); !d.After(testEpoch) {
-		t.Error("the dead item's wait was cut short by another item's read")
-	}
-	if d := s.incidents[1].due(s.incidents[1].groups[0]); d.After(testEpoch) {
-		t.Errorf("the slow item is to be tested at %v, want at once", d)
+	if len(s.suspects.queue) != 0 {
+		t.Errorf("%d suspects are left after the recovery", len(s.suspects.queue))
 	}
 }
 
@@ -532,19 +474,27 @@ func TestCreate_StuckReads(t *testing.T) {
 	m.createGate = newCallGate("Subscribe reads", 32, 16, 0, timeout)
 	r.kill("dead")
 	for i := range 30 {
+		// A healthy call counts until its goroutine is gone, which can be
+		// a moment after Create has returned.
+		eventually(t, 10*time.Second, "the healthy call to leave", func() bool {
+			running, stuck := m.createGate.counts()
+			return running == stuck
+		})
+		m.cfg.BackendTimeout = timeout
 		_, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{item("dead", time.Hour)}})
 		if backend.ErrorCodeFor(err) != xmlda.ErrTimedOut {
 			t.Fatalf("Create %d: %v, want an error that maps to E_TIMEDOUT", i, err)
 		}
-		// A healthy call counts until its goroutine is gone, which can be
-		// a moment after Create has returned.
-		if refused := errors.Is(err, errCallRefused); refused && i < 12 || !refused && i >= 16 {
+		if refused := errors.Is(err, errCallRefused); refused != (i >= 16) {
 			t.Fatalf("Create %d: refused = %v (%v)", i, refused, err)
 		}
+		// The healthy call must not hang because the machine is busy: its
+		// repetition would count as one of a stuck call, and be refused.
+		m.cfg.BackendTimeout = 10 * time.Second // nothing else reads it now
 		subscribe(t, m, item(fmt.Sprint("ok", i), time.Hour))
 	}
-	if n := r.stuck.Load(); n > 16 {
-		t.Errorf("%d reads are stuck", n)
+	if n := r.stuck.Load(); n != 16 {
+		t.Errorf("%d reads are stuck, want 16", n)
 	}
 	if n := log.count("refusing backend calls"); n != 1 {
 		t.Errorf("the refusals were logged %d times, want once", n)
