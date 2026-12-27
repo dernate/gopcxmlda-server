@@ -118,7 +118,7 @@ import (
 //
 //  12. 1024 stuck reads block every Subscribe, also of healthy items. One
 //     client can cause that with a dead item and a backend that ignores its
-//     context. There is no minimum sampling rate.
+//     context.
 const (
 	// searchCalls is how many calls may be stuck before the first test of an
 	// item has to wait as well. The rest up to callGate.repeatLimit is then

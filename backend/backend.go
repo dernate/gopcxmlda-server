@@ -315,7 +315,9 @@ type WatchRequest struct {
 	Ref ItemRef
 	// RequestedSamplingRate is the rate the client was promised, after
 	// SamplingRateReviser had its say: no more than one change per interval
-	// is of interest. It is never zero.
+	// is of interest, and "the client should only expect values at the
+	// negotiated SamplingRate" (§2.5.3, p.16). It is never zero. Keeping to
+	// it is up to the backend: the server passes on every event it gets.
 	RequestedSamplingRate time.Duration
 	// Deadband is 0-100, in percent of the item's engineering unit range,
 	// and meaningful only for numbers and arrays of them. The server applies
@@ -362,14 +364,14 @@ type ChangeEvent struct {
 // SamplingRateReviser.ReviseSamplingRates.
 type RateRequest struct {
 	Ref ItemRef
-	// RequestedSamplingRate is the rate the client asks for, and the one it
-	// gets unless ReviseSamplingRates says otherwise.
+	// RequestedSamplingRate is the rate the client asks for, but no shorter
+	// than server.Config.MinSamplingRate, and the one it gets unless
+	// ReviseSamplingRates says otherwise.
 	//
 	// Zero is not a missing one. It "indicates that the server should use
 	// the fastest practical rate" (§2.5.3, p.15), which the backend knows
 	// best: return the shortest interval at which sampling this item makes
-	// sense. A backend with no opinion on it leaves the choice to the
-	// server.
+	// sense. A backend with no opinion on it gets MinSamplingRate.
 	RequestedSamplingRate time.Duration
 	// Default says that the client named no rate at all.
 	// RequestedSamplingRate then is the server's own default, and any other

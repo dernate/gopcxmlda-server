@@ -72,6 +72,18 @@ type Config struct {
 	// DefaultSamplingRate is the "server default rate" (§2.5.3, p.16) of an
 	// item for which the client names none.
 	DefaultSamplingRate time.Duration
+	// MinSamplingRate is the shortest sampling interval any item gets,
+	// whatever the client asks for or the backend offers, and the one for
+	// "the fastest practical rate" (§2.5.3, p.15) if the backend names none.
+	// Zero or less means that there is no such limit; the fastest rate then
+	// is DefaultSamplingRate.
+	MinSamplingRate time.Duration
+	// MaxSubscriptionPingRate is the longest SubscriptionPingRate a
+	// subscription gets; <= 0 means unlimited. The server "may reevaluate the
+	// existence of the client at a rate faster than the SubscriptionPingRate
+	// based on its own implementation, and resource constraints" (§3.5.1,
+	// p.57).
+	MaxSubscriptionPingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds how many buffered (undelivered)
 	// changes one item may accumulate before the oldest are purged
 	// (REQ-SUBSCRIPTION-007). The Latest Changed Value is always

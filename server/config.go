@@ -258,6 +258,30 @@ type Config struct {
 	// client names none (forwarded to subscription.Config). Zero applies the
 	// built-in default (1s); a negative value is refused.
 	DefaultSamplingRate time.Duration
+	// MinSamplingRate is the shortest sampling interval an item gets
+	// (forwarded to subscription.Config). A client that asks for a shorter
+	// one, down to 1 ms by the protocol, is told S_UNSUPPORTEDRATE and this
+	// one as the RevisedSamplingRate. It is also what "the fastest practical
+	// rate", a request for 0, comes to unless the backend knows better, see
+	// backend.SamplingRateReviser.
+	//
+	// Zero applies the built-in default (100ms, or DefaultSamplingRate if
+	// that is shorter). A negative value explicitly requests no limit; a
+	// request for the fastest rate then gets DefaultSamplingRate.
+	MinSamplingRate time.Duration
+	// MaxSubscriptionPingRate is the longest SubscriptionPingRate that is
+	// honored (forwarded to subscription.Config). That is how long a client
+	// may stay away before its subscription counts as abandoned, times
+	// ReapGraceMultiplier. The client chooses it, up to 24 days by the
+	// protocol, and until then a client that is gone for good holds its share
+	// of MaxConcurrentSubscriptions and has its items polled.
+	//
+	// The specification allows a server to look for the client more often
+	// than asked (§3.5.1, p.57) but has no way to tell it so. A client that
+	// polls less often than this finds its subscription gone. Zero applies
+	// the built-in default (24h, or DefaultSubscriptionPingRate if that is
+	// longer); a negative value explicitly requests no limit.
+	MaxSubscriptionPingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds per-item buffered changes
 	// (forwarded to subscription.Config). Zero applies the built-in default
 	// (100); it cannot be switched off.
@@ -580,6 +604,14 @@ func (c Config) validate() error {
 		add("Config.MaxConcurrentPolledRefresh (%d) leaves other operations nothing of Config.MaxConcurrentRequests (%d); "+
 			"raise the latter, or set the former to a negative value if long polls may take every slot", polls, requests)
 	}
+	if d.MinSamplingRate > d.DefaultSamplingRate {
+		add("Config.MinSamplingRate (%v) is longer than Config.DefaultSamplingRate (%v), which no item would get",
+			d.MinSamplingRate, d.DefaultSamplingRate)
+	}
+	if longest := d.MaxSubscriptionPingRate; longest > 0 && d.DefaultSubscriptionPingRate > longest {
+		add("Config.DefaultSubscriptionPingRate (%v) is longer than Config.MaxSubscriptionPingRate (%v)",
+			d.DefaultSubscriptionPingRate, longest)
+	}
 	if d.ReadTimeout > 0 && d.ReadHeaderTimeout > d.ReadTimeout {
 		add("Config.ReadHeaderTimeout (%v) is longer than Config.ReadTimeout (%v), which includes it", d.ReadHeaderTimeout, d.ReadTimeout)
 	}
@@ -723,6 +755,12 @@ func (c *Config) applySubscriptionDefaults() {
 	c.ReapGraceMultiplier = d.ReapGraceMultiplier
 	c.DefaultSubscriptionPingRate = d.DefaultSubscriptionPingRate
 	c.DefaultSamplingRate = d.DefaultSamplingRate
+	if c.MinSamplingRate == 0 {
+		c.MinSamplingRate = min(100*time.Millisecond, c.DefaultSamplingRate)
+	}
+	if c.MaxSubscriptionPingRate == 0 {
+		c.MaxSubscriptionPingRate = max(24*time.Hour, c.DefaultSubscriptionPingRate)
+	}
 	c.MaxBufferedSamplesPerItem = d.MaxBufferedSamplesPerItem
 	c.PollTimeout = d.PollTimeout
 }
@@ -738,6 +776,8 @@ func (c Config) subscriptionConfig() subscription.Config {
 		ReapGraceMultiplier:         c.ReapGraceMultiplier,
 		DefaultSubscriptionPingRate: c.DefaultSubscriptionPingRate,
 		DefaultSamplingRate:         c.DefaultSamplingRate,
+		MinSamplingRate:             c.MinSamplingRate,
+		MaxSubscriptionPingRate:     c.MaxSubscriptionPingRate,
 		MaxBufferedSamplesPerItem:   c.MaxBufferedSamplesPerItem,
 		PollTimeout:                 c.PollTimeout,
 		BackendTimeout:              c.BackendTimeout,

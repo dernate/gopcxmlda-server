@@ -59,7 +59,7 @@ func TestHandleSubscribe_SamplingRateZeroIsTheFastest(t *testing.T) {
 			r := &cycleReader{testReader: newTestReader(), cycle: cycle}
 			ref := backend.ItemRef{ItemName: "A"}
 			r.Set(ref, xmlda.NewInt32(1))
-			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{DefaultSamplingRate: def}, nil)
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{DefaultSamplingRate: def, MinSamplingRate: -1}, nil)
 			got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 				`<ItemList `+tc.list+`><Items ItemName="A" `+tc.item+`/></ItemList>`)))
 			it := got.RItemList.Items[0]
@@ -69,6 +69,48 @@ func TestHandleSubscribe_SamplingRateZeroIsTheFastest(t *testing.T) {
 			tc.asked.Ref = ref
 			if want := []backend.RateRequest{tc.asked}; !reflect.DeepEqual(r.asked, want) {
 				t.Errorf("the backend was asked %+v, want %+v", r.asked, want)
+			}
+		})
+	}
+}
+
+// TestHandleSubscribe_MinSamplingRate: a client could have an item read every
+// millisecond. "The server can only support 1 second update rates, so it
+// returns RevisedSamplingRate=1 second" (§2.5.3, p.16), with
+// S_UNSUPPORTEDRATE (§3.1.9, p.37). The backend is not asked for less either,
+// and what it offers does not count if it is less.
+func TestHandleSubscribe_MinSamplingRate(t *testing.T) {
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	for name, tc := range map[string]struct {
+		cfg     Config
+		cycle   time.Duration // of the backend, 0 for none
+		request string
+		asked   time.Duration
+		rate    int32
+		code    xmlda.ErrorCode
+	}{
+		"built-in":                      {Config{}, 0, "1", ms(100), 100, xmlda.SuccessUnsupportedRate},
+		"built-in, just as fast":        {Config{}, 0, "100", ms(100), 100, xmlda.ErrorCode{}},
+		"configured":                    {Config{MinSamplingRate: ms(250)}, 0, "200", ms(250), 250, xmlda.SuccessUnsupportedRate},
+		"slower backend":                {Config{MinSamplingRate: ms(250)}, ms(400), "200", ms(250), 400, xmlda.SuccessUnsupportedRate},
+		"faster backend, fastest":       {Config{MinSamplingRate: ms(250)}, ms(10), "0", 0, 250, xmlda.ErrorCode{}},
+		"slower backend, fastest":       {Config{MinSamplingRate: ms(250)}, ms(400), "0", 0, 400, xmlda.ErrorCode{}},
+		"no opinion, fastest":           {Config{MinSamplingRate: ms(250)}, 0, "0", 0, 250, xmlda.ErrorCode{}},
+		"no limit":                      {Config{MinSamplingRate: -1}, 0, "1", ms(1), 1, xmlda.ErrorCode{}},
+		"no limit, no opinion, fastest": {Config{MinSamplingRate: -1}, 0, "0", 0, 1000, xmlda.ErrorCode{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &cycleReader{testReader: newTestReader(), cycle: tc.cycle}
+			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, tc.cfg, nil)
+			got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+				`<ItemList><Items ItemName="A" RequestedSamplingRate="`+tc.request+`"/></ItemList>`)))
+			it := got.RItemList.Items[0]
+			if it.RevisedSamplingRate != tc.rate || it.ItemValue.ResultID != tc.code {
+				t.Errorf("got rate %d and %v, want %d and %v", it.RevisedSamplingRate, it.ItemValue.ResultID, tc.rate, tc.code)
+			}
+			if len(r.asked) != 1 || r.asked[0].RequestedSamplingRate != tc.asked {
+				t.Errorf("the backend was asked %+v, want %v", r.asked, tc.asked)
 			}
 		})
 	}

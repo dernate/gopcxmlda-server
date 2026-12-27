@@ -138,6 +138,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	if pingRate <= 0 {
 		pingRate = m.cfg.DefaultSubscriptionPingRate
 	}
+	if longest := m.cfg.MaxSubscriptionPingRate; longest > 0 {
+		pingRate = min(pingRate, longest)
+	}
 
 	rates := m.negotiateSamplingRates(ctx, req.Items)
 
@@ -318,6 +321,7 @@ type grantedRate struct {
 
 // negotiateSamplingRates decides at which rate each item is sampled.
 func (m *Manager) negotiateSamplingRates(ctx context.Context, items []CreateItemRequest) []grantedRate {
+	shortest := max(m.cfg.MinSamplingRate, 0)
 	reqs := make([]backend.RateRequest, len(items))
 	for i, it := range items {
 		reqs[i] = backend.RateRequest{Ref: it.Ref, RequestedSamplingRate: it.RequestedSamplingRate}
@@ -325,7 +329,9 @@ func (m *Manager) negotiateSamplingRates(ctx context.Context, items []CreateItem
 		case it.FastestSamplingRate:
 			reqs[i].RequestedSamplingRate = 0
 		case it.RequestedSamplingRate <= 0:
-			reqs[i].RequestedSamplingRate, reqs[i].Default = m.cfg.DefaultSamplingRate, true
+			reqs[i].RequestedSamplingRate, reqs[i].Default = max(m.cfg.DefaultSamplingRate, shortest), true
+		default:
+			reqs[i].RequestedSamplingRate = max(it.RequestedSamplingRate, shortest)
 		}
 	}
 	revised := m.reviseSamplingRates(ctx, items, reqs)
@@ -333,15 +339,19 @@ func (m *Manager) negotiateSamplingRates(ctx context.Context, items []CreateItem
 	for i, r := range reqs {
 		rate := r.RequestedSamplingRate
 		if rate == 0 {
+			rate = shortest
+		}
+		if rate == 0 {
 			rate = m.cfg.DefaultSamplingRate
 		}
 		// A zero or negative revision is "no opinion", not "sample
 		// instantly": a rate of zero would make this item due on every
 		// single tick of its subscription's shared timer.
 		if revised != nil && revised[i] > 0 {
-			rate = revised[i]
+			rate = max(revised[i], shortest)
 		}
-		out[i] = grantedRate{granted: rate, unsupported: r.RequestedSamplingRate > 0 && !r.Default && rate != r.RequestedSamplingRate}
+		named := items[i].RequestedSamplingRate
+		out[i] = grantedRate{granted: rate, unsupported: named > 0 && !items[i].FastestSamplingRate && rate != named}
 	}
 	return out
 }

@@ -326,3 +326,40 @@ func TestReaper_StillReapsAbandoned(t *testing.T) {
 		t.Fatalf("got %v, want ErrNoSubscription after the reap", err)
 	}
 }
+
+// TestReaper_LongestPingRate: a client chooses how long its subscription lives
+// without it, but the server "may reevaluate the existence of the client at a
+// rate faster than the SubscriptionPingRate based on ... resource constraints"
+// (§3.5.1, p.57).
+func TestReaper_LongestPingRate(t *testing.T) {
+	const longest = time.Hour
+	for _, tc := range []struct {
+		limit, requested, life time.Duration // life: without grace
+	}{
+		{longest, 24 * 24 * time.Hour, longest},
+		{longest, longest, longest},
+		{longest, time.Minute, time.Minute},
+		{longest, 0, 5 * time.Minute},
+		{0, 24 * time.Hour, 24 * time.Hour},
+	} {
+		fake, r, ref := clocktest.New(testEpoch), newFakeReader(), backend.ItemRef{ItemName: "a"}
+		r.Set(ref, xmlda.NewInt32(1))
+		m := newTestManager(r, fake, Config{ReapInterval: time.Second, DefaultSubscriptionPingRate: 5 * time.Minute, MaxSubscriptionPingRate: tc.limit})
+		res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{Ref: ref, RequestedSamplingRate: 1000 * time.Hour}},
+			ReturnValuesOnReply: true, SubscriptionPingRate: tc.requested})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A client that polls at that rate keeps it.
+		for range 3 {
+			fake.Advance(tc.life)
+			if _, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}}); err != nil {
+				t.Errorf("%+v: polled in time, but: %v", tc, err)
+			}
+		}
+		if fake.Advance(2*tc.life + 2*time.Second); m.count() != 0 {
+			t.Errorf("%+v: the subscription is still there", tc)
+		}
+		shutdownManager(t, m)
+	}
+}

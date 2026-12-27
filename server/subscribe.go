@@ -275,7 +275,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// anybody: the client can neither poll nor cancel it, and only the
 	// abandonment reaper would eventually collect it (after
 	// SubscriptionPingRate × ReapGraceMultiplier, a value the client itself
-	// chooses and which is not capped). A client retrying a failed Subscribe
+	// chooses, up to Config.MaxSubscriptionPingRate). A client retrying a failed Subscribe
 	// would accumulate one such unreachable, backend-polling subscription
 	// per attempt.
 	undelivered := errReplyPanicked
