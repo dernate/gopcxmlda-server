@@ -27,6 +27,10 @@ func newLifecycleServer(t *testing.T, addr string) *Server {
 	return srv
 }
 
+// listenTCP returns a listener that is closed when the test ends. If a server
+// is still using it then, call this before newLifecycleServer: the cleanups run
+// in reverse order, and a Shutdown that finds the listener closed by somebody
+// else before Serve has noticed returns the error of closing it again.
 func listenTCP(t *testing.T) net.Listener {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -194,6 +198,7 @@ func TestServer_FailedStart_CanBeRepeated(t *testing.T) {
 // server changes nothing in what it was given.
 func TestServer_FieldsAreReadOnce(t *testing.T) {
 	cert, pool := testCertificate(t)
+	ln := listenTCP(t) // first, to be closed after Shutdown
 	srv := newLifecycleServer(t, "")
 	given := tlsConfig(cert)
 	h2 := &tls.Config{NextProtos: []string{"h2"}}
@@ -204,7 +209,6 @@ func TestServer_FieldsAreReadOnce(t *testing.T) {
 		return nil, nil
 	}
 	srv.TLSConfig = given
-	ln := listenTCP(t)
 	go func() { _ = srv.Serve(ln) }()
 	url := "https://" + ln.Addr().String()
 	if err := getsStatus(url, tlsClientConfig(pool)); err != nil {

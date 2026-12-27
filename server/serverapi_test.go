@@ -191,9 +191,9 @@ func (l recordingListener) Accept() (net.Conn, error) {
 func TestServer_SendBuffer(t *testing.T) {
 	cert, pool := testCertificate(t)
 	for scheme, cfg := range map[string]*tls.Config{"http": nil, "https": tlsConfig(cert)} {
+		ln := recordingListener{listenTCP(t), make(chan int, 10)} // first, to be closed after Shutdown
 		srv := newLifecycleServer(t, "")
 		srv.TLSConfig = cfg
-		ln := recordingListener{listenTCP(t), make(chan int, 10)}
 		go func() { _ = srv.Serve(ln) }()
 		if err := getsStatus(scheme+"://"+ln.Addr().String(), tlsClientConfig(pool)); err != nil {
 			t.Fatal(err)
