@@ -563,8 +563,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The client is gone or does not read. What still fits the socket's
 		// buffers goes unnoticed; there is no error to see in that case.
 		if dw.err != nil {
-			h.metrics.IncRequestError(opName, "response_not_sent")
 			h.log.Warn("the response could not be sent completely", "operation", opName, "error", dw.err.Error())
+			h.metrics.IncRequestError(opName, "response_not_sent")
 		}
 	}()
 	defer func() {
