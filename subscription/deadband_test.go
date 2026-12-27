@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -223,5 +224,36 @@ func TestDeadband_StuckRangeQueryCostsOnlyTheDeadband(t *testing.T) {
 	}
 	if polled != 0 || len(m.subs) != clients+2 {
 		t.Errorf("%d of %d subscriptions are polled although the backend pushes", polled, len(m.subs))
+	}
+}
+
+// TestDeadband_RangeQueryIsShort: what a Subscribe spends on a range that does
+// not come is a quarter of what is left of its request's time, and 2 s at most.
+func TestDeadband_RangeQueryIsShort(t *testing.T) {
+	for _, tc := range []struct{ request, want time.Duration }{
+		{4 * time.Second, time.Second},
+		{time.Minute, 2 * time.Second},
+		{0, 2 * time.Second}, // no limit
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			r := &stuckRanges{fakeReader: newFakeReader(), release: make(chan struct{})}
+			m := NewManager(backend.Backend{Reader: r, Properties: r}, clocktest.New(testEpoch), nil, nil,
+				Config{ReapInterval: time.Hour, BackendTimeout: time.Hour})
+			defer shutdownManager(t, m)
+			defer close(r.release)
+			ref := backend.ItemRef{ItemName: "item"}
+			r.Set(ref, xmlda.NewInt32(1))
+			ctx := t.Context()
+			if tc.request > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.request)
+				defer cancel()
+			}
+			start := time.Now()
+			_, err := m.Create(ctx, CreateRequest{Items: []CreateItemRequest{{Ref: ref, RequestedSamplingRate: time.Second, Deadband: 1}}})
+			if d := time.Since(start); err != nil || d != tc.want {
+				t.Errorf("a request of %v took %v, want %v (%v)", tc.request, d, tc.want, err)
+			}
+		})
 	}
 }
