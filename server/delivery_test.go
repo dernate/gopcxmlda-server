@@ -158,10 +158,19 @@ func TestDelivery_ClientThatCloses(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 			ended := make(chan struct{}, 1)
-			var requestCtx context.Context
+			cancelled := make(chan struct{}, 1)
 			addr := serveTCP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requestCtx = r.Context()
-				h.ServeHTTP(w, r)
+				// Done of the request's own context is closed before the
+				// contexts derived from it are cancelled, and it is one of
+				// those that the Handler looks at. When cancel returns, all
+				// of them are.
+				ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+				defer cancel()
+				context.AfterFunc(r.Context(), func() {
+					cancel()
+					cancelled <- struct{}{}
+				})
+				h.ServeHTTP(w, r.WithContext(ctx))
 				ended <- struct{}{}
 			}))
 			// exchange returns the reply, or "" if the client did not read.
@@ -173,7 +182,7 @@ func TestDelivery_ClientThatCloses(t *testing.T) {
 				if err := tc.close(c); err != nil {
 					t.Fatal(err)
 				}
-				<-requestCtx.Done()
+				<-cancelled
 				gone <- struct{}{}
 				raw := ""
 				if tc.reads {
