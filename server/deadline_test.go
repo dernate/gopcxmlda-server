@@ -634,3 +634,17 @@ func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
 		t.Errorf("got %+v, want an ordinary reply", got)
 	}
 }
+
+// TestOptionsBeforeDecoding_Namespace: what is read of a request in advance
+// follows the rule for elements of the rest of it (xmlda, isOwn).
+func TestOptionsBeforeDecoding_Namespace(t *testing.T) {
+	for ns, own := range map[string]bool{xmlda.Namespace: true, "": true, "urn:vendor": false} {
+		doc, err := xmlda.NewDocument([]byte(opElement("Read", "", strings.Replace(deadlineOptions(0), "<Options", `<Options xmlns="`+ns+`"`, 1))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := optionsBeforeDecoding("Read", doc).RequestDeadline; (got != nil) != own {
+			t.Errorf("Options in the namespace %q: a RequestDeadline is found: %v, want %v", ns, got != nil, own)
+		}
+	}
+}
