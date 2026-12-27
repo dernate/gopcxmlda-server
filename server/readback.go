@@ -132,7 +132,7 @@ func (h *Handler) finishWrittenValue(v *writtenValue, ref backend.ItemRef, writt
 		return
 	}
 	if err := checkEncodable(v.sample.Value); err != nil {
-		h.log.Error("the backend's value for a written item cannot be encoded; replying without it",
+		h.logItemProblem(h.log.Error, "written value", "the backend's value for a written item cannot be encoded; replying without it",
 			"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 		*v = writtenValue{problem: "the item was written, but its value cannot be represented: " + err.Error()}
 		return

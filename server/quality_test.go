@@ -85,8 +85,8 @@ func TestUndefinedBackendQuality(t *testing.T) {
 				t.Errorf("%s: DiagnosticInfo %v, want the reason", op, got.DiagnosticInfo)
 			}
 		}
-		if logged := strings.Join(log.Lines(), "\n"); strings.Count(logged, "quality for an item cannot be encoded") != 2 {
-			t.Errorf("want one log entry per operation:\n%s", logged)
+		if logged := strings.Join(log.Lines(), "\n"); strings.Count(logged, "quality for an item cannot be encoded") != 1 {
+			t.Errorf("want one log entry:\n%s", logged)
 		}
 	}
 }

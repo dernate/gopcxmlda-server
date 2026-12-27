@@ -9,6 +9,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -467,4 +468,30 @@ func drainInts(t *testing.T, m *Manager, h Handle) []int32 {
 		}
 	}
 	return out
+}
+
+// TestPush_BrokenWatches_LogIsBounded: with the device behind it, a backend
+// loses the watch of every item, possibly each time it reconnects.
+func TestPush_BrokenWatches_LogIsBounded(t *testing.T) {
+	fake, log := clocktest.New(testEpoch), newLogCounter()
+	r := newFakeReader()
+	r.Set(backend.ItemRef{ItemName: "a"}, xmlda.NewInt32(1))
+	m := NewManager(backend.Backend{Reader: r}, fake, log, nil, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	s := m.subs[subscribe(t, m, item("a", 24*time.Hour))]
+	byRef := map[backend.ItemRef][]*itemState{s.items[0].ref: s.items}
+	broken := func() {
+		for range 1000 {
+			m.handlePushEvent(s, backend.ChangeEvent{Ref: s.items[0].ref, Err: errors.New("connection lost")}, byRef)
+		}
+	}
+	broken()
+	if n := log.count("item watch broke"); n != 1 {
+		t.Errorf("%d log entries for 1000 events, want 1", n)
+	}
+	fake.Advance(repeated.LogInterval)
+	broken()
+	if n := log.count("item watch broke"); n != 2 {
+		t.Errorf("%d log entries after another interval, want 2", n)
+	}
 }

@@ -212,7 +212,7 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 			// element out of the response's default namespace. Worth
 			// telling the operator about rather than silently shipping a
 			// schema-invalid element.
-			h.log.Warn("backend returned a vendor item property with no namespace; "+
+			h.logItemProblem(h.log.Warn, "property namespace", "backend returned a vendor item property with no namespace; "+
 				"set backend.Property.Namespace to a vendor URI (see docs/specification/error-mapping.md)",
 				"property", p.Name)
 		}
@@ -243,7 +243,7 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 		// The same treatment an item's value gets; see
 		// Handler.buildItemValue.
 		if err := checkEncodable(p.Value); err != nil {
-			h.log.Error("the backend's value for a property cannot be encoded; reporting E_FAIL for the property",
+			h.logItemProblem(h.log.Error, "property value", "the backend's value for a property cannot be encoded; reporting E_FAIL for the property",
 				"property", name.String(), "error", err.Error())
 			ip.ResultID = xmlda.ErrFail
 			return ip

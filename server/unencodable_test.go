@@ -9,6 +9,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -161,8 +162,8 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 			// Logged for the operator, who needs to know the item — but
 			// never its value (telemetry.Logger's rule).
 			logged := strings.Join(log.Lines(), "\n")
-			if n := strings.Count(logged, "cannot be encoded"); n != 6 {
-				t.Errorf("got %d log entries, want one per operation:\n%s", n, logged)
+			if n := strings.Count(logged, "cannot be encoded"); n != 3 {
+				t.Errorf("got %d log entries, want one each for items, written items and properties:\n%s", n, logged)
 			}
 			if !strings.Contains(logged, "bad") || strings.Contains(logged, "secret") {
 				t.Errorf("the log does not name the item, or shows its value:\n%s", logged)
@@ -200,6 +201,41 @@ func TestUnsendableNames(t *testing.T) {
 	}
 }
 
+// TestUnencodableValues_LogIsBounded: a backend that does it once does it for
+// every item, in every reply.
+func TestUnencodableValues_LogIsBounded(t *testing.T) {
+	const n = 500
+	be, _, _ := newRWBackend(t)
+	be.Writer = outcomeWriter{}
+	bad := xmlda.NewString("a\x00")
+	be.Reader = sampleReader{backend.ItemSample{Value: bad, Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}}
+	properties := make([]backend.Property, n)
+	for i := range properties {
+		properties[i] = backend.Property{Name: "p" + strconv.Itoa(i), Value: bad}
+	}
+	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{{Name: "x", IsItem: true, Properties: properties}}}}
+	fake, log := clocktest.New(testEpoch), &recordingLogger{}
+	h := newTestHandler(t, be, Config{}, fake)
+	h.log = log
+	requests := func() []string {
+		before := len(log.Lines())
+		list := `<ItemList>` + strings.Repeat(writeItem("A", intValue), n) + `</ItemList>`
+		for range 2 {
+			postSOAP(t, h, opElement("Read", "", list))
+			postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="true"`, list))
+			postSOAP(t, h, opElement("Browse", `ReturnAllProperties="true" ReturnPropertyValues="true"`, ""))
+		}
+		return log.Lines()[before:]
+	}
+	if lines := requests(); len(lines) != 4 {
+		t.Errorf("%d log entries, want one each for items, written items, properties and their namespace:\n%s", len(lines), strings.Join(lines[:min(6, len(lines))], "\n"))
+	}
+	fake.Advance(repeated.LogInterval)
+	if lines := requests(); len(lines) != 4 || !strings.Contains(strings.Join(lines, "\n"), "sinceLastEntry 1000") {
+		t.Errorf("later: want one more of each, with the number since the first:\n%s", strings.Join(lines[:min(6, len(lines))], "\n"))
+	}
+}
+
 // TestAlteredTexts_LogIsBounded: an address space with names in another
 // encoding must not fill the log on every Browse, and the log must not show
 // a DiagnosticInfo, which can contain process data.
@@ -228,7 +264,7 @@ func TestAlteredTexts_LogIsBounded(t *testing.T) {
 	if !strings.Contains(lines[0], `K\xf6ln 0`) {
 		t.Errorf("the entry does not name the item: %s", lines[0])
 	}
-	fake.Advance(repeatedLogInterval)
+	fake.Advance(repeated.LogInterval)
 	browse()
 	lines = log.Lines()[2:]
 	if len(lines) != 2 || !strings.Contains(lines[0], " 2000") {

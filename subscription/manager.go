@@ -16,6 +16,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -370,6 +371,9 @@ type subState struct {
 	cancel context.CancelFunc
 
 	returnValuesOnReply bool
+
+	// brokenWatches limits what handlePushEvent logs.
+	brokenWatches repeated.Events
 
 	mu           sync.Mutex
 	items        []*itemState

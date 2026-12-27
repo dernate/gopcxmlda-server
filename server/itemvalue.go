@@ -52,7 +52,7 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 			what, err = "value", checkEncodable(sample.Value)
 		}
 		if err != nil {
-			h.log.Error("the backend's "+what+" for an item cannot be encoded; reporting E_FAIL for the item",
+			h.logItemProblem(h.log.Error, "item "+what, "the backend's "+what+" for an item cannot be encoded; reporting E_FAIL for the item",
 				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrFail
 			reason := "the server's " + what + " cannot be represented: " + err.Error()

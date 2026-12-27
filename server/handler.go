@@ -24,6 +24,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/subscription"
 	"github.com/dernate/gopcxmlda-server/telemetry"
@@ -78,9 +79,11 @@ type Handler struct {
 	// because of their quality.
 	droppedValueWarnOnce sync.Once
 	// alteredTexts limits what logAlteredText writes.
-	alteredTexts repeatedEvents
+	alteredTexts repeated.Events
+	// itemProblems does the same for logItemProblem.
+	itemProblems repeated.Events
 	// doubtfulCharsets does the same for logDoubtfulCharset.
-	doubtfulCharsets repeatedEvents
+	doubtfulCharsets repeated.Events
 	// created stands in for a StartTime the backend does not report.
 	created time.Time
 	// invalidState holds the undefined ServerState the backend last

@@ -206,6 +206,8 @@ func (l *logCounter) Error(msg string, kv ...any) {
 	l.lines = append(l.lines, fmt.Sprint(append([]any{msg}, kv...)...))
 }
 
+func (l *logCounter) Warn(msg string, kv ...any) { l.Error(msg, kv...) }
+
 func (l *logCounter) count(substr string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
