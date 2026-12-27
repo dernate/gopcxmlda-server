@@ -172,11 +172,9 @@ func (r *BrowseRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 				}
 				continue
 			}
-			qn, err := decodePropertyNameElement(d, t)
-			if err != nil {
+			if r.PropertyNames, err = appendPropertyName(r.PropertyNames, r.ReturnAllProperties, d, t); err != nil {
 				return err
 			}
-			r.PropertyNames = append(r.PropertyNames, qn)
 		}
 	}
 }

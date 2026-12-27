@@ -127,11 +127,9 @@ func (r *GetPropertiesRequest) UnmarshalXML(d *xml.Decoder, start xml.StartEleme
 				}
 				r.ItemIDs = append(r.ItemIDs, id)
 			case isElement(t.Name, "PropertyNames"):
-				qn, err := decodePropertyNameElement(d, t)
-				if err != nil {
+				if r.PropertyNames, err = appendPropertyName(r.PropertyNames, r.ReturnAllProperties, d, t); err != nil {
 					return err
 				}
-				r.PropertyNames = append(r.PropertyNames, qn)
 			default:
 				if err := d.Skip(); err != nil {
 					return err

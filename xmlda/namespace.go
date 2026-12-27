@@ -996,16 +996,43 @@ func elementText(d *xml.Decoder, start xml.StartElement) (string, error) {
 	return holder.Text, nil
 }
 
-// decodePropertyNameElement decodes one <PropertyNames> element's text
-// content into a QName, resolving any namespace prefix against d's scope.
-// Shared by BrowseRequest.UnmarshalXML and GetPropertiesRequest.UnmarshalXML,
-// the two operations that carry a PropertyNames list.
+// appendPropertyName adds the name in one <PropertyNames> element to names,
+// resolving any namespace prefix against d's scope. Shared by
+// BrowseRequest.UnmarshalXML and GetPropertiesRequest.UnmarshalXML, the two
+// operations that carry a PropertyNames list.
+//
+// An empty element, or one that is xsi:nil, names nothing and asks for
+// nothing (§3.1.2 p.28: "null and \"\" have the same meaning"). What else is
+// no xs:QName is an error of the request, because the reply could not name it
+// to say that there is no such property. With ReturnAllProperties,
+// "PropertyName is ignored" (p.70, p.77), so then it is no error either.
+func appendPropertyName(names []QName, all bool, d *xml.Decoder, start xml.StartElement) ([]QName, error) {
+	qn, err := decodePropertyNameElement(d, start)
+	switch {
+	case err == nil && !qn.IsZero():
+		return append(names, qn), nil
+	case err == nil || all && errors.As(err, new(*propertyNameError)):
+		return names, nil
+	default:
+		return names, err
+	}
+}
+
+// propertyNameError is about the content of a PropertyNames element, all of
+// which has been read, and not about the document.
+type propertyNameError struct{ error }
+
+func (e *propertyNameError) Unwrap() error { return e.error }
+
 func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, error) {
 	var holder struct {
 		Text string `xml:",chardata"`
 	}
 	if err := d.DecodeElement(&holder, &start); err != nil {
 		return QName{}, err
+	}
+	if strings.TrimSpace(holder.Text) == "" {
+		return QName{}, nil
 	}
 	qn, err := resolveQNameIn(d, start.Attr, holder.Text)
 	if errors.Is(err, errNoDefaultNamespace) {
@@ -1014,9 +1041,12 @@ func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, e
 		qn, err = QName{Local: strings.TrimSpace(holder.Text)}, nil
 	}
 	if err == nil && !isNCName(qn.Local) {
-		return QName{}, fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", shortened(holder.Text))
+		err = fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", shortened(holder.Text))
 	}
-	return qn, err
+	if err != nil {
+		return QName{}, &propertyNameError{err}
+	}
+	return qn, nil
 }
 
 // decodeReturnFlags reads the ReturnAllProperties/ReturnPropertyValues/

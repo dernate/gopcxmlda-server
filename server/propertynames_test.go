@@ -123,7 +123,7 @@ func TestPropertyNames_NoDefaultNamespace(t *testing.T) {
 	}
 	// What is no xs:QName at all still is an error of the request, since the
 	// reply could not name it.
-	for _, bad := range []string{"", "a b", "1a", "n:"} {
+	for _, bad := range []string{"a b", "1a", "n:"} {
 		f := decodeFault(t, postSOAP(t, h, soapEnvelopeOpen+`<n:Browse xmlns:n="`+xmlda.Namespace+`"><n:PropertyNames>`+bad+`</n:PropertyNames></n:Browse>`+soapEnvelopeClose))
 		if f == nil || f.Code.Local != "Client" {
 			t.Errorf("%q: got %+v, want a Client fault", bad, f)
@@ -155,6 +155,54 @@ func TestPropertiesWithoutAUsableName_AreLeftOut(t *testing.T) {
 		}
 		if lines := strings.Join(log.Lines(), "\n"); !strings.Contains(lines, "ERROR backend returned an item property that has no usable name") {
 			t.Errorf("%s: not logged: %v", name, log.Lines())
+		}
+	}
+}
+
+// TestPropertyNames_EveryForm: "If ReturnAllProperties is true, PropertyName is
+// ignored" (§3.8.1, p.70; §3.9.1, p.77), whatever it is. Otherwise an empty one
+// asks for nothing, and one that is no xs:QName is an error of the request,
+// since the reply could not name it. An empty one had come to fault every
+// request.
+func TestPropertyNames_EveryForm(t *testing.T) {
+	const (
+		opc   = "{" + xmlda.Namespace + "}"
+		all   = opc + "description=+value {http://acme.example/p}cal=+value {http://acme.example/p}drift=S_ESTIMATED+value"
+		fault = "fault"
+		std   = `<PropertyNames>description</PropertyNames>`
+	)
+	h := newPropertyHandler(t, namedProperties)
+	for names, want := range map[string]string{ // without ReturnAllProperties
+		"":                                 "",
+		std:                                opc + "description=+value",
+		`<PropertyNames/>`:                 "",
+		`<PropertyNames> </PropertyNames>`: "",
+		`<PropertyNames xsi:nil="true"/>`:  "",
+		`<PropertyNames/>` + std:           opc + "description=+value",
+		`<PropertyNames><!-- none --></PropertyNames>`:    "",
+		"<PropertyNames>\n description\t</PropertyNames>": opc + "description=+value",
+		`<PropertyNames>v:cal</PropertyNames>`:            fault, // no such prefix
+		`<PropertyNames>a b</PropertyNames>`:              fault,
+		`<PropertyNames>1x</PropertyNames>`:               fault,
+		`<PropertyNames>xsd:</PropertyNames>`:             fault,
+	} {
+		if want == fault {
+			for op, items := range map[string]string{"GetProperties": `<ItemIDs ItemName="A"/>`, "Browse": ""} {
+				if f := decodeFault(t, postSOAP(t, h, opElement(op, "", items+names))); f == nil || f.Code.Local != "Client" {
+					t.Errorf("%s %s: got %+v, want a Client fault", op, names, f)
+				}
+			}
+		} else {
+			for op, got := range propertiesOf(t, h, `ReturnAllProperties="false"`, names) {
+				if describe(got) != want {
+					t.Errorf("%s %s: got %s, want %s", op, names, describe(got), want)
+				}
+			}
+		}
+		for op, got := range propertiesOf(t, h, `ReturnAllProperties="true"`, names) {
+			if describe(got) != all {
+				t.Errorf("%s %s with ReturnAllProperties: got %s, want %s", op, names, describe(got), all)
+			}
 		}
 	}
 }
