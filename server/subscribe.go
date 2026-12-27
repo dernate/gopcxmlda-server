@@ -108,6 +108,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req.Options)
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Subscribe", "deadline_exceeded")

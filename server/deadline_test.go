@@ -36,9 +36,9 @@ type slowStatus struct {
 	d   time.Duration
 }
 
-func (s slowStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s slowStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	s.clk.Advance(s.d)
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // badItem is refused by the server itself.
@@ -359,12 +359,12 @@ type blockedStatus struct {
 	release chan struct{}
 }
 
-func (s *blockedStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *blockedStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	if s.blocked.Load() {
 		s.entered <- struct{}{}
 		<-s.release // whatever ctx says
 	}
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // TestRequestDeadline_DuringTheStatusFetch: the server asks for its state

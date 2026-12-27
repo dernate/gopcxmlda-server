@@ -207,11 +207,11 @@ type failingStatus struct {
 	down atomic.Bool
 }
 
-func (s *failingStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *failingStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	if s.down.Load() {
 		return backend.ServerStatus{}, errors.New("no connection")
 	}
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // TestStats_BackendGoesDown: the first success used to be reported for
@@ -244,13 +244,13 @@ type hangupStatus struct {
 	hangUp context.CancelFunc
 }
 
-func (s *hangupStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *hangupStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	if s.hangUp != nil {
 		s.hangUp()
 		<-ctx.Done()
 		return backend.ServerStatus{}, ctx.Err()
 	}
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 func TestStats_BackendGoesDown(t *testing.T) {

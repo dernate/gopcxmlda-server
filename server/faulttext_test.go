@@ -400,9 +400,9 @@ func TestFaultText_StatesItsLanguage(t *testing.T) {
 	}
 
 	// Before the first status nobody knows the locales; the hook is asked
-	// with "", and what language it answers in is its own business.
+	// with the tag that says so. "" is the ID of the invariant locale.
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()}, Config{ErrorText: hookText}, nil)
-	if raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(opElement("Reed", "", ""), soap.NS11, soap.NS12))); !strings.Contains(raw, `xml:lang="en">[] E_NOTSUPPORTED`) {
+	if raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(opElement("Reed", "", ""), soap.NS11, soap.NS12))); !strings.Contains(raw, `xml:lang="und">[und] E_NOTSUPPORTED`) {
 		t.Errorf("without locales: %s", raw)
 	}
 }

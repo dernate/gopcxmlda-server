@@ -79,20 +79,52 @@ type ServerStatus struct {
 	// (REQ-STATUS-003).
 	StartTime      time.Time
 	ProductVersion string
-	// VendorInfo and StatusInfo are locale-specific.
+	// VendorInfo and StatusInfo are locale-specific, see LocaleFromContext.
 	VendorInfo string
 	StatusInfo string
-	// SupportedLocaleIDs must list at least one entry (REQ-STATUS-004).
+	// SupportedLocaleIDs must list at least one entry (REQ-STATUS-004). The
+	// first one is the default. The empty string is the ID of the invariant
+	// locale (§2.4, p.11).
 	SupportedLocaleIDs []string
 }
 
 // StatusProvider reports the server's status. Required — every Backend
 // must supply one.
 //
-// locale is one of the SupportedLocaleIDs, or "": the client named none, or
-// the invariant locale if that is one of them.
+// The server also asks on its own account, to learn the State and the
+// locales. Then LocaleFromContext has none, and the texts are to be in the
+// default locale.
 type StatusProvider interface {
-	GetStatus(ctx context.Context, locale string) (ServerStatus, error)
+	GetStatus(ctx context.Context) (ServerStatus, error)
+}
+
+type localeKey struct{}
+
+// LocaleFromContext returns the locale in which a client gets the result of
+// the backend call that ctx belongs to. It concerns texts such as a
+// description or StatusInfo, and "values of type 'string' (this is completely
+// server-specific)" (§2.4, p.10). A Writer that reads numbers from strings may
+// have to follow it as well (§3.4.1, p.53).
+//
+// The ID is one of the ServerStatus.SupportedLocaleIDs in the spelling used
+// there, chosen for what the client asked for: the client is told that this is
+// the locale that was used. It may be "", the invariant locale, if that is one
+// of them.
+//
+// ok is false if there is no locale to follow, because the call is not made
+// for a client or the backend lists no locales. Use the default then.
+//
+// All calls for a subscription, those of ReviseSamplingRates and WatchItems
+// included, have the locale of the Subscribe that created it.
+func LocaleFromContext(ctx context.Context) (id string, ok bool) {
+	id, ok = ctx.Value(localeKey{}).(string)
+	return id, ok
+}
+
+// ContextWithLocale returns a copy of ctx for which LocaleFromContext returns
+// id. The server uses it for its calls, and a backend may in its tests.
+func ContextWithLocale(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, localeKey{}, id)
 }
 
 // ReadRequestItem is one requested item for Reader.Read.

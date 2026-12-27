@@ -146,13 +146,13 @@ func TestHandleGetStatus_LocalizedRefetchIsNormalized(t *testing.T) {
 // — the shape normalizeStatus exists to absorb.
 type forgetfulStatus struct{}
 
-func (forgetfulStatus) GetStatus(_ context.Context, locale string) (backend.ServerStatus, error) {
+func (forgetfulStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	st := backend.ServerStatus{
 		StartTime:          time.Unix(0, 0).UTC(),
 		SupportedLocaleIDs: []string{"en-US", "de"},
 		ProductVersion:     "1.0",
 	}
-	if locale == "" {
+	if _, ok := backend.LocaleFromContext(ctx); !ok {
 		st.State = xmlda.ServerStateRunning
 	}
 	return st, nil

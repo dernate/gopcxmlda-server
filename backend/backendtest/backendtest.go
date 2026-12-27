@@ -78,6 +78,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		fn   func(*testing.T, Fixture)
 	}{
 		{"Validate", testValidate},
+		{"LocalesAreAccepted", testLocales},
 		{"ReadResultShape", testReadResultShape},
 		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem},
 		{"ReadEmptyRequest", testReadEmptyRequest},
@@ -148,6 +149,40 @@ func checkFailure(t *testing.T, what string, err error) {
 // one Result per requested item, in the same order. The server does not
 // reorder or re-pair them, so a backend that returns a different number
 // silently mislabels every item after the discrepancy.
+// testLocales checks that the backend works in every locale it lists. A
+// client is told that this locale was used, so what the server is and what an
+// item is must not depend on it.
+func testLocales(t *testing.T, f Fixture) {
+	ctx := context.Background()
+	st, err := f.Backend.Status.GetStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetStatus without a locale: %v — the server asks like that on its own account", err)
+	}
+	if len(st.SupportedLocaleIDs) == 0 {
+		t.Error("SupportedLocaleIDs is empty. It takes at least one, the first of which is the default.")
+	}
+	item := []backend.ReadRequestItem{{Ref: f.ReadableItem}}
+	plain, err := f.Backend.Reader.Read(ctx, item)
+	if err != nil || len(plain) != 1 {
+		return // the other checks are about that
+	}
+	for _, id := range st.SupportedLocaleIDs {
+		ctx := backend.ContextWithLocale(ctx, id)
+		got, err := f.Backend.Status.GetStatus(ctx)
+		if err != nil {
+			t.Errorf("GetStatus in the locale %q, which is a supported one: %v", id, err)
+		} else if !slices.Equal(got.SupportedLocaleIDs, st.SupportedLocaleIDs) || !got.StartTime.Equal(st.StartTime) {
+			t.Errorf("GetStatus in the locale %q reports other locales or another StartTime (%q, %v) than without one (%q, %v). "+
+				"Only VendorInfo and StatusInfo depend on the locale.", id, got.SupportedLocaleIDs, got.StartTime, st.SupportedLocaleIDs, st.StartTime)
+		}
+		if res, err := f.Backend.Reader.Read(ctx, item); err != nil {
+			t.Errorf("Read in the locale %q, which is a supported one: %v", id, err)
+		} else if len(res) == 1 && res[0].ResultID.IsError() != plain[0].ResultID.IsError() {
+			t.Errorf("Read in the locale %q reports %v for an item that reports %v without a locale", id, res[0].ResultID, plain[0].ResultID)
+		}
+	}
+}
+
 func testReadResultShape(t *testing.T, f Fixture) {
 	items := []backend.ReadRequestItem{
 		{Ref: f.ReadableItem},

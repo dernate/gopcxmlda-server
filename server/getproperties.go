@@ -18,6 +18,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req)
 
 	if h.backend.Properties == nil {
 		h.metrics.IncRequestError("GetProperties", "not_supported")

@@ -275,7 +275,7 @@ func acquire(sem chan struct{}) (release func(), ok bool) {
 func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerStatus, error) {
 	if h.cfg.StatusCacheTTL < 0 || opName == "GetStatus" {
 		st, err := observeBackend(ctx, h, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
-			return h.backend.Status.GetStatus(ctx, "")
+			return h.backend.Status.GetStatus(ctx)
 		})
 		if err != nil {
 			h.noteBackend(st, err)
@@ -341,7 +341,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		fetchCtx := context.WithoutCancel(ctx)
 		f.st, f.err = observeBackend(fetchCtx, h, "GetStatus", h.cfg.BackendTimeout,
 			func() (backend.ServerStatus, error) {
-				return h.backend.Status.GetStatus(fetchCtx, "")
+				return h.backend.Status.GetStatus(fetchCtx)
 			})
 		if f.err == nil {
 			f.st = h.normalizeStatus(f.st)
@@ -778,7 +778,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	// Locale "" here: this call exists only to obtain State for
+	// No locale in ctx yet: this call exists only to obtain State for
 	// RequiresFault, before the request body has been decoded and the
 	// client's requested LocaleID is even known (REQ-SERVER-002).
 	// GetStatus re-fetches with the requested locale when one was asked

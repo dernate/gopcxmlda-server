@@ -378,9 +378,9 @@ type gatedStatus struct {
 	gate *hangGate
 }
 
-func (s *gatedStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *gatedStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	s.gate.pass()
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // TestHandlePolledRefresh_ReportsTheStateAtReply: ReplyBase's ServerState

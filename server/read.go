@@ -19,6 +19,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req.Options)
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Read", "deadline_exceeded")

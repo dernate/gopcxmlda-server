@@ -201,7 +201,7 @@ func (b *Backend) simulate(ctx context.Context) {
 }
 
 // GetStatus implements backend.StatusProvider.
-func (b *Backend) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (b *Backend) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{
 		State:              xmlda.ServerStateRunning,
 		StartTime:          b.start,

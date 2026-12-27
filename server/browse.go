@@ -17,6 +17,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req)
 
 	if h.backend.Browser == nil {
 		h.metrics.IncRequestError("Browse", "not_supported")

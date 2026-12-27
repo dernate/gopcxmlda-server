@@ -30,6 +30,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req.Options)
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Write", "deadline_exceeded")

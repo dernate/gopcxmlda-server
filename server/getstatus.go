@@ -24,7 +24,7 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 		return
 	}
 
-	// ServeHTTP fetched the status with locale "" — it had to, since the
+	// ServeHTTP fetched the status without a locale — it had to, since the
 	// request body (and with it the client's LocaleID) was not yet decoded
 	// at that point. StatusInfo and VendorInfo are specified as
 	// locale-specific, so a client that asked for a locale must have its
@@ -36,10 +36,14 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 	// always a live one, since ServeHTTP bypasses Config.StatusCacheTTL
 	// for GetStatus specifically (see statusFor).
 	status := oc.status
+	// The same goes for the invariant locale, whose ID is "". Naming that
+	// one to a server that does not have it is asking for the default.
 	revised := localeFor(req, status.SupportedLocaleIDs)
-	if revised != "" && req.LocaleID != "" {
+	_, asked := req.RequestedLocaleID()
+	if asked && len(status.SupportedLocaleIDs) > 0 && (req.LocaleID != "" || revised == "") {
+		ctx := backend.ContextWithLocale(ctx, revised)
 		localized, err := observeBackend(ctx, h, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
-			return h.backend.Status.GetStatus(ctx, revised)
+			return h.backend.Status.GetStatus(ctx)
 		})
 		if err != nil {
 			h.backendFailed(w, soapVersion(doc), "GetStatus", err)

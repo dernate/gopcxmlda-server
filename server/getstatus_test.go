@@ -48,7 +48,7 @@ func TestHandleGetStatus_StartTimeConstantAcrossCalls(t *testing.T) {
 }
 
 // TestHandleGetStatus_LocaleRequested_RefetchesWithRevisedLocale
-// reproduces the gap where ServeHTTP's own status.GetStatus(ctx, "") call
+// reproduces the gap where ServeHTTP's own status.GetStatus call without a locale
 // (needed to evaluate RequiresFault before the request body is even
 // decoded) was reused as-is for the whole response — so a client
 // requesting a supported, non-default locale got RevisedLocaleID set to
@@ -72,11 +72,11 @@ func TestHandleGetStatus_LocaleRequested_RefetchesWithRevisedLocale(t *testing.T
 		t.Fatalf("got StatusInfo=%q, want the de-DE-specific text — the backend was not re-fetched with the requested locale", got.Status.StatusInfo)
 	}
 
-	// ServeHTTP's own pre-decode call (locale "") plus handleGetStatus's
+	// ServeHTTP's own pre-decode call (no locale) plus handleGetStatus's
 	// re-fetch (locale "de-DE"): exactly two calls, in that order.
 	calls := status.CalledLocales()
-	if len(calls) != 2 || calls[0] != "" || calls[1] != "de-DE" {
-		t.Fatalf("got backend GetStatus calls %v, want [\"\" \"de-DE\"]", calls)
+	if len(calls) != 2 || calls[0] != "none" || calls[1] != "de-DE" {
+		t.Fatalf("got backend GetStatus calls %v, want [none de-DE]", calls)
 	}
 }
 
@@ -108,7 +108,7 @@ func TestHandleGetStatus_UnsupportedLocale_RefetchesWithFallback(t *testing.T) {
 
 // TestHandleGetStatus_NoLocaleRequested_NoRefetch is the regression-safety
 // companion: when the client asks for no locale at all, the first
-// (locale-"") fetch already holds the right answer, and a second backend
+// (locale-less) fetch already holds the right answer, and a second backend
 // call would be pure waste.
 func TestHandleGetStatus_NoLocaleRequested_NoRefetch(t *testing.T) {
 	be, status, _ := newMinimalBackend()
@@ -119,8 +119,8 @@ func TestHandleGetStatus_NoLocaleRequested_NoRefetch(t *testing.T) {
 	if got.Result.RevisedLocaleID != "en-US" {
 		t.Fatalf("got RevisedLocaleID=%q, want the default en-US", got.Result.RevisedLocaleID)
 	}
-	if calls := status.CalledLocales(); len(calls) != 1 || calls[0] != "" {
-		t.Fatalf("got backend GetStatus calls %v, want exactly one call with locale \"\"", calls)
+	if calls := status.CalledLocales(); len(calls) != 1 || calls[0] != "none" {
+		t.Fatalf("got backend GetStatus calls %v, want exactly one call without a locale", calls)
 	}
 }
 

@@ -253,11 +253,12 @@ type localeFailingStatus struct {
 	err    error
 }
 
-func (s localeFailingStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s localeFailingStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
+	locale, _ := backend.LocaleFromContext(ctx)
 	if s.locale == "*" || (s.locale != "" && s.locale == locale) {
 		return backend.ServerStatus{}, s.err
 	}
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // TestBackendError_IsLoggedForTheOperator: the client only ever sees the
@@ -390,7 +391,7 @@ func TestGetStatus_MissingStartTimeAndVersion(t *testing.T) {
 
 type fixedStatus backend.ServerStatus
 
-func (s fixedStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (s fixedStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus(s), nil
 }
 

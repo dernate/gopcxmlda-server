@@ -40,9 +40,13 @@ func newTestStatus() *testStatus {
 	return &testStatus{state: xmlda.ServerStateRunning, start: testEpoch, locales: []string{"en-US"}}
 }
 
-func (s *testStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *testStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	locale, ok := backend.LocaleFromContext(ctx)
+	if !ok {
+		locale = "none"
+	}
 	s.calledLocales = append(s.calledLocales, locale)
 	return backend.ServerStatus{
 		State:              s.state,
@@ -66,7 +70,7 @@ func (s *testStatus) SetLocales(locales []string) {
 	s.locales = locales
 }
 
-// SetStatusInfo makes GetStatus(ctx, locale) return info for that exact
+// SetStatusInfo makes GetStatus return info for that exact
 // locale string.
 func (s *testStatus) SetStatusInfo(locale, info string) {
 	s.mu.Lock()

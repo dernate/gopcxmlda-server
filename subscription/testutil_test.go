@@ -197,7 +197,7 @@ func (c *clampReader) Read(ctx context.Context, items []backend.ReadRequestItem)
 
 type fixStatus struct{}
 
-func (fixStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (fixStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{
 		State:              xmlda.ServerStateRunning,
 		SupportedLocaleIDs: []string{"en-US"},

@@ -99,7 +99,7 @@ func TestBackendValidate(t *testing.T) {
 
 type stubStatus struct{}
 
-func (stubStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (stubStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{}, nil
 }
 

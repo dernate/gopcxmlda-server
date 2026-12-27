@@ -14,7 +14,7 @@ import (
 // compile-time check as much as a runtime one.
 type stubBackend struct{}
 
-func (stubBackend) GetStatus(ctx context.Context, locale string) (ServerStatus, error) {
+func (stubBackend) GetStatus(ctx context.Context) (ServerStatus, error) {
 	return ServerStatus{StartTime: time.Now(), SupportedLocaleIDs: []string{"en-US"}}, nil
 }
 

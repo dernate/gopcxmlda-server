@@ -392,7 +392,9 @@ type Config struct {
 	// ErrorText supplies the human-readable text for a result code, in the
 	// response's Errors list and in SOAP faults. It receives the code and
 	// the locale the server resolved for the request (the default one for a
-	// request that cannot be read), and should return
+	// request that cannot be read). That is "" for the invariant locale, and
+	// "und", the language tag for "undetermined", as long as the backend has
+	// not named its locales. It should return
 	// xmlda.StandardErrorText, or "", for codes it does not handle. That
 	// text is in English, whatever locale the response names, so a server
 	// that lists other SupportedLocaleIDs needs this function; a locale it

@@ -16,7 +16,7 @@ import (
 
 type okStatus struct{}
 
-func (okStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (okStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{
 		State: xmlda.ServerStateRunning, StartTime: time.Unix(0, 0).UTC(),
 		SupportedLocaleIDs: []string{"en-US"},
@@ -451,6 +451,82 @@ func TestSuite_ChecksSamplingRates(t *testing.T) {
 		}}, true},
 	} {
 		if failed := runCapturing(t, "rates", testReviseSamplingRates, fixtureFor(tc.r)); failed != tc.fails {
+			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
+		}
+	}
+}
+
+// localeBackend answers GetStatus and Read by functions of the locale.
+type localeBackend struct {
+	status func(id string, ok bool) (backend.ServerStatus, error)
+	read   func(id string, ok bool) error
+}
+
+func (b localeBackend) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
+	return b.status(backend.LocaleFromContext(ctx))
+}
+
+func (b localeBackend) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	if err := b.read(backend.LocaleFromContext(ctx)); err != nil {
+		return nil, err
+	}
+	return goodReader{}.Read(ctx, items)
+}
+
+func TestSuite_ChecksLocales(t *testing.T) {
+	start := time.Unix(1, 0)
+	listed := func(ids ...string) (backend.ServerStatus, error) {
+		return backend.ServerStatus{State: xmlda.ServerStateRunning, StartTime: start, SupportedLocaleIDs: ids}, nil
+	}
+	good := localeBackend{
+		status: func(string, bool) (backend.ServerStatus, error) { return listed("en", "de", "") },
+		read:   func(string, bool) error { return nil },
+	}
+	for name, tc := range map[string]struct {
+		change func(*localeBackend)
+		fails  bool
+	}{
+		"good": {func(*localeBackend) {}, false},
+		"none": {func(b *localeBackend) {
+			b.status = func(string, bool) (backend.ServerStatus, error) { return listed() }
+		}, true},
+		"needs a locale": {func(b *localeBackend) {
+			b.status = func(_ string, ok bool) (backend.ServerStatus, error) {
+				if !ok {
+					return backend.ServerStatus{}, errUnknown
+				}
+				return listed("en")
+			}
+		}, true},
+		"lists only the current one": {func(b *localeBackend) {
+			b.status = func(id string, ok bool) (backend.ServerStatus, error) {
+				if ok {
+					return listed(id)
+				}
+				return listed("en", "de")
+			}
+		}, true},
+		"cannot read in one of them": {func(b *localeBackend) {
+			b.read = func(id string, _ bool) error {
+				if id == "de" {
+					return errUnknown
+				}
+				return nil
+			}
+		}, true},
+		"takes the invariant one for none": {func(b *localeBackend) {
+			b.read = func(id string, ok bool) error {
+				if ok && id == "" {
+					return errUnknown
+				}
+				return nil
+			}
+		}, true},
+	} {
+		b := good
+		tc.change(&b)
+		f := Fixture{Backend: backend.Backend{Status: b, Reader: b}, ReadableItem: backend.ItemRef{ItemName: "ok"}}
+		if failed := runCapturing(t, "locales", testLocales, f); failed != tc.fails {
 			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
 		}
 	}

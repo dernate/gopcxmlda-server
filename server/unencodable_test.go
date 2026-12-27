@@ -364,7 +364,7 @@ func TestAlteredTexts_EveryBackendString(t *testing.T) {
 
 type badStatus struct{ status backend.ServerStatus }
 
-func (s badStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (s badStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return s.status, nil
 }
 
