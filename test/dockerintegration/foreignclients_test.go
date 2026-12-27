@@ -1,6 +1,7 @@
 package dockerintegration
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -39,7 +40,7 @@ import (
 //     rather than something quietly skipped. It decodes into a typed sum
 //     type, so an ArrayOfDouble either arrives as a vector of doubles or
 //     not at all, and it parses SOAP faults in both the 1.1 and 1.2
-//     shapes.
+//     shapes, though of a 1.2 one not the Subcode, where the OPC code is.
 //   - zeep — NOT an OPC client but a generic SOAP/XSD stack, generating
 //     its proxy from testdata/schema/opcxmlda.wsdl and validating every
 //     response against the schema strictly. It checks schema conformance
@@ -49,7 +50,8 @@ import (
 //
 // Each client prints one "CHECK <name> <ok|fail> <detail>" line per
 // assertion, so a failure is attributed to the assertion that failed
-// rather than to an opaque non-zero exit.
+// rather than to an opaque non-zero exit. A "NOTE" line says what a client
+// is unable to check; it is logged.
 //
 // The clients run sequentially against one shared server, deliberately
 // not in parallel: two of them write the same items and assert the
@@ -71,11 +73,13 @@ func TestForeignClients_DriveEveryOperation(t *testing.T) {
 	})
 
 	const serverAlias = "opcxmlda-server"
+	var serverBuild buildLog
 	server, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			FromDockerfile: testcontainers.FromDockerfile{
-				Context:    "../..",
-				Dockerfile: "test/dockerintegration/Dockerfile",
+				Context:        "../..",
+				Dockerfile:     "test/dockerintegration/Dockerfile",
+				BuildLogWriter: &serverBuild,
 			},
 			ExposedPorts:   []string{"8080/tcp"},
 			Networks:       []string{net.Name},
@@ -85,6 +89,7 @@ func TestForeignClients_DriveEveryOperation(t *testing.T) {
 		Started: true,
 	})
 	if err != nil {
+		serverBuild.print(t, "the server")
 		t.Fatalf("starting server container: %v", err)
 	}
 	t.Cleanup(func() {
@@ -203,10 +208,22 @@ func foreignClients() []foreignClientSpec {
 	return specs
 }
 
+// buildLog keeps what Docker says while it builds an image. Without it a
+// failed build is reported as the command and its exit code, and the reason,
+// such as a download that failed, is lost. It is printed only if the container
+// could not be started, since a build of the Haskell client says a lot.
+type buildLog struct{ bytes.Buffer }
+
+func (l *buildLog) print(t *testing.T, image string) {
+	t.Helper()
+	t.Logf("build log of the image for %s:\n%s", image, l.String())
+}
+
 func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignClientSpec) {
 	t.Helper()
 	ctx := context.Background()
 
+	var clientBuild buildLog
 	client, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			FromDockerfile: testcontainers.FromDockerfile{
@@ -220,9 +237,10 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 				// compiles a GHC snapshot — tens of minutes, from a layer
 				// that depends only on its stack.yaml and driver.cabal and
 				// so never actually needs rebuilding.
-				Repo:      "gopcxmlda-interop-" + spec.name,
-				Tag:       "latest",
-				KeepImage: true,
+				Repo:           "gopcxmlda-interop-" + spec.name,
+				Tag:            "latest",
+				KeepImage:      true,
+				BuildLogWriter: &clientBuild,
 			},
 			Networks: []string{netName},
 			Env: map[string]string{
@@ -235,6 +253,7 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 		Started: true,
 	})
 	if err != nil {
+		clientBuild.print(t, "the client "+spec.name)
 		t.Fatalf("running %s client container: %v", spec.name, err)
 	}
 	t.Cleanup(func() {
@@ -264,6 +283,11 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 	checks, failed := parseForeignChecks(out)
 	for _, f := range failed {
 		t.Errorf("%s check %q failed: %s", spec.name, f.name, f.detail)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if i := strings.Index(line, "NOTE "); i >= 0 {
+			t.Logf("%s: %s", spec.name, line[i:])
+		}
 	}
 	if checks == 0 {
 		t.Fatalf("the %s client produced no CHECK lines at all — it did not get far enough "+

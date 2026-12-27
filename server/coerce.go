@@ -40,6 +40,18 @@ func convertToType(v xmlda.Value, t xmlda.QName) (xmlda.Value, error) {
 	return v.ConvertTo(xmlda.ScalarType(t.Local))
 }
 
+// undefinedType reports whether reqType names a type in the namespace of XML
+// Schema or of OPC XML-DA that is not defined there, so that no value can ever
+// be converted to it. "anyType" is none, as in coerceToReqType. A vendor's type
+// and the types of XML Schema that the protocol does not list may be the item's
+// own, which is a matter of its value.
+func undefinedType(reqType *xmlda.QName) bool {
+	if reqType == nil || reqType.Local == "anyType" || reqType.Space != xmlda.XSDNamespace && reqType.Space != xmlda.Namespace {
+		return false
+	}
+	return xmlda.NewNil(*reqType).CheckEncodable() != nil
+}
+
 // coercionError returns the result code for an item whose value v
 // coerceToReqType could not convert to reqType: E_RANGE ("The value was out
 // of range", §3.1.9 p.38) if the types convert but this value does not fit,
@@ -67,6 +79,9 @@ func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.Err
 	if !haveSample || reqType == nil {
 		return sample, haveSample, resultID
 	}
+	if undefinedType(reqType) {
+		return backend.ItemSample{}, false, xmlda.ErrBadType
+	}
 	// A Bad-quality item with no last-known value carries no value to
 	// coerce — xmlda.NewNil(typ) by contract, or an unconstructed Value
 	// from a backend that skipped that step. Coercion would fail on the
@@ -74,7 +89,7 @@ func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.Err
 	// where "sensor unreadable" is the truth, and discarding the Quality
 	// that carried it. The requested type is simply not applicable here.
 	// Nor is it to a value that stays here because of its quality.
-	if !valueIsSent(sample) || sample.Value.IsNil() {
+	if !valueIsSent(sample) {
 		return sample, haveSample, resultID
 	}
 	coerced, ok := coerceToReqType(sample.Value, reqType)

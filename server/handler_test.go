@@ -23,7 +23,7 @@ import (
 // can forget.
 type brokenStatus struct{}
 
-func (brokenStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (brokenStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{}, nil // no State, no StartTime, no locales
 }
 
@@ -168,7 +168,7 @@ func (b *blockingStatus) WaitEntered(d time.Duration) bool {
 	}
 }
 
-func (b *blockingStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (b *blockingStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	b.once.Do(func() { b.entered = make(chan struct{}) })
 	select {
 	case <-b.entered:
@@ -180,7 +180,7 @@ func (b *blockingStatus) GetStatus(ctx context.Context, locale string) (backend.
 	case <-ctx.Done():
 		return backend.ServerStatus{}, ctx.Err()
 	}
-	return b.testStatus.GetStatus(ctx, locale)
+	return b.testStatus.GetStatus(ctx)
 }
 
 // --- the status cache must not leak goroutines against a stuck backend ---
@@ -190,7 +190,7 @@ func (b *blockingStatus) GetStatus(ctx context.Context, locale string) (backend.
 // library call, which is the common case rather than the exotic one.
 type hangingStatus struct{ release chan struct{} }
 
-func (h hangingStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (h hangingStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	<-h.release
 	return backend.ServerStatus{
 		State: xmlda.ServerStateRunning, StartTime: time.Unix(0, 0).UTC(),

@@ -45,7 +45,8 @@ func TestStress_ConcurrentCreateCancelRefresh(t *testing.T) {
 			ref := backend.ItemRef{ItemName: itemName(w % 20)}
 			for range opsPerWorker {
 				res, err := m.Create(context.Background(), CreateRequest{
-					Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH"}},
+					ReturnValuesOnReply: true,
+					Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH"}},
 				})
 				if err != nil {
 					t.Errorf("Create: %v", err)
@@ -93,7 +94,8 @@ func TestStress_SharedHandleOverlappingRefresh(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)

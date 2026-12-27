@@ -45,7 +45,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 	// call's duration, so an unbounded list is an amplification vector.
 	if !h.checkItemCount(len(req.ServerSubHandles)) {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many subscription handles in one SubscriptionPolledRefresh request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many subscription handles in one SubscriptionPolledRefresh request")))
 		return
 	}
 
@@ -111,10 +111,15 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // waits for pile up; DataBufferOverflow is the specification's way to say
 // that there were more than the server's resources allow (§3.6.2 p. 65),
 // and it obliges the server to "provide at least the most recent change for
-// each item". Only if not even that fits is there a fault, and the changes
-// stay available to a refresh that asks for less. The same goes for all the
-// changes if it is other requests that leave no memory: that is over soon,
-// and no reason to give up any.
+// each item". The values that a Subscribe with ReturnValuesOnReply="false" did
+// not return are no changes. Those without room wait for the next refresh, and
+// go before all else then, for which changes of other items may have to wait
+// (subscription.RefreshResult.Reduce). Only if not even that fits is there a
+// fault, and the changes stay available to a refresh that asks for less. One
+// change that is too large for a reply of its own is therefore a fault at every
+// refresh, for all items in it, until the item has another value; what waits lets
+// the other items go ahead, and is one if there is nothing else. The same goes for all the changes if it is other requests that leave
+// no memory: that is over soon, and no reason to give up any.
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
 	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
@@ -134,7 +139,8 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 			}
 			resp = h.refreshResponse(res, opts, oc)
 			if out, err = encodeResponse(h, w, version, resp); err == nil {
-				h.log.Warn("reply reduced by a configured limit, the oldest changes are left out", "operation", opName,
+				h.log.Warn("reply reduced by a configured limit; the oldest changes are left out, "+
+					"but values the client has not had since it subscribed, and what these leave no room for, wait for the next refresh", "operation", opName,
 					"limit", limit, "value", value)
 				break
 			}
@@ -262,11 +268,10 @@ func (h *Handler) stateNow(ctx context.Context, atReceipt xmlda.ServerState) xml
 // this server will actually honor, or the fault code to emit if the
 // request is unusable (§3.1.9's E_INVALIDHOLDTIME).
 //
-// The exact zero time.Time (year 1, month 1, day 1) is always rejected:
-// it is not a value any client would legitimately request, but the
-// unmistakable signature of an uninitialized dateTime from a naive client
-// library — which "hold until a time already past" would otherwise
-// silently accept as "do not hold at all".
+// A HoldTime that is already past, however far, is reached: the server holds
+// off only "until the absolute time of the server is equal or greater than
+// this value" (§3.6.1, p.62). That includes 0001-01-01, which some client
+// libraries send for a date that was never set.
 //
 // A HoldTime beyond Config.MaxPolledRefreshWait is CLAMPED to that
 // ceiling by default, not rejected. Rejecting it reads as the stricter,
@@ -282,9 +287,6 @@ func (h *Handler) stateNow(ctx context.Context, atReceipt xmlda.ServerState) xml
 func (h *Handler) resolveHoldTime(holdTime *time.Time, now time.Time) (*time.Time, xmlda.ErrorCode, bool) {
 	if holdTime == nil {
 		return nil, xmlda.ErrorCode{}, false
-	}
-	if holdTime.IsZero() {
-		return nil, xmlda.ErrInvalidHoldTime, true
 	}
 	ceiling := now.Add(h.cfg.MaxPolledRefreshWait)
 	if holdTime.After(ceiling) {

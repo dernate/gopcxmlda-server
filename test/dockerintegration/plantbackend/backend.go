@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -200,7 +201,7 @@ func (b *Backend) simulate(ctx context.Context) {
 }
 
 // GetStatus implements backend.StatusProvider.
-func (b *Backend) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (b *Backend) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{
 		State:              xmlda.ServerStateRunning,
 		StartTime:          b.start,
@@ -231,6 +232,21 @@ func (b *Backend) Read(ctx context.Context, items []backend.ReadRequestItem) ([]
 		out[i] = backend.Result[backend.ItemSample]{Value: sample}
 	}
 	return out, nil
+}
+
+// fastestScan is the shortest interval at which the items can be sampled, the
+// scanRate property.
+const fastestScan = 100 * time.Millisecond
+
+// ReviseSamplingRates implements backend.SamplingRateReviser, as a device with
+// a scan cycle does. A request for the fastest rate is one for 0, and so gets
+// that of the scan, too.
+func (b *Backend) ReviseSamplingRates(_ context.Context, reqs []backend.RateRequest) ([]time.Duration, error) {
+	rates := make([]time.Duration, len(reqs))
+	for i, r := range reqs {
+		rates[i] = max(r.RequestedSamplingRate, fastestScan)
+	}
+	return rates, nil
 }
 
 // Write implements backend.Writer.
@@ -313,8 +329,16 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
 	parent := req.Ref.ItemName
 	b.mu.RLock()
-	children := append([]string(nil), b.tree[parent]...)
+	level, isBranch := b.tree[parent]
+	children := append([]string(nil), level...)
+	_, isItem := b.items[req.Ref]
 	b.mu.RUnlock()
+	switch {
+	case req.Ref.ItemPath != "":
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemPath}
+	case !isBranch && !isItem:
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+	}
 
 	var candidates []backend.BrowseElement
 	for _, name := range children {
@@ -331,13 +355,13 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		if req.Filter == xmlda.BrowseFilterItem && !isItem {
 			continue
 		}
-		if req.Filter == xmlda.BrowseFilterBranch && !hasChildren {
+		if req.Filter == xmlda.BrowseFilterBranch && isItem && !hasChildren {
 			continue
 		}
 
 		el := backend.BrowseElement{Name: name, Ref: &ref, IsItem: isItem, HasChildren: hasChildren}
-		if isItem && req.ReturnAllProperties {
-			el.Properties = propertiesFor(itm, req.ReturnPropertyValues)
+		if isItem && (req.ReturnAllProperties || len(req.PropertyNames) > 0) {
+			el.Properties = propertiesFor(itm, req.ReturnAllProperties, req.PropertyNames, req.ReturnPropertyValues)
 		}
 		candidates = append(candidates, el)
 	}
@@ -355,7 +379,8 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 	if req.ContinuationPoint != "" {
 		n, err := strconv.Atoi(req.ContinuationPoint)
 		if err != nil || n < 0 || n > len(candidates) {
-			return backend.BrowseResult{}, fmt.Errorf("plantbackend: unusable continuation point %q", req.ContinuationPoint)
+			return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrInvalidContinuationPoint,
+				Err: fmt.Errorf("plantbackend: unusable continuation point %q", req.ContinuationPoint)}
 		}
 		offset = n
 	}
@@ -423,7 +448,11 @@ func coerceToCanonical(v xmlda.Value, want xmlda.QName) (xmlda.Value, bool) {
 // independent client (NothinRandom/pyopcxmlda) models a property reply
 // as dataType/value/timestamp/accessRights/scanRate/quality/euType, and
 // every one of those is already sitting in the item struct.
-func propertiesFor(itm *item, includeValue bool) []backend.Property {
+//
+// Unless all is set, only those in names are returned. A name the item does
+// not have is left out, for which the server reports E_INVALIDPID. The values
+// may be there without includeValues; the server leaves them out then.
+func propertiesFor(itm *item, all bool, names []xmlda.QName, includeValues bool) []backend.Property {
 	itm.mu.Lock()
 	value := itm.value
 	description := itm.description
@@ -460,7 +489,7 @@ func propertiesFor(itm *item, includeValue bool) []backend.Property {
 		// The fastest rate the source could be sampled at, in
 		// milliseconds (§3.1.10 p.40) — the fixture's simulator ticks
 		// every 100ms.
-		{ID: xmlda.PropScanRate, Value: xmlda.NewFloat32(100)},
+		{ID: xmlda.PropScanRate, Value: xmlda.NewFloat32(float32(fastestScan / time.Millisecond))},
 		{ID: xmlda.PropEUType, Value: xmlda.NewString(euType)},
 		{ID: xmlda.PropDescription, Value: xmlda.NewString(description)},
 	}
@@ -470,12 +499,13 @@ func propertiesFor(itm *item, includeValue bool) []backend.Property {
 			backend.Property{ID: xmlda.PropLowEU, Value: xmlda.NewFloat64(rangeMin)},
 		)
 	}
-	if includeValue {
-		p := backend.Property{ID: xmlda.PropValue, Value: value}
-		if writeOnly {
-			p = backend.Property{ID: xmlda.PropValue, ResultID: xmlda.ErrWriteOnly}
-		}
-		props = append(props, p)
+	p := backend.Property{ID: xmlda.PropValue, Value: value}
+	if writeOnly && includeValues {
+		p = backend.Property{ID: xmlda.PropValue, ResultID: xmlda.ErrWriteOnly}
+	}
+	props = append(props, p)
+	if !all {
+		props = slices.DeleteFunc(props, func(p backend.Property) bool { return !slices.Contains(names, p.QName()) })
 	}
 	return props
 }
@@ -491,7 +521,7 @@ func (b *Backend) GetProperties(ctx context.Context, reqs []backend.PropertyRequ
 			out[i] = backend.Result[[]backend.Property]{ResultID: xmlda.ErrUnknownItemName}
 			continue
 		}
-		out[i] = backend.Result[[]backend.Property]{Value: propertiesFor(itm, r.IncludeValues)}
+		out[i] = backend.Result[[]backend.Property]{Value: propertiesFor(itm, r.All, r.Names, r.IncludeValues)}
 	}
 	return out, nil
 }

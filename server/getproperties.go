@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/soap"
@@ -17,6 +18,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req)
 
 	if h.backend.Properties == nil {
 		h.metrics.IncRequestError("GetProperties", "not_supported")
@@ -31,18 +33,18 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	// neither limit describes. A 215 KB request produced 739 MB.
 	if !h.checkItemCount(len(req.PropertyNames)) {
 		h.metrics.IncRequestError("GetProperties", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many property names in one GetProperties request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many property names in one GetProperties request")))
 		return
 	}
 	if n, m := len(req.ItemIDs), len(req.PropertyNames); h.cfg.MaxItemsPerRequest > 0 && m > 0 &&
 		n > h.cfg.MaxItemsPerRequest/m {
 		h.metrics.IncRequestError("GetProperties", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many item/property combinations in one GetProperties request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many item/property combinations in one GetProperties request")))
 		return
 	}
 	if !h.checkItemCount(len(req.ItemIDs)) {
 		h.metrics.IncRequestError("GetProperties", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one GetProperties request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many items in one GetProperties request")))
 		return
 	}
 	if h.rejectOverlong(w, doc, "GetProperties", append(propertyNameStrings(req.PropertyNames),
@@ -52,31 +54,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		return
 	}
 
-	// PropertyNames identifies properties by QName; translate the
-	// standard-namespace ones back to PropertyID for the backend contract.
-	// Resolved once for the whole request, not once per item: the list is
-	// request-level, so re-deriving it inside the item loop produced the
-	// identical slice len(ItemIDs) times.
-	//
-	// PropertyNames is ignored entirely when ReturnAllProperties is set
-	// (REQ-PROPERTIES-001), so unresolvable names are only a condition
-	// worth reporting when it isn't.
-	var ids []xmlda.PropertyID
-	var unknownNames []xmlda.QName
-	if !req.ReturnAllProperties {
-		for _, pn := range req.PropertyNames {
-			if id, ok := standardPropertyIDFor(pn); ok {
-				ids = append(ids, id)
-				continue
-			}
-			// A name this server cannot resolve to a property is
-			// E_INVALIDPID, reported per-property in the reply. Dropping
-			// it silently left the client unable to tell "that property
-			// does not exist here" from "that property exists and has no
-			// value" — the property simply vanished from the response.
-			unknownNames = append(unknownNames, pn)
-		}
-	}
+	names := requestedProperties(req.ReturnAllProperties, req.PropertyNames)
 
 	refs := make([]backend.ItemRef, len(req.ItemIDs))
 	reqs := make([]backend.PropertyRequest, 0, len(req.ItemIDs))
@@ -102,7 +80,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		reqs = append(reqs, backend.PropertyRequest{
 			Ref:           ref,
 			All:           req.ReturnAllProperties,
-			PropertyIDs:   ids,
+			Names:         names,
 			IncludeValues: req.ReturnPropertyValues,
 		})
 		reqIdx = append(reqIdx, i)
@@ -140,26 +118,18 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 			path := refs[i].ItemPath
 			list.ItemPath = &path
 		}
-		for _, p := range res.Value {
-			// The code is the converted property's: a value that cannot be
-			// encoded turns into one the backend knows nothing of.
-			ip := h.toItemProperty(p, req.ReturnPropertyValues)
-			list.Properties = append(list.Properties, ip)
-			codes = append(codes, ip.ResultID)
+		// Only an item the backend could resolve at all has properties, or
+		// lacks one: an item that itself failed (e.g. E_UNKNOWNITEMNAME)
+		// reports none, and appending per-property conditions to it would
+		// contradict PropertyReader's documented per-ITEM/per-PROPERTY
+		// split. A success code does not make it one.
+		asked := names
+		if !hasUsableValue(res.ResultID) {
+			asked = nil
 		}
-		// Only for an item the backend could resolve at all: an item that
-		// itself failed (e.g. E_UNKNOWNITEMNAME) reports no properties,
-		// and appending per-property conditions to it would contradict
-		// PropertyReader's documented per-ITEM/per-PROPERTY split.
-		// A success code does not make it one.
-		if hasUsableValue(res.ResultID) {
-			for _, pn := range unknownNames {
-				list.Properties = append(list.Properties, xmlda.ItemProperty{
-					Name:     pn,
-					ResultID: xmlda.ErrInvalidPID,
-				})
-				codes = append(codes, xmlda.ErrInvalidPID)
-			}
+		list.Properties = h.itemProperties(res.Value, asked, req.ReturnPropertyValues)
+		for _, p := range list.Properties {
+			codes = append(codes, p.ResultID)
 		}
 		lists[i] = list
 		codes = append(codes, res.ResultID)
@@ -184,26 +154,84 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	writeResponse(h, w, "GetProperties", soapVersion(doc), resp)
 }
 
-// standardPropertyIDs are the standard property IDs this server can
-// resolve a requested QName back to: the specification's 1-8 and 100-108
-// (§4.2). Built into a reverse lookup table once at init rather than
-// re-scanned linearly per requested name.
-var standardPropertyIDs = []xmlda.PropertyID{
-	xmlda.PropDataType, xmlda.PropValue, xmlda.PropQuality, xmlda.PropTimestamp,
-	xmlda.PropAccessRights, xmlda.PropScanRate, xmlda.PropEUType, xmlda.PropEUInfo,
-	xmlda.PropEngineeringUnits, xmlda.PropDescription, xmlda.PropHighEU, xmlda.PropLowEU,
-	xmlda.PropHighIR, xmlda.PropLowIR, xmlda.PropCloseLabel, xmlda.PropOpenLabel, xmlda.PropTimeZone,
+// requestedProperties are the properties that a Browse or GetProperties asks
+// for by name, as the backend gets them.
+//
+// A name without a namespace that is a standard one means that one. Strictly
+// it is another, unknown name, but no vendor may use it (§3.1.10, p.39), and
+// it is what toolkits send that prefix every element: the PropertyNames
+// <accessRights> of the specification's example (p.77) has no namespace once
+// the default one is gone.
+func requestedProperties(all bool, names []xmlda.QName) []xmlda.QName {
+	if all {
+		return nil // "PropertyName is ignored" (p.70, p.77)
+	}
+	out := slices.Clone(names)
+	for i, n := range out {
+		if n.Space == "" && standardPropertyNames[n.Local] {
+			out[i].Space = xmlda.Namespace
+		}
+	}
+	return out
 }
 
-var standardPropertyIDByName = func() map[xmlda.QName]xmlda.PropertyID {
-	m := make(map[xmlda.QName]xmlda.PropertyID, len(standardPropertyIDs))
-	for _, id := range standardPropertyIDs {
-		m[xmlda.StandardPropertyName(id)] = id
+// itemProperties are the properties of one item for the reply: those the
+// backend returned, and E_INVALIDPID for each of the names asked for that it
+// left out. Without that the client could not tell a property that does not
+// exist from one that has no value.
+func (h *Handler) itemProperties(props []backend.Property, names []xmlda.QName, includeValues bool) []xmlda.ItemProperty {
+	if len(props) == 0 && len(names) == 0 {
+		return nil
+	}
+	out := make([]xmlda.ItemProperty, 0, max(len(props), len(names)))
+	returned := make(map[xmlda.QName]bool, len(names))
+	for _, p := range props {
+		if !h.hasPropertyName(p) {
+			continue
+		}
+		ip := h.toItemProperty(p, includeValues)
+		out = append(out, ip)
+		returned[ip.Name] = true
+	}
+	for _, n := range names {
+		if !returned[n] {
+			out = append(out, xmlda.ItemProperty{Name: n, ResultID: xmlda.ErrInvalidPID})
+			returned[n] = true
+		}
+	}
+	return out
+}
+
+// hasPropertyName reports whether p can be named in a reply, where Name is a
+// QName and required (§3.1.10, p.38), and logs it if not. Without a namespace
+// the reply would claim it to be a property of OPC XML-DA, since that is the
+// default namespace there.
+func (h *Handler) hasPropertyName(p backend.Property) bool {
+	name := p.QName()
+	problem := ""
+	switch {
+	case name.Local == "":
+		problem = "it has neither the ID of a standard property nor a Name"
+	case name.Space == "":
+		problem = "Namespace is not set, which has to be a URI of the vendor's"
+	case xmlda.NewQNameValue(name).CheckEncodable() != nil:
+		problem = "Name or Namespace is not possible in XML"
+	default:
+		return true
+	}
+	h.logItemProblem(h.log.Error, "property name", p.Name, "backend returned an item property that has no usable name; leaving it out",
+		"property", quotedName(p.Name), "id", int(p.ID), "problem", problem)
+	return false
+}
+
+// standardPropertyNames are the local names of the specification's
+// properties: IDs 1-8 and 100-108 (§3.1.10, pp.40-42).
+var standardPropertyNames = func() map[string]bool {
+	m := map[string]bool{}
+	for id := xmlda.PropDataType; id <= xmlda.PropTimeZone; id++ {
+		if name := xmlda.StandardPropertyName(id); !name.IsZero() {
+			m[name.Local] = true
+		}
 	}
 	return m
 }()
-
-func standardPropertyIDFor(qn xmlda.QName) (xmlda.PropertyID, bool) {
-	id, ok := standardPropertyIDByName[qn]
-	return id, ok
-}

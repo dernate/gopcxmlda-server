@@ -46,7 +46,7 @@ func TestItemValue_TransmitsWithQualifier(t *testing.T) {
 		}
 
 		var back ItemValue
-		if err := Decode(out, &back); err != nil || back.DecodeErr != nil || back.Value == nil {
+		if err := decodeFragment(out, &back); err != nil || back.DecodeErr != nil || back.Value == nil {
 			t.Errorf("%s: decoding: %v, %+v", got, err, back)
 			continue
 		}
@@ -104,7 +104,7 @@ func TestValueTypeQualifier_BothFormsAreEqual(t *testing.T) {
 		for i, form := range forms {
 			var iv ItemValue
 			doc := `<Items xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `"` + form + `</Items>`
-			if err := Decode([]byte(doc), &iv); err != nil || iv.DecodeErr != nil {
+			if err := decodeFragment([]byte(doc), &iv); err != nil || iv.DecodeErr != nil {
 				t.Fatalf("%s: %v, %v", form, err, iv.DecodeErr)
 			}
 			if i == 0 {
@@ -124,7 +124,7 @@ func TestValueTypeQualifier_IgnoredForOtherTypes(t *testing.T) {
 		var iv ItemValue
 		doc := `<Items xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" ValueTypeQualifier="` + qualifier +
 			`"><Value xsi:type="xsd:int">5</Value></Items>`
-		if err := Decode([]byte(doc), &iv); err != nil || iv.DecodeErr != nil || iv.Value == nil || !iv.Value.Equal(NewInt32(5)) {
+		if err := decodeFragment([]byte(doc), &iv); err != nil || iv.DecodeErr != nil || iv.Value == nil || !iv.Value.Equal(NewInt32(5)) {
 			t.Errorf("qualifier %q: %v, %+v", qualifier, err, iv)
 		}
 	}

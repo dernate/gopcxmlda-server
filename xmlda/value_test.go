@@ -28,7 +28,7 @@ func marshalValue(t *testing.T, v Value) []byte {
 func unmarshalValue(t *testing.T, doc []byte) Value {
 	t.Helper()
 	var v Value
-	if err := Decode(doc, &v); err != nil {
+	if err := decodeFragment(doc, &v); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, doc)
 	}
 	return v
@@ -1110,7 +1110,7 @@ func TestNewArrayValue_RoundTrip(t *testing.T) {
 				XMLName xml.Name `xml:"Wrap"`
 				V       Value    `xml:"Value"`
 			}
-			if err := Decode([]byte(wrapped), &outer); err != nil {
+			if err := decodeFragment([]byte(wrapped), &outer); err != nil {
 				t.Fatalf("decode: %v\ndoc: %s", err, wrapped)
 			}
 			if !outer.V.Equal(tc.value) {
@@ -1265,7 +1265,7 @@ func TestValue_AcceptedMeansEncodable(t *testing.T) {
 		doc := `<Wrap xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:opc="` + Namespace + `">` +
 			`<Items>` + body + `</Items><Items><Value xsi:type="xsd:int">1</Value></Items></Wrap>`
 		var got scopedItems
-		if err := Decode([]byte(doc), &got); err != nil {
+		if err := decodeFragment([]byte(doc), &got); err != nil {
 			t.Fatalf("%s: %v", body, err)
 		}
 		if err := got.Items[0].DecodeErr; err == nil || ItemResultIDFor(err) != ErrBadType || got.Items[0].Value != nil {
@@ -1287,7 +1287,7 @@ func TestStringArray_NullElements(t *testing.T) {
 		`<string xsi:nil="1"></string><string xsi:nil="false">a</string></Value></Items>` +
 		`<Items><Value xsi:type="opc:ArrayOfInt"><int xsi:nil="true"/></Value></Items></Wrap>`
 	var got scopedItems
-	if err := Decode([]byte(doc), &got); err != nil {
+	if err := decodeFragment([]byte(doc), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Items[0].Value == nil {
@@ -1334,7 +1334,7 @@ func TestStringArray_NullElements(t *testing.T) {
 		var back struct {
 			Value Value `xml:"Value"`
 		}
-		if err := Decode([]byte(out), &back); err != nil {
+		if err := decodeFragment([]byte(out), &back); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		check(name, back.Value)

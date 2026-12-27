@@ -44,7 +44,8 @@ type ItemRef struct {
 // such as QualityBad or QualityBadCommFailure, the client gets the quality
 // alone; the server drops Value and Timestamp, and logs that once if Value
 // was not nil. If there is no value, set Value to xmlda.NewNil(<the item's
-// declared type>) rather than to some arbitrary zero value.
+// declared type>) rather than to some arbitrary zero value; the client gets
+// no Value element then.
 //
 // With a quality that is good or uncertain, set Timestamp as well. A zero
 // Timestamp is not sent.
@@ -61,6 +62,19 @@ type ItemSample struct {
 // docs/architecture/decisions/005-backend-error-mapping.md for why this
 // is the one and only channel for item-level conditions, structurally
 // distinct from a method's whole-operation error return.
+//
+// For an item that is read, by Reader.Read or a ChangeEvent, in which ResultID
+// and ItemSample mean the same:
+//
+//   - zero, or an S_ code, such as a vendor's own: the sample is the item's
+//     state, and the client gets it, with the code. The value "is useful" then
+//     (§2.6, p.21), so there has to be one, or a bad quality that says why
+//     there is none. A sample left empty is a mistake: the client gets a bad
+//     quality and no value, and the server logs it.
+//   - an E_ code: the item cannot be read at present. The sample is ignored,
+//     and the client gets the code, a bad quality and no value.
+//   - a code that begins with neither is not allowed (§3.1.9, p.38), and is
+//     treated like an E_ code.
 type Result[T any] struct {
 	Value          T
 	ResultID       xmlda.ErrorCode
@@ -79,20 +93,81 @@ type ServerStatus struct {
 	// (REQ-STATUS-003).
 	StartTime      time.Time
 	ProductVersion string
-	// VendorInfo and StatusInfo are locale-specific.
+	// VendorInfo and StatusInfo are locale-specific, see LocaleFromContext.
 	VendorInfo string
 	StatusInfo string
-	// SupportedLocaleIDs must list at least one entry (REQ-STATUS-004).
+	// SupportedLocaleIDs must list at least one entry (REQ-STATUS-004). The
+	// first one is the default. The empty string is the ID of the invariant
+	// locale (§2.4, p.11).
 	SupportedLocaleIDs []string
 }
 
 // StatusProvider reports the server's status. Required — every Backend
 // must supply one.
 //
-// locale is one of the SupportedLocaleIDs, or "": the client named none, or
-// the invariant locale if that is one of them.
+// The server also asks on its own account, to learn the State and the
+// locales. Then LocaleFromContext has none, and the texts are to be in the
+// default locale.
 type StatusProvider interface {
-	GetStatus(ctx context.Context, locale string) (ServerStatus, error)
+	GetStatus(ctx context.Context) (ServerStatus, error)
+}
+
+type (
+	localeKey          struct{}
+	requestedLocaleKey struct{}
+)
+
+// LocaleFromContext returns the locale in which a client gets the result of
+// the backend call that ctx belongs to. It concerns texts such as a
+// description or StatusInfo, and "values of type 'string' (this is completely
+// server-specific)" (§2.4, p.10). For the values a client writes it is the wrong
+// one, see RequestedLocaleFromContext.
+//
+// The ID is one of the ServerStatus.SupportedLocaleIDs in the spelling used
+// there, chosen for what the client asked for: the client is told that this is
+// the locale that was used. It may be "", the invariant locale, if that is one
+// of them.
+//
+// ok is false if there is no locale to follow. Use the default then. That is so
+// if the call is not made for a client, if the backend lists no locales, and in
+// a GetStatus for a client that did not name one.
+//
+// All calls for a subscription, those of ReviseSamplingRates and WatchItems
+// included, have the locale of the Subscribe that created it.
+func LocaleFromContext(ctx context.Context) (id string, ok bool) {
+	id, ok = ctx.Value(localeKey{}).(string)
+	return id, ok
+}
+
+// ContextWithLocale returns a copy of ctx for which LocaleFromContext returns
+// id. The server uses it for its calls, and a backend may in its tests.
+func ContextWithLocale(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, localeKey{}, id)
+}
+
+// RequestedLocaleFromContext returns the LocaleID of the client's request as it
+// is there, unchecked: it may be one that the backend does not support, or no
+// locale at all. ok is false if the client named none, which is not the same as
+// "", the invariant locale.
+//
+// It is for a Writer that reads numbers or dates from strings written in the
+// client's locale. LocaleFromContext does not tell which one that is: for a
+// request in "fr" to a backend with "en-US" and "de-DE" it has "en-US", and for
+// one in "de-AT" it has "de-DE". "A server will return E_BADTYPE errors if it
+// does not support localized conversions or if it does not support the locale
+// specified" (§3.4.1, p.53): so answer xmlda.ErrBadType for such a string if
+// the locale requested is not one whose rules the Writer knows, rather than
+// read "1,5" by those of another. Values that are no strings do not depend on
+// the locale and are to be written whatever it is.
+func RequestedLocaleFromContext(ctx context.Context) (id string, ok bool) {
+	id, ok = ctx.Value(requestedLocaleKey{}).(string)
+	return id, ok
+}
+
+// ContextWithRequestedLocale returns a copy of ctx for which
+// RequestedLocaleFromContext returns id, like ContextWithLocale.
+func ContextWithRequestedLocale(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestedLocaleKey{}, id)
 }
 
 // ReadRequestItem is one requested item for Reader.Read.
@@ -122,7 +197,9 @@ type Reader interface {
 // xmlda.ErrNotSupported (REQ-WRITE-003). Partial application (e.g. value
 // written, quality silently dropped) is a specification violation.
 type WriteRequestItem struct {
-	Ref       ItemRef
+	Ref ItemRef
+	// Value is always constructed, but may be nil (Value.IsNil): the client
+	// wants the item to have no value. Answer xmlda.ErrBadType if it cannot.
 	Value     xmlda.Value
 	Quality   *xmlda.OPCQuality
 	Timestamp *time.Time
@@ -168,16 +245,21 @@ type BrowseRequest struct {
 	// lifetime, and the address space it pointed into may have changed
 	// underneath it — so a cursor used as an index, an offset, a key or a
 	// path must be range-checked and existence-checked like any other
-	// client-supplied value. Return an error (or an empty page) for a
-	// cursor that no longer makes sense; never dereference it blindly.
-	ContinuationPoint    string
-	MaxElementsReturned  int
-	Filter               xmlda.BrowseFilter
-	ElementNameFilter    string
-	VendorFilter         string
+	// client-supplied value. For a cursor that no longer makes sense return
+	// a BackendError with xmlda.ErrInvalidContinuationPoint, not an empty
+	// page, which would tell the client that it has seen everything.
+	ContinuationPoint   string
+	MaxElementsReturned int
+	Filter              xmlda.BrowseFilter
+	ElementNameFilter   string
+	VendorFilter        string
+
+	// ReturnAllProperties, PropertyNames and ReturnPropertyValues say which
+	// properties BrowseElement.Properties is to have, with the rules of All,
+	// Names and IncludeValues of PropertyRequest.
 	ReturnAllProperties  bool
-	ReturnPropertyValues bool
 	PropertyNames        []xmlda.QName
+	ReturnPropertyValues bool
 }
 
 // BrowseElement is one entry in a BrowseResult.
@@ -198,12 +280,19 @@ type BrowseElement struct {
 type BrowseResult struct {
 	Elements []BrowseElement
 	// ContinuationPoint is the backend's own opaque cursor for the next
-	// page, "" if none.
+	// page, "" if none. It may consist of any bytes. The client cannot change
+	// it, but it can read it.
 	ContinuationPoint string
 	MoreElements      bool
 }
 
-// Browser browses the address space.
+// Browser browses the address space, one level at a time.
+//
+// If Ref is no part of the address space, or the backend cannot use the
+// continuation point or a filter, that is an error with the code for it; see
+// BackendError. An empty result says something else: "If the level … is
+// valid, but does not have any children, then the Browse will succeed" (§3.8.2,
+// p.73), as it does if the filters leave nothing.
 type Browser interface {
 	Browse(ctx context.Context, req BrowseRequest) (BrowseResult, error)
 }
@@ -211,25 +300,32 @@ type Browser interface {
 // PropertyRequest requests one item's properties.
 type PropertyRequest struct {
 	Ref ItemRef
-	// All requests every property the item has; if false, only the
-	// properties named in PropertyIDs.
-	All           bool
-	PropertyIDs   []xmlda.PropertyID
+	// All requests every property the item has, the vendor's own included.
+	// Names is empty then.
+	All bool
+	// Names are the properties to return, and no others, if All is false.
+	// They are names as clients write them, standard or the vendor's own;
+	// compare them with Property.QName. One that the item does not have may
+	// be left out: the server answers it with E_INVALIDPID.
+	Names []xmlda.QName
+	// IncludeValues says whether Property.Value is needed. If not, it may be
+	// left out; the property itself must not be, because clients ask for
+	// values "in addition to the property names" (§3.9.1, p.77).
 	IncludeValues bool
 }
 
-// Property is one property of an item.
+// Property is one property of an item. It needs a name: either ID, for a
+// standard property, or Name together with Namespace, for one of the
+// vendor's own.
 type Property struct {
+	// ID identifies a standard property. Name and Namespace are ignored
+	// then.
 	ID   xmlda.PropertyID
 	Name string
-	// Namespace is the XML namespace for a vendor-defined property (ID
-	// left at its zero value, Name set to the vendor's own property
-	// name). Ignored when ID identifies a standard property, whose
-	// namespace is always xmlda.Namespace. Vendor-specific codes/names
-	// must live in the vendor's own namespace, never the OPC XML-DA one
-	// (docs/specification/error-mapping.md) — leaving this empty for a
-	// vendor property means the wire QName is left unqualified (Space
-	// ""), never silently mislabeled as a standard OPC XML-DA property.
+	// Namespace is a URI of the vendor's: such properties "must be qualified
+	// with a vendor-specific namespace" (§3.1.10, p.39). Without one, clients
+	// would take the name for one of OPC XML-DA's, so the server leaves such
+	// a property out and logs that.
 	Namespace   string
 	Description string
 	// Ref is non-nil iff the property is itself a directly addressable
@@ -239,45 +335,70 @@ type Property struct {
 	ResultID xmlda.ErrorCode
 }
 
+// QName returns the name under which clients see p and ask for it.
+func (p Property) QName() xmlda.QName {
+	if name := xmlda.StandardPropertyName(p.ID); !name.IsZero() {
+		return name
+	}
+	return xmlda.QName{Space: p.Namespace, Local: p.Name}
+}
+
 // PropertyReader reads item properties. The outer Result's ResultID is
 // the per-ITEM condition (e.g. E_UNKNOWNITEMNAME ⇒ no properties at
 // all); each Property's own ResultID is a per-PROPERTY condition (e.g.
 // E_INVALIDPID for one unrecognized property among several valid ones).
+//
+// The server itself asks for highEU and lowEU of an item that a client
+// subscribes to with a Deadband, which is "the percentage of full engineering
+// unit range" (§3.5.1, p.57). For an item without both it reports every change.
 type PropertyReader interface {
 	GetProperties(ctx context.Context, reqs []PropertyRequest) ([]Result[[]Property], error)
 }
 
 // WatchRequest is one item to watch, for ChangeNotifier.WatchItems.
 type WatchRequest struct {
-	Ref                   ItemRef
+	Ref ItemRef
+	// RequestedSamplingRate is the rate the client was promised, after
+	// SamplingRateReviser had its say: no more than one change per interval
+	// is of interest, and "the client should only expect values at the
+	// negotiated SamplingRate" (§2.5.3, p.16). It is never zero. Keeping to
+	// it is up to the backend: the server passes on every event it gets.
 	RequestedSamplingRate time.Duration
-	// Deadband is 0-100%, meaningful only for analog/array types.
+	// Deadband is 0-100, in percent of the item's engineering unit range,
+	// and meaningful only for numbers and arrays of them. The server applies
+	// it to the events itself if it can, see PropertyReader. The backend may
+	// do so before, to send fewer of them.
 	Deadband float64
 }
 
-// ChangeEvent is one pushed change from a ChangeNotifier. Err, if
-// non-nil, means this specific item's watch broke: the subscription
-// manager logs a warning and records the mapped condition
-// (ErrorCodeFor(Err)) as that item's ResultID, which the client sees on
-// its next SubscriptionPolledRefresh. It does NOT stop watching the item
-// and does not fall back to polling it individually — this subscription
-// remains push-mode overall, and any later event for the same Ref is
-// applied normally. That is what makes recovery possible: send a normal
-// event (Err nil) once the item is readable again and the client is told
-// it is healthy. An item that will never recover simply keeps reporting
-// its condition until the subscription is cancelled.
+// ChangeEvent is one pushed change from a ChangeNotifier.
+//
+// ResultID and Sample mean what they do in the Result of an item that is read,
+// see there. In particular an event with neither a value nor an E_ code does
+// not say that all is well, but that the item has no value: the client gets a
+// bad quality.
+//
+// Each event stands for itself: the next one for the same Ref replaces the
+// condition along with the value. So an item recovers with an event that has
+// a Sample and no E_ code; one that never does keeps reporting its condition
+// until the subscription is cancelled. Neither ends the watch or makes the
+// server poll the item.
 //
 // If the backend's watch is broken more broadly rather than for just one
 // item, close the whole channel instead (see ChangeNotifier.WatchItems)
 // to trigger the subscription-wide poll-mode fallback.
 type ChangeEvent struct {
-	Ref    ItemRef
-	Sample ItemSample
-	Err    error
+	Ref      ItemRef
+	Sample   ItemSample
+	ResultID xmlda.ErrorCode
+	// Err is the cause of a failure, for the server's log. An event with
+	// Err is a failure whatever ResultID says: unless that is an E_ code,
+	// the client gets ErrorCodeFor(Err).
+	Err error
 	// DiagnosticInfo is optional per-item diagnostic text for this event,
 	// reported to a client that asked for RequestOptions.
 	// ReturnDiagnosticInfo — the push-mode counterpart of
-	// Result.DiagnosticInfo. Most useful alongside Err.
+	// Result.DiagnosticInfo. Most useful alongside an E_ code.
 	DiagnosticInfo string
 }
 
@@ -285,11 +406,21 @@ type ChangeEvent struct {
 // SamplingRateReviser.ReviseSamplingRates.
 type RateRequest struct {
 	Ref ItemRef
-	// RequestedSamplingRate is the rate the server would otherwise promise
-	// the client: the client's own RequestedSamplingRate, or the server's
-	// configured default when the client asked for "fastest practical"
-	// (0). Never zero.
+	// RequestedSamplingRate is the rate the client asks for, but no shorter
+	// than server.Config.MinSamplingRate, and the one it gets unless
+	// ReviseSamplingRates says otherwise.
+	//
+	// Zero is not a missing one. It "indicates that the server should use
+	// the fastest practical rate" (§2.5.3, p.15), which the backend knows
+	// best: return the shortest interval at which sampling this item makes
+	// sense. A backend with no opinion on it gets MinSamplingRate, 100 ms by
+	// default, and so does one without a SamplingRateReviser. Expect 0 often:
+	// some clients send it when their user has set no rate.
 	RequestedSamplingRate time.Duration
+	// Default says that the client named no rate at all.
+	// RequestedSamplingRate then is the server's own default, and any other
+	// rate is as good an answer.
+	Default bool
 }
 
 // SamplingRateReviser is an OPTIONAL enhancement of Reader, detected via a
@@ -310,10 +441,11 @@ type SamplingRateReviser interface {
 	// order (len(result) == len(reqs) always): the rate this backend will
 	// actually achieve for that item.
 	//
-	// A returned rate that differs from the requested one is reported to
-	// the client as that item's RevisedSamplingRate together with
-	// S_UNSUPPORTEDRATE — a success code, so the item is still subscribed
-	// and still carries values. A returned zero (or negative) means "no
+	// The client gets the returned rate as that item's RevisedSamplingRate.
+	// If it asked for another one, S_UNSUPPORTEDRATE goes with it — a
+	// success code, so the item is still subscribed and still carries
+	// values. A client that asked for the fastest rate, or named none, gets
+	// what it asked for either way. A returned zero (or negative) means "no
 	// opinion": the requested rate stands.
 	//
 	// A non-nil error abandons revision for the whole request — every item
@@ -338,82 +470,64 @@ type ChangeNotifier interface {
 	WatchItems(ctx context.Context, items []WatchRequest) (<-chan ChangeEvent, error)
 }
 
-// FaultCode is a small, backend-facing vocabulary for signaling a
-// whole-operation failure precisely, via BackendError. Most backends
-// never need this — see docs/architecture/decisions/005-backend-error-mapping.md.
-type FaultCode string
-
-// Standard FaultCode values.
-const (
-	FaultBusy         FaultCode = "busy"
-	FaultAccessDenied FaultCode = "access_denied"
-	FaultServerState  FaultCode = "server_state"
-	FaultOutOfMemory  FaultCode = "out_of_memory"
-	FaultTimedOut     FaultCode = "timed_out"
-	FaultNotSupported FaultCode = "not_supported"
-)
-
-// ErrorCode maps fc to the xmlda.ErrorCode it denotes. An unrecognized
-// FaultCode maps to E_FAIL.
-func (fc FaultCode) ErrorCode() xmlda.ErrorCode {
-	switch fc {
-	case FaultBusy:
-		return xmlda.ErrBusy
-	case FaultAccessDenied:
-		return xmlda.ErrAccessDenied
-	case FaultServerState:
-		return xmlda.ErrServerState
-	case FaultOutOfMemory:
-		return xmlda.ErrOutOfMemory
-	case FaultTimedOut:
-		return xmlda.ErrTimedOut
-	case FaultNotSupported:
-		return xmlda.ErrNotSupported
-	default:
-		return xmlda.ErrFail
-	}
-}
-
-// ErrorCodeFor maps an arbitrary error from a backend call to the
-// xmlda.ErrorCode it should be reported as (ADR-005): an opt-in
-// *BackendError is honored precisely, context.DeadlineExceeded becomes
-// E_TIMEDOUT, and anything else becomes E_FAIL. It is the single mapping
-// used both for whole-operation SOAP faults (server layer) and for the
-// per-item ResultID of an asynchronously-failing subscribed item
-// (subscription layer), so the two can never drift apart.
-func ErrorCodeFor(err error) xmlda.ErrorCode {
-	var be *BackendError
-	if errors.As(err, &be) {
-		return be.Fault.ErrorCode()
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return xmlda.ErrTimedOut
-	}
-	return xmlda.ErrFail
-}
-
-// BackendError lets a backend precisely signal a whole-operation failure
-// (e.g. busy/access-denied) instead of relying on the server's
-// deterministic default mapping (context.DeadlineExceeded → E_TIMEDOUT,
-// else E_FAIL). The server layer checks for this via errors.As before
-// falling back to the default.
+// BackendError is an error that says what the client is told. Return it from
+// a backend method, as it is or wrapped, if the whole call failed for a
+// reason the specification or the vendor has a code for:
+//
+//	return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+//
+// The client gets a SOAP fault with Code and the text for it, never Err,
+// which goes to the server's log alone. Any other error becomes E_TIMEDOUT
+// if it is context.DeadlineExceeded, and otherwise E_FAIL. The
+// specification names these codes, besides E_FAIL, E_OUTOFMEMORY,
+// E_SERVERSTATE and E_TIMEDOUT, which fit every operation:
+//
+//   - Browse (§3.8.2, p.74): E_INVALIDCONTINUATIONPOINT, E_INVALIDFILTER,
+//     E_INVALIDITEMNAME, E_INVALIDITEMPATH, E_UNKNOWNITEMNAME,
+//     E_UNKNOWNITEMPATH.
+//   - GetProperties, Read, Write: none. What is wrong with one item belongs
+//     in that item's Result.ResultID; an error would take the results of
+//     all others away.
 type BackendError struct {
-	Fault FaultCode
-	Err   error
+	// Code is a critical code, one of xmlda's or the vendor's own, which
+	// "must be qualified with a vendor-specific namespace" (§3.1.9, p.38)
+	// and begins with "E_" as well. If it is missing or does not begin so,
+	// the client gets E_FAIL: an error has no value that an S_ code could be
+	// about. S_ codes go into Result.ResultID, Property.ResultID or
+	// ChangeEvent.ResultID, next to the value.
+	Code xmlda.ErrorCode
+	// Err is the cause. It may be nil.
+	Err error
 }
 
-// Error implements the error interface. Safe to call even if Err was left
-// nil (e.g. a backend author set Fault but forgot Err) — falls back to a
-// message derived from Fault rather than panicking on the nil dereference.
+// Error implements the error interface.
 func (e *BackendError) Error() string {
 	if e.Err == nil {
-		return "backend: " + string(e.Fault)
+		return "backend: " + ErrorCodeFor(e).Local
 	}
 	return e.Err.Error()
 }
 
 // Unwrap supports errors.Is/errors.As against the wrapped error.
 func (e *BackendError) Unwrap() error { return e.Err }
+
+// ErrorCodeFor maps an error from a backend call to the xmlda.ErrorCode it is
+// reported as (ADR-005); BackendError says how. It is the single mapping used
+// both for whole-operation SOAP faults (server layer) and for the per-item
+// ResultID of an asynchronously-failing subscribed item (subscription
+// layer), so the two can never drift apart.
+func ErrorCodeFor(err error) xmlda.ErrorCode {
+	var be *BackendError
+	switch {
+	case errors.As(err, &be):
+		if be.Code.IsError() {
+			return be.Code
+		}
+	case errors.Is(err, context.DeadlineExceeded):
+		return xmlda.ErrTimedOut
+	}
+	return xmlda.ErrFail
+}
 
 // Backend composes the capabilities an application's data source
 // implements. Status and Reader are required; Writer, Browser, and

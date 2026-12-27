@@ -27,7 +27,7 @@ func TestItemValue_RoundTrip(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	var got ItemValue
-	if err := Decode(out, &got); err != nil {
+	if err := decodeFragment(out, &got); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, out)
 	}
 	if got.ItemName != iv.ItemName {
@@ -73,7 +73,7 @@ func TestItemValue_AbsentValue(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	var got ItemValue
-	if err := Decode(out, &got); err != nil {
+	if err := decodeFragment(out, &got); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, out)
 	}
 	if got.Value != nil {
@@ -109,7 +109,7 @@ func TestItemValue_NoTimestampWhenNotRequested(t *testing.T) {
 func TestItemValue_RealFixture(t *testing.T) {
 	doc := []byte(`<ItemValue xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:ns1="` + Namespace + `" ClientItemHandle="Handle4" ItemName="Name2" ItemPath="" xsi:type="ns1:ItemValue"><Value xsi:type="xsd:float">4.5</Value><Quality LimitField="none" QualityField="good" VendorField="0" xsi:type="ns1:OPCQuality"/></ItemValue>`)
 	var got ItemValue
-	if err := Decode(doc, &got); err != nil {
+	if err := decodeFragment(doc, &got); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
 	if got.ClientItemHandle != "Handle4" {
@@ -138,7 +138,7 @@ func TestItemValue_ValueTypeQualifierTolerance(t *testing.T) {
 	// "time" (OQ-12) must still be interpreted correctly.
 	doc := []byte(`<Items xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" ValueTypeQualifier="xsd:time"><Value xsi:type="xsd:dateTime">2024-01-01T13:45:00Z</Value></Items>`)
 	var got ItemValue
-	if err := Decode(doc, &got); err != nil {
+	if err := decodeFragment(doc, &got); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
 	if got.Value == nil {
@@ -165,7 +165,7 @@ func TestItemValue_TimestampWithoutOffset(t *testing.T) {
 		` ItemName="Tag" Timestamp="2026-08-30T12:00:00">` +
 		`<Value xsi:type="xsd:double">3.5</Value></Items>`
 	var iv ItemValue
-	if err := Decode([]byte(doc), &iv); err != nil {
+	if err := decodeFragment([]byte(doc), &iv); err != nil {
 		t.Fatalf("an offsetless item Timestamp still fails the decode: %v", err)
 	}
 	if iv.DecodeErr != nil {
@@ -218,7 +218,7 @@ func TestItemValue_QualityOmittedWhenNil(t *testing.T) {
 // good/none/0 had its quality silently dropped.
 func TestItemValue_QualityNilVsEmptyElement(t *testing.T) {
 	var absent ItemValue
-	if err := Decode([]byte(`<Items ItemName="A"/>`), &absent); err != nil {
+	if err := decodeFragment([]byte(`<Items ItemName="A"/>`), &absent); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if absent.Quality != nil {
@@ -229,7 +229,7 @@ func TestItemValue_QualityNilVsEmptyElement(t *testing.T) {
 	}
 
 	var present ItemValue
-	if err := Decode([]byte(`<Items ItemName="A"><Quality/></Items>`), &present); err != nil {
+	if err := decodeFragment([]byte(`<Items ItemName="A"><Quality/></Items>`), &present); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if present.Quality == nil {
@@ -323,7 +323,7 @@ func TestItemValueList_CarriesTypeAndReserved(t *testing.T) {
 		L       ItemValueList `xml:"RItemList"`
 	}
 	wrapped := `<Wrap>` + doc + `</Wrap>`
-	if err := Decode([]byte(wrapped), &back); err != nil {
+	if err := decodeFragment([]byte(wrapped), &back); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if len(back.L.Items) != 1 || back.L.Items[0].ItemName != "A" {
@@ -355,7 +355,7 @@ func TestItemValue_QualifierTypesAnUntypedValue(t *testing.T) {
 		doc := []byte(`<Items` + ns + ` ItemName="Tag" ValueTypeQualifier="xsd:int">` +
 			`<Value xsi:Type="xsd:int">1234</Value></Items>`)
 		var got ItemValue
-		if err := Decode(doc, &got); err != nil {
+		if err := decodeFragment(doc, &got); err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
 		if got.DecodeErr != nil {
@@ -383,7 +383,7 @@ func TestItemValue_QualifierTypesAnUntypedValue(t *testing.T) {
 		doc := []byte(`<Items` + ns + ` ItemName="Tag" ValueTypeQualifier="xsd:int">` +
 			`<Value xsi:type="xsd:string">1234</Value></Items>`)
 		var got ItemValue
-		if err := Decode(doc, &got); err != nil {
+		if err := decodeFragment(doc, &got); err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
 		if got.Value == nil {
@@ -404,8 +404,8 @@ func TestItemValue_QualifierTypesAnUntypedValue(t *testing.T) {
 			doc := []byte(`<Items` + ns + ` ItemName="Tag" ValueTypeQualifier="` + qualifier + `">` +
 				`<Value>1234</Value></Items>`)
 			var got ItemValue
-			if err := Decode(doc, &got); err != nil {
-				t.Fatalf("Decode(%s): %v", qualifier, err)
+			if err := decodeFragment(doc, &got); err != nil {
+				t.Fatalf("decodeFragment(%s): %v", qualifier, err)
 			}
 			wantOK := qualifier == "xsd:int"
 			if wantOK {

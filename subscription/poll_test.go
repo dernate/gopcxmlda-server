@@ -29,6 +29,7 @@ func TestPollOnce_HonorsPerItemSamplingRate(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	if _, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: fastRef, ClientItemHandle: "CIH-fast", RequestedSamplingRate: time.Second},
 			{Ref: slowRef, ClientItemHandle: "CIH-slow", RequestedSamplingRate: 10 * time.Second},
@@ -101,6 +102,7 @@ func TestPollOnce_MissingResultForItem_MarksFailAndAdvancesLastPolledAt(t *testi
 	defer shutdownManager(t, m)
 
 	handle, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: fastRef, ClientItemHandle: "CIH-fast", RequestedSamplingRate: time.Second},
 			{Ref: slowRef, ClientItemHandle: "CIH-slow", RequestedSamplingRate: 10 * time.Second},
@@ -158,9 +160,9 @@ func TestPollOnce_MissingResultForItem_MarksFailAndAdvancesLastPolledAt(t *testi
 }
 
 // TestSampleChanged_NaNTransition reproduces the gap where a numeric value
-// transitioning into or out of NaN under a percentage deadband was
-// silently reported as "unchanged": (nf-pf)/pf*100 is NaN whenever either
-// operand is NaN, and "NaN >= deadbandPct" is always false (IEEE-754), so
+// transitioning into or out of NaN under a deadband was
+// silently reported as "unchanged": nf-pf is NaN whenever either
+// operand is NaN, and "NaN >= band" is always false (IEEE-754), so
 // sampleChanged never reported the transition — permanently hiding it from
 // a deadbanded subscriber.
 func TestSampleChanged_NaNTransition(t *testing.T) {
@@ -202,7 +204,7 @@ func TestSampleChanged_HiddenValue(t *testing.T) {
 		"uncertain":            {sample(one, xmlda.QualityUncertain), sample(two, xmlda.QualityUncertain), true},
 		"null":                 {sample(null, xmlda.QualityGood), sample(one, xmlda.QualityGood), true},
 	} {
-		for _, deadband := range []float64{0, 10} {
+		for _, deadband := range []float64{0, 1} {
 			if got := sampleChanged(tc.prev, tc.next, deadband); got != tc.want {
 				t.Errorf("%s, deadband %v: changed = %v, want %v", name, deadband, got, tc.want)
 			}
@@ -225,6 +227,7 @@ func TestPollOnce_SingleRate_Unaffected(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	if _, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{
 			{Ref: ref1, ClientItemHandle: "CIH1", RequestedSamplingRate: time.Second},
 			{Ref: ref2, ClientItemHandle: "CIH2", RequestedSamplingRate: time.Second},
@@ -258,14 +261,14 @@ func TestPollOnce_SingleRate_Unaffected(t *testing.T) {
 // ever producing a notification.
 func TestApplyUpdate_DeadbandReferenceIsLastReportedValue(t *testing.T) {
 	it := &itemState{
-		deadband: 10, // 10%
+		band:     10,
 		haveLast: true,
 		last:     backend.ItemSample{Value: xmlda.NewFloat64(100), Quality: xmlda.NewGoodQuality()},
 	}
 
-	// Each step is under 10% of the previous reading, so no single step
-	// crosses the band on its own — but the value walks away from 100.
-	steps := []float64{105, 110, 115, 120}
+	// Each step is smaller than the band, so none
+	// crosses it on its own — but the value walks away from 100.
+	steps := []float64{105, 110, 115, 119}
 	reported := 0
 	for _, v := range steps {
 		if applyUpdate(it, backend.ItemSample{Value: xmlda.NewFloat64(v), Quality: xmlda.NewGoodQuality()},
@@ -274,7 +277,7 @@ func TestApplyUpdate_DeadbandReferenceIsLastReportedValue(t *testing.T) {
 		}
 	}
 	if reported == 0 {
-		t.Fatalf("a drift from 100 to %v with a 10%% deadband produced no notification at all — "+
+		t.Fatalf("a drift from 100 to %v with a deadband of 10 produced no notification at all — "+
 			"the reference point is walking with the readings", steps[len(steps)-1])
 	}
 
@@ -290,14 +293,14 @@ func TestApplyUpdate_DeadbandReferenceIsLastReportedValue(t *testing.T) {
 // did not simply disable the deadband.
 func TestApplyUpdate_DeadbandStillSuppressesSmallChanges(t *testing.T) {
 	it := &itemState{
-		deadband: 10,
+		band:     10,
 		haveLast: true,
 		last:     backend.ItemSample{Value: xmlda.NewFloat64(100), Quality: xmlda.NewGoodQuality()},
 	}
 	for _, v := range []float64{101, 102, 103} {
 		if applyUpdate(it, backend.ItemSample{Value: xmlda.NewFloat64(v), Quality: xmlda.NewGoodQuality()},
 			xmlda.ErrorCode{}, "", 100, nil) {
-			t.Fatalf("%v is within 10%% of the reported 100 but was notified", v)
+			t.Fatalf("%v is within 10 of the reported 100 but was notified", v)
 		}
 	}
 }
@@ -348,6 +351,7 @@ func TestSchedulePoll_DoesNotDriftWithSlowBackend(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	if _, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 		SubscriptionPingRate: time.Hour,
 	}); err != nil {
@@ -388,7 +392,8 @@ func TestApplyUpdate_SuccessCodeKeepsDeliveringValues(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -456,7 +461,8 @@ func TestApplyUpdate_ErrorCodeStillSuppressesSample(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -512,6 +518,7 @@ func TestApplyUpdate_AfterReleaseDoesNotLeakBudget(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{{
 			Ref: ref, ClientItemHandle: "CIH", RequestedSamplingRate: time.Second, EnableBuffering: true,
 		}},
@@ -569,10 +576,10 @@ func TestSampleChanged_DeadbandAppliesToArrays(t *testing.T) {
 	const deadband = 50.0
 
 	if sampleChanged(sample(100, 200), sample(100.0001, 200), deadband) {
-		t.Error("a 0.0001% element change was reported despite a 50% deadband")
+		t.Error("an element change of 0.0001 was reported despite a deadband of 50")
 	}
 	if !sampleChanged(sample(100, 200), sample(100, 400), deadband) {
-		t.Error("a 100% change in one element was suppressed by a 50% deadband")
+		t.Error("a change of 200 in one element was suppressed by a deadband of 50")
 	}
 	// A changed shape is a change regardless of the deadband: there is no
 	// element-wise comparison to make.
@@ -583,7 +590,7 @@ func TestSampleChanged_DeadbandAppliesToArrays(t *testing.T) {
 	if !sampleChanged(sample(100), sample(100.0001), 0) {
 		t.Error("a tiny element change was suppressed although no deadband was set")
 	}
-	// Non-numeric arrays have no percentage to compare and keep the plain
+	// Non-numeric arrays have no distance to compare and keep the plain
 	// comparison.
 	strs := func(v ...string) backend.ItemSample {
 		return backend.ItemSample{Value: xmlda.NewArrayValue(xmlda.NewStringArray(v)), Quality: xmlda.NewGoodQuality()}
@@ -618,9 +625,9 @@ func TestPoll_ArrayWithNaNIsNotAConstantChange(t *testing.T) {
 			r := newFakeReader()
 			ref := backend.ItemRef{ItemName: "Analogs"}
 			r.Set(ref, tc.value())
-			m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+			m := newRangedManager(r, fake, Config{ReapInterval: time.Hour})
 			defer shutdownManager(t, m)
-			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{
+			res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{
 				{Ref: ref, RequestedSamplingRate: time.Second, Deadband: tc.deadband},
 			}})
 			if err != nil {

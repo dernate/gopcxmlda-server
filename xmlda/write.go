@@ -51,6 +51,9 @@ func (l *WriteItemList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 type WriteRequest struct {
 	// ReturnValuesOnReply controls whether written values are echoed
 	// back in the response (REQ-WRITE-001).
+	//
+	// The schema requires the attribute. A request without it is taken for
+	// one that asks for no values, which is the reading that does no harm.
 	ReturnValuesOnReply bool
 	Options             RequestOptions
 	ItemList            WriteItemList
@@ -80,14 +83,14 @@ func (r *WriteRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) erro
 	}
 	r.ReturnValuesOnReply = boolOrDefault(returnValues, false)
 	var shadow struct {
-		Options  RequestOptions `xml:"Options"`
-		ItemList WriteItemList  `xml:"ItemList"`
+		Options  atMostOne[RequestOptions] `xml:"Options"`
+		ItemList atMostOne[WriteItemList]  `xml:"ItemList"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding Write request: %w", err)
 	}
-	r.Options = shadow.Options
-	r.ItemList = shadow.ItemList
+	r.Options = shadow.Options.v
+	r.ItemList = shadow.ItemList.v
 	return nil
 }
 

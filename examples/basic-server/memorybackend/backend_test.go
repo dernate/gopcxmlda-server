@@ -280,12 +280,12 @@ func TestBrowse_InvalidContinuationPoint_Errors(t *testing.T) {
 	}
 }
 
-func TestGetProperties_PropertyIDs_FiltersWhenNotAll(t *testing.T) {
+func TestGetProperties_Names_FiltersWhenNotAll(t *testing.T) {
 	b := New()
 	defer b.Close()
 
 	out, err := b.GetProperties(context.Background(), []backend.PropertyRequest{
-		{Ref: backend.ItemRef{ItemName: "Demo/Counter"}, All: false, PropertyIDs: []xmlda.PropertyID{xmlda.PropDescription}},
+		{Ref: backend.ItemRef{ItemName: "Demo/Counter"}, All: false, Names: []xmlda.QName{xmlda.StandardPropertyName(xmlda.PropDescription)}},
 	})
 	if err != nil {
 		t.Fatalf("GetProperties: %v", err)
@@ -299,19 +299,19 @@ func TestGetProperties_PropertyIDs_FiltersWhenNotAll(t *testing.T) {
 	}
 }
 
-// TestGetProperties_UnrecognizedPropertyID_ReturnsInvalidPID reproduces
+// TestGetProperties_UnrecognizedName_ReturnsInvalidPID reproduces
 // docs/backend-implementation.md's documented PropertyReader contract:
 // "E_INVALIDPID for one unrecognized property among several valid ones on
-// an otherwise-known item" — a request mixing a valid PropertyID with an
+// an otherwise-known item" — a request mixing a valid name with an
 // unrecognized one must return both: the valid one with its value, the
 // unrecognized one flagged E_INVALIDPID, neither silently dropped.
-func TestGetProperties_UnrecognizedPropertyID_ReturnsInvalidPID(t *testing.T) {
+func TestGetProperties_UnrecognizedName_ReturnsInvalidPID(t *testing.T) {
 	b := New()
 	defer b.Close()
 
-	const unrecognized = xmlda.PropertyID(999)
+	unrecognized := xmlda.QName{Space: "urn:other", Local: "nope"}
 	out, err := b.GetProperties(context.Background(), []backend.PropertyRequest{
-		{Ref: backend.ItemRef{ItemName: "Demo/Counter"}, All: false, PropertyIDs: []xmlda.PropertyID{xmlda.PropDescription, unrecognized}},
+		{Ref: backend.ItemRef{ItemName: "Demo/Counter"}, All: false, Names: []xmlda.QName{xmlda.StandardPropertyName(xmlda.PropDescription), unrecognized}},
 	})
 	if err != nil {
 		t.Fatalf("GetProperties: %v", err)
@@ -328,12 +328,12 @@ func TestGetProperties_UnrecognizedPropertyID_ReturnsInvalidPID(t *testing.T) {
 		switch {
 		case p.ID == xmlda.PropDescription && p.ResultID.IsZero():
 			sawDescription = true
-		case p.ID == unrecognized && p.ResultID == xmlda.ErrInvalidPID:
+		case p.QName() == unrecognized && p.ResultID == xmlda.ErrInvalidPID:
 			sawInvalid = true
 		}
 	}
 	if !sawDescription || !sawInvalid {
-		t.Fatalf("got properties %+v, want PropDescription (success) and %d (E_INVALIDPID)", props, unrecognized)
+		t.Fatalf("got properties %+v, want PropDescription (success) and %v (E_INVALIDPID)", props, unrecognized)
 	}
 }
 

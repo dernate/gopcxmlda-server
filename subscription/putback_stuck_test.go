@@ -49,7 +49,7 @@ func TestPolledRefreshFunc_SuspectItems(t *testing.T) {
 		for _, all := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%+v all=%v", tc, all), func(t *testing.T) {
 				r, fake := &hangingReader{fakeReader: newFakeReader()}, clocktest.New(testEpoch)
-				m := newTestManager(r, fake, Config{ReapInterval: time.Hour, PollTimeout: 50 * time.Millisecond})
+				m := newRangedManager(r, fake, Config{ReapInterval: time.Hour, PollTimeout: 50 * time.Millisecond})
 				t.Cleanup(func() { shutdownManager(t, m) })
 				ref := backend.ItemRef{ItemName: "it"}
 				r.Set(ref, xmlda.NewInt32(100))

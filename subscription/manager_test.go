@@ -65,7 +65,8 @@ func TestSampleBudget_ReleasedOnDeliveryAndCancel(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}, EnableBuffering: true}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}, EnableBuffering: true}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -312,7 +313,8 @@ func TestManagerCount(t *testing.T) {
 		t.Fatalf("a fresh Manager reports %d subscriptions", got)
 	}
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)

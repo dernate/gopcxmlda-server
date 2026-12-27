@@ -445,9 +445,8 @@ func equalOrBothNaN[F float32 | float64](a, b F) bool {
 	return a == b || (a != a && b != b)
 }
 
-// NewNil returns a Value representing an explicit xsi:nil="true" element
-// of the given wire type — used when a server must convey "no value"
-// while still declaring the item's data type. Kind() reflects what
+// NewNil returns the Value that says that there is none, of an item whose data
+// type is typeName. Kind() reflects what
 // typeName actually denotes (array, scalar, or unrecognized), matching
 // the xsi:nil decode path (decodeNilKind) — a nil ArrayOf<X>-typed value
 // must still report KindArray, not be silently flattened to KindScalar.
@@ -456,15 +455,27 @@ func equalOrBothNaN[F float32 | float64](a, b F) bool {
 //
 //	xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})
 //
-// is written as <Value xsi:nil="true"/> without an xsi:type, and is what
-// such an element is decoded to.
+// is what <Value xsi:nil="true"/> without an xsi:type is decoded to.
 //
-// The specification requires such values: of a write-only item, "The
-// response will provide an empty value element and its type will be xsi:nil"
-// (§3.3.2 p.49, §3.4.2 p.52), and likewise "if the server does not have a
-// value" at the time of a Subscribe (§3.5.2 p.60). Its schema contradicts that by
-// not declaring the Value of an ItemValue nillable (Appendix B), so a
-// validating client may object to one. This library follows the text.
+// The server leaves out the Value element of an item or a property whose value
+// is nil. The text of the specification asks for an empty one: of a write-only
+// item, "The response will provide an empty value element and its type will be
+// xsi:nil" (§3.3.2 p.49, §3.4.1 p.52), and likewise "if the server does not
+// have a value" at the time of a Subscribe (§3.5.2 p.60). But its schema
+// (Appendix B) does not declare Value nillable, so that such a response is
+// invalid; it does make Value optional. Where the two disagree, this library
+// follows the schema. In an array of xsd:anyType, whose elements are nillable,
+// a nil value is written with xsi:nil="true".
+//
+// So a nil value of good quality is sent as good quality without a Value: the
+// schema has no way to say "nil", and the table of what goes with which quality
+// (§3.1.5 p.32) has no row for good without a value. A client can tell it from a
+// value only by the missing element. If there is no value because something is
+// wrong, say so by the quality or a result code.
+//
+// A client may write a nil value, although the schema does not allow it
+// either: the backend gets it like any other, and it asks for the item to have
+// no value. A backend that has no such state answers E_BADTYPE.
 func NewNil(typeName QName) Value {
 	kind, typ := decodeNilKind(typeName)
 	return Value{kind: kind, typ: typ, typeName: typeName, isNil: true}
@@ -1898,6 +1909,9 @@ func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 // marshalXML is MarshalXML for a Value that passed CheckEncodable. The
 // elements of an ArrayOfAnyType go through it directly, because the check
 // of the array has covered them.
+//
+// It writes a nil value with xsi:nil. That is for those elements: the server
+// leaves a nil Value of an item out, whatever its quality (see NewNil).
 func (v Value) marshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if v.kind == KindQuality && !v.isNil {
 		// Delegated with start's attributes untouched, because
@@ -2102,9 +2116,10 @@ var arrayElemTypesByQName = map[QName]ScalarType{
 // legitimate OPC XML-DA message would plausibly nest.
 const maxAnyTypeArrayDepth = 64
 
-// UnmarshalXML implements xml.Unmarshaler. It never fails on an
-// unrecognized xsi:type — see ADR-003 — and never panics on malformed
-// input; all failures are returned as errors.
+// UnmarshalXML implements xml.Unmarshaler. It does not fail on the xsi:type
+// of a vendor — see ADR-003 — but on one in the namespace of XML Schema or of
+// OPC XML-DA that is not defined there (see CheckEncodable). It never panics on
+// malformed input; all failures are returned as errors.
 //
 // Whatever it returns, it leaves the decoder positioned immediately after
 // start's matching end tag. That invariant is what lets a caller treat a
@@ -2386,7 +2401,7 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local != wantLocal {
+			if !isElement(t.Name, wantLocal) {
 				// Skip the offending child before giving up. Returning
 				// with its start tag already consumed left the decoder
 				// one element deep inside <Value>, and unmarshalXML's
@@ -2399,10 +2414,10 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 				// (docs/limitations.md).
 				if skipErr := d.Skip(); skipErr != nil {
 					return nil, errors.Join(
-						fmt.Errorf("array %s: unexpected child element %q, want %q", tn, t.Name.Local, wantLocal),
+						fmt.Errorf("array %s: unexpected child element %s, want %s", tn, QName{Space: t.Name.Space, Local: t.Name.Local}, QName{Space: Namespace, Local: wantLocal}),
 						skipErr)
 				}
-				return nil, fmt.Errorf("array %s: unexpected child element %q, want %q", tn, t.Name.Local, wantLocal)
+				return nil, fmt.Errorf("array %s: unexpected child element %s, want %s", tn, QName{Space: t.Name.Space, Local: t.Name.Local}, QName{Space: Namespace, Local: wantLocal})
 			}
 			if wantLocal == string(TypeString) && isNilled(t.Attr) {
 				if err := d.Skip(); err != nil {
@@ -2443,6 +2458,10 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]Value, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if !isOwn(t.Name) {
+				err := fmt.Errorf("unexpected child element %s", QName{Space: t.Name.Space, Local: t.Name.Local})
+				return nil, errors.Join(err, d.Skip())
+			}
 			var elem Value
 			if err := elem.unmarshalXML(d, t, depth+1); err != nil {
 				return nil, err

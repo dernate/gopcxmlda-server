@@ -105,14 +105,14 @@ func (r *ReadRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 	}
 	r.Params = p
 	var shadow struct {
-		Options  RequestOptions `xml:"Options"`
-		ItemList ReadItemList   `xml:"ItemList"`
+		Options  atMostOne[RequestOptions] `xml:"Options"`
+		ItemList atMostOne[ReadItemList]   `xml:"ItemList"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding Read request: %w", err)
 	}
-	r.Options = shadow.Options
-	r.ItemList = shadow.ItemList
+	r.Options = shadow.Options.v
+	r.ItemList = shadow.ItemList.v
 	return nil
 }
 

@@ -32,8 +32,6 @@ func unencodableValues() map[string]xmlda.Value {
 		"string that is not UTF-8":      xmlda.NewString("secret \xF6l"),
 		"control character in an array": xmlda.NewArrayValue(xmlda.NewStringArray([]string{"a", "secret\x00"})),
 		"control character next to a missing string": xmlda.NewArrayValue(xmlda.NewNullableStringArray([]*string{nil, ptr("secret\x1F")})),
-		"nil of an impossible type":                  xmlda.NewNil(xmlda.QName{Space: "urn:\x01", Local: "T"}),
-		"nil of no type":                             xmlda.NewNil(xmlda.QName{Space: "urn:v", Local: "no name"}),
 	}
 }
 
@@ -210,9 +208,10 @@ func TestUnencodableValues_LogIsBounded(t *testing.T) {
 	be.Writer = outcomeWriter{}
 	bad := xmlda.NewString("a\x00")
 	be.Reader = sampleReader{backend.ItemSample{Value: bad, Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}}
-	properties := make([]backend.Property, n)
-	for i := range properties {
-		properties[i] = backend.Property{Name: "p" + strconv.Itoa(i), Value: bad}
+	var properties []backend.Property
+	for i := range n {
+		name := "p" + strconv.Itoa(i)
+		properties = append(properties, backend.Property{Name: name, Namespace: "urn:v", Value: bad}, backend.Property{Name: name})
 	}
 	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{{Name: "x", IsItem: true, Properties: properties}}}}
 	fake, log := clocktest.New(testEpoch), &recordingLogger{}
@@ -229,7 +228,8 @@ func TestUnencodableValues_LogIsBounded(t *testing.T) {
 		return log.Lines()[before:]
 	}
 	// One each for the item and the written item, and for the first
-	// properties and all the others, whose values and namespaces are wrong.
+	// properties and all the others, whose values are wrong or whose
+	// namespaces are missing.
 	const want = 2 + 2*(repeated.MaxSubjects+1)
 	if lines := requests(); len(lines) != want {
 		t.Errorf("%d log entries, want %d:\n%s", len(lines), want, strings.Join(lines, "\n"))
@@ -311,8 +311,11 @@ func TestAlteredTexts_EveryBackendString(t *testing.T) {
 	vendorCode := xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:" + bad, Local: "E_VENDOR"}}
 	ref := backend.ItemRef{ItemName: bad, ItemPath: bad}
 	props := []backend.Property{
-		{Namespace: "urn:v", Name: bad, Description: bad, Ref: &ref, Value: xmlda.NewInt32(1)},
-		{Namespace: bad, Name: "fine", ResultID: vendorCode},
+		{Namespace: "urn:v", Name: "a", Description: bad, Ref: &ref, Value: xmlda.NewInt32(1)},
+		{Namespace: "urn:v", Name: "b", ResultID: vendorCode},
+		// Without a name there is no property; see hasPropertyName.
+		{Namespace: "urn:v", Name: bad},
+		{Namespace: bad, Name: "fine"},
 	}
 	be, _, _ := newMinimalBackend()
 	be.Status = badStatus{backend.ServerStatus{State: xmlda.ServerStateRunning, StartTime: testEpoch,
@@ -340,11 +343,14 @@ func TestAlteredTexts_EveryBackendString(t *testing.T) {
 		}
 	}
 	post("Browse", `ReturnAllProperties="true" ReturnPropertyValues="true" ReturnErrorText="true"`, "")
-	for _, field := range []string{"Browse element Name", "Browse element ItemName", "Browse element ItemPath", "property Name",
-		"property Namespace", "property Description", "property ItemName", "property ItemPath", "property ResultID", "error text"} {
+	for _, field := range []string{"Browse element Name", "Browse element ItemName", "Browse element ItemPath",
+		"property Description", "property ItemName", "property ItemPath", "property ResultID", "error text"} {
 		if !strings.Contains(logged(), "field "+field+" ") {
 			t.Errorf("Browse: no entry about %s", field)
 		}
+	}
+	if n := strings.Count(logged(), "problem Name or Namespace is not possible in XML"); n != 2 {
+		t.Errorf("Browse: %d entries about names of properties, want 2", n)
 	}
 	post("Read", "", `<Options ReturnDiagnosticInfo="true"/><ItemList><Items ItemName="x"/></ItemList>`)
 	for _, field := range []string{"DiagnosticInfo", "item ResultID"} {
@@ -356,7 +362,7 @@ func TestAlteredTexts_EveryBackendString(t *testing.T) {
 
 type badStatus struct{ status backend.ServerStatus }
 
-func (s badStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (s badStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return s.status, nil
 }
 
@@ -374,23 +380,27 @@ func (r failingReader) Read(_ context.Context, items []backend.ReadRequestItem) 
 	return out, nil
 }
 
-// TestUnsendableContinuationPoint: a client could not send such a cursor back
-// as it was issued, so its next Browse would fail with
-// E_INVALIDCONTINUATIONPOINT and nothing would say why.
-func TestUnsendableContinuationPoint(t *testing.T) {
-	for _, cursor := range []string{"page\x00two", "page \xF6"} {
+// TestContinuationPoint_MayHoldAnyBytes: "The Continuation Point will allow the
+// Client to resume the Browse request from the previous completion point"
+// (§3.8.1, p.70), and that is up to the server, whatever the backend's cursor
+// consists of. XML can carry neither the first two nor, in an attribute, a
+// line break as such.
+func TestContinuationPoint_MayHoldAnyBytes(t *testing.T) {
+	for _, cursor := range []string{"page\x00two", "page \xF6", " a\r\n\tb ", `<"&:>`, "\uFFFD\uFFFE"} {
+		br := &pagingBrowser{nextCurs: cursor}
 		be, _, _ := newMinimalBackend()
-		be.Browser = &testBrowser{result: backend.BrowseResult{
-			Elements: []backend.BrowseElement{{Name: "a"}}, ContinuationPoint: cursor}}
-		log := &recordingLogger{}
-		h := newTestHandler(t, be, Config{}, clock.Real{})
-		h.log = log
-		raw := readBody(t, postSOAP(t, h, browseRequestBody()))
-		if !strings.Contains(raw, ":E_FAIL<") {
-			t.Errorf("%q: want the fault E_FAIL, got %s", cursor, raw)
+		be.Browser = br
+		h, log := newLoggedHandler(t, be)
+		first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
+		if strings.Contains(first.ContinuationPoint, "page") {
+			t.Errorf("%q is sent as it is: %q", cursor, first.ContinuationPoint)
 		}
-		if logged := strings.Join(log.Lines(), "\n"); !strings.Contains(logged, "ContinuationPoint") || strings.Contains(logged, "page") {
-			t.Errorf("%q: want an entry about the ContinuationPoint without its content:\n%s", cursor, logged)
+		postSOAP(t, h, opElement("Browse", `ContinuationPoint="`+first.ContinuationPoint+`"`, ""))
+		if got := br.Cursors(); len(got) != 2 || got[1] != cursor {
+			t.Errorf("the backend got the cursors %q, want %q the second time", got, cursor)
+		}
+		if lines := log.Lines(); len(lines) != 0 {
+			t.Errorf("%q: logged %q", cursor, lines)
 		}
 	}
 }

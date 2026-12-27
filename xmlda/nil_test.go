@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestNewNil_OnTheWire pins <Value xsi:nil="true"/>, which the text of the
-// specification requires for write-only items (pp. 49, 52) and for items
-// without a value yet (p.60), with a type and without one.
+// TestNewNil_OnTheWire pins how a nil Value is encoded, with a type and
+// without one. The server sends none (see NewNil); a client may, and an array of
+// xsd:anyType can have one.
 func TestNewNil_OnTheWire(t *testing.T) {
 	const xsd, xsi = ` xmlns:xsd="` + XSDNamespace + `"`, ` xmlns:xsi="` + XSINamespace + `"`
 	unknown := NewNil(QName{XSDNamespace, "anyType"})
@@ -38,7 +38,7 @@ func TestNewNil_OnTheWire(t *testing.T) {
 			}
 			doc := `<R xmlns:i="` + XSINamespace + `" xmlns:s="` + XSDNamespace + `" xmlns:o="` + Namespace + `">` + buf.String() + `</R>`
 			var back struct{ Items ItemValue }
-			if err := Decode([]byte(doc), &back); err != nil || back.Items.DecodeErr != nil {
+			if err := decodeFragment([]byte(doc), &back); err != nil || back.Items.DecodeErr != nil {
 				t.Fatalf("%s: %v, %v", name, err, back.Items.DecodeErr)
 			}
 			if back.Items.Value == nil || !back.Items.Value.Equal(tc.value) || back.Items.ResultID != ErrWriteOnly {

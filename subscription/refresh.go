@@ -63,6 +63,10 @@ type RefreshItemResult struct {
 	DiagnosticInfo string
 
 	item *itemState // whose entry this is; an item's entries are adjacent
+	// waitsSince is that of the item, but 0 for ReturnAllItems, which has to
+	// report all of them. If it is not 0, Reduce may leave the entry for the
+	// next refresh.
+	waitsSince uint64
 }
 
 // RefreshSubscriptionResult is one polled subscription's changed (or, if
@@ -208,39 +212,43 @@ func (m *Manager) polledRefresh(ctx context.Context, req RefreshRequest, deliver
 		}
 
 		if !req.ReturnAllItems {
-			// Snapshot each subscription's *current* changedCh generation
-			// before checking hasPendingChanges, not after: applySample
-			// always appends to it.buffer before calling notifyChanged (in
-			// both poll.go and push.go), so if a change lands in the
-			// window between these two steps, either hasPendingChanges
-			// below still observes the already-appended buffer (caught
-			// there), or notifyChanged closes exactly the channel
-			// generation captured here (caught by fanIn below, since a
-			// closed channel is immediately selectable). Checking
-			// hasPendingChanges first and only then snapshotting the
-			// channel (the previous order) could capture the *new*
+			// Phase 2: wait up to WaitTime for a change, early return on
+			// change (REQ-SUBSCRIPTION-005/006).
+			//
+			// Each round snapshots every subscription's *current* changedCh
+			// generation before it checks hasPendingChanges, not after:
+			// applySample always appends to it.buffer before calling
+			// notifyChanged (in both poll.go and push.go), so if a change
+			// lands in the window between these two steps, either
+			// hasPendingChanges still observes the already-appended buffer,
+			// or notifyChanged closes exactly the channel generation
+			// captured here. The other way round it could capture the *new*
 			// generation after the swap, missing the close of the old one
-			// and stalling for the full WaitTime despite data already
-			// being ready.
-			pendingChangeCh := changedChans(subs)
-			if !hasPendingChanges(subs) {
-				// Phase 2: wait up to WaitTime for a change, early return
-				// on change (REQ-SUBSCRIPTION-005/006). Skipped entirely
-				// if a change already occurred during the hold phase
-				// itself — s.changedCh is edge-triggered (closed once,
-				// then replaced), so a change during Phase 1 would
-				// otherwise go undetected by a fan-in set up only now,
-				// forcing a pointless full WaitTime wait despite the data
-				// already being ready.
-				changed := fanIn(callCtx, pendingChangeCh)
+			// and stalling for the full WaitTime despite data already being
+			// ready.
+			//
+			// For the same reason a signal may be late: the refresh before
+			// this one has already taken the change it is for. Then there is
+			// nothing to report, and the wait goes on.
+			waited := m.clock.After(req.WaitTime)
+			for waiting := true; waiting; {
+				pending := changedChans(subs)
+				if hasPendingChanges(subs) {
+					break
+				}
+				roundCtx, endRound := context.WithCancel(callCtx)
 				select {
-				case <-changed:
-				case <-m.clock.After(req.WaitTime):
+				case <-fanIn(roundCtx, pending):
+				case <-waited:
+					waiting = false
 				case <-cancelled:
+					waiting = false
 				case <-ctx.Done():
+					endRound()
 					unanswered = errors.Is(ctx.Err(), context.Canceled)
 					return RefreshResult{}, ctx.Err()
 				}
+				endRound()
 			}
 		}
 	}
@@ -296,7 +304,19 @@ type sendingItem struct {
 	// current is set for a ReturnAllItems refresh, which reports the item's
 	// present value whether or not that counts as a change.
 	current *backend.ItemSample
+	// later is how many of the updates, counted from the newest, Reduce has
+	// left for the next refresh, and purged how many of them, counted from the
+	// oldest, it has left out for good. marked says that what is sent has
+	// S_DATAQUEUEOVERFLOW. All three are for a refresh that was reduced.
+	later, purged int
+	marked        bool
 }
+
+// lost reports whether changes of the item are missing.
+func (si *sendingItem) lost() bool { return si.overflowed || si.purged > 0 }
+
+// lostLater reports whether it is for a later refresh to say so, if they are.
+func (si *sendingItem) lostLater() bool { return si.later > 0 && !si.marked }
 
 // settle ends the delivery of si.
 //
@@ -307,6 +327,21 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 	it := si.it
 	it.mu.Lock()
 	defer it.mu.Unlock()
+	if delivered {
+		if si.later == 0 {
+			it.waitsSince = 0
+		} else {
+			sent := len(si.updates) - si.later
+			if it.waitsSince == 0 || sent > si.purged {
+				it.waitsSince = m.waits.Add(1) // behind those that got nothing
+			}
+			if it.enableBuffering {
+				m.budget.release(int64(sent))
+			}
+			// What is left is put back like after a loss.
+			si.updates, si.overflowed, delivered = si.updates[sent:], si.lost() && si.lostLater(), false
+		}
+	}
 	held := 0 // budget slots of si.updates
 	if it.enableBuffering {
 		held = len(si.updates)
@@ -476,6 +511,10 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 			if len(it.buffer) > 0 || returnAllItems {
 				result.sending = append(result.sending, si)
 			}
+			waitsSince := it.waitsSince
+			if returnAllItems {
+				waitsSince = 0
+			}
 			unmarked := it.overflowed
 			for _, u := range updates {
 				if unmarked && u.resultID.IsZero() {
@@ -496,6 +535,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 					ResultID:         u.resultID,
 					DiagnosticInfo:   u.diagnosticInfo,
 					item:             it,
+					waitsSince:       waitsSince,
 				})
 			}
 			it.buffer = nil
@@ -535,9 +575,9 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 func (it *itemState) withCurrent(pushed bool, now time.Time) []update {
 	current := update{resultID: it.lastResultID, diagnosticInfo: it.lastDiagnosticInfo}
 	// An item currently in an abnormal condition reports that condition,
-	// not its stale last value dressed up as current. IsError, not
+	// not its stale last value dressed up as current. isFailure, not
 	// "non-zero": an S_ code accompanies a usable value (§2.6).
-	if !it.lastResultID.IsError() {
+	if !isFailure(it.lastResultID) {
 		if !it.haveLast {
 			return it.buffer
 		}

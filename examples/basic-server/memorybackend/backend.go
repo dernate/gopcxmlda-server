@@ -36,7 +36,12 @@ type item struct {
 	// hasRange is true and the item's value is a TypeInt32 scalar.
 	hasRange           bool
 	rangeMin, rangeMax int32
+	// simulated items are those simulate changes.
+	simulated bool
 }
+
+// VendorNamespace qualifies the names of this backend's own item properties.
+const VendorNamespace = "http://example.com/gopcxmlda-server/memorybackend"
 
 type watcher struct {
 	ch   chan backend.ChangeEvent
@@ -93,6 +98,10 @@ func New() *Backend {
 	b.items[backend.ItemRef{ItemName: "Demo/Counter"}].hasRange = true
 	b.items[backend.ItemRef{ItemName: "Demo/Counter"}].rangeMin = 0
 	b.items[backend.ItemRef{ItemName: "Demo/Counter"}].rangeMax = 1000
+
+	for _, name := range []string{"Demo/Counter", "Demo/Temperature", "Demo/Readings"} {
+		b.items[backend.ItemRef{ItemName: name}].simulated = true
+	}
 
 	b.wg.Go(func() { b.simulate(ctx) })
 	return b
@@ -186,7 +195,7 @@ func (b *Backend) notify(ref backend.ItemRef, sample backend.ItemSample) {
 }
 
 // GetStatus implements backend.StatusProvider.
-func (b *Backend) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (b *Backend) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{
 		State:              xmlda.ServerStateRunning,
 		StartTime:          b.start,
@@ -305,15 +314,15 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 }
 
 // browseFilterMatches implements REQ-BROWSE-004's IsItem/HasChildren
-// truth table for xmlda.BrowseFilter: "item" keeps only actionable items,
-// "branch" keeps only elements with children, "all" (or unset) keeps
-// everything.
+// truth table for xmlda.BrowseFilter (§3.8.1, p.71): "item" keeps only
+// actionable items, "branch" what is no mere item, an empty branch included,
+// and "all" (or unset) everything.
 func browseFilterMatches(filter xmlda.BrowseFilter, isItem, hasChildren bool) bool {
 	switch filter {
 	case xmlda.BrowseFilterItem:
 		return isItem
 	case xmlda.BrowseFilterBranch:
-		return hasChildren
+		return hasChildren || !isItem
 	default: // "" or BrowseFilterAll
 		return true
 	}
@@ -340,75 +349,49 @@ func elementNameFilterMatches(filter, name string) bool {
 	return re.MatchString(name)
 }
 
-// propertyIDForName reverse-maps a standard property QName (as carried
-// by BrowseRequest.PropertyNames on the wire) back to the PropertyID
-// propertiesFor filters by. Only the three properties this demo backend
-// knows about are matchable; an unrecognized name simply contributes
-// nothing rather than erroring.
-func propertyIDForName(name xmlda.QName) (xmlda.PropertyID, bool) {
-	for _, id := range []xmlda.PropertyID{xmlda.PropDataType, xmlda.PropDescription, xmlda.PropValue} {
-		if xmlda.StandardPropertyName(id) == name {
-			return id, true
-		}
-	}
-	return 0, false
-}
-
-// knownPropertyIDs are the only property IDs this demo backend has data
-// for. Referenced by propertiesFor to report E_INVALIDPID for anything
-// else, per docs/backend-implementation.md's documented PropertyReader
-// contract ("E_INVALIDPID for one unrecognized property among several
-// valid ones").
-var knownPropertyIDs = map[xmlda.PropertyID]bool{
-	xmlda.PropDataType:    true,
-	xmlda.PropDescription: true,
-	xmlda.PropValue:       true,
-}
-
-// propertiesFor returns itm's properties, filtered the way both
-// GetProperties and Browse need: every property this backend knows about
-// if all is true, only the ones named in ids otherwise
-// (backend.PropertyRequest's own doc comment: "All requests every
-// property the item has; if false, only the properties named in
-// PropertyIDs"). PropValue is additionally gated by includeValue,
-// mirroring backend.PropertyRequest.IncludeValues/
-// BrowseRequest.ReturnPropertyValues. One snapshot under one critical
-// section — reading value/description via two separate lock/unlock pairs
-// could otherwise mix two different generations of this item's state
-// across a concurrent Write. When all is false, an id in ids this backend
-// doesn't recognize is reported back as its own Property with
-// ResultID: xmlda.ErrInvalidPID rather than silently dropped.
-func propertiesFor(itm *item, all bool, ids []xmlda.PropertyID, includeValue bool) []backend.Property {
+// propertiesFor returns itm's properties the way both GetProperties and
+// Browse need them: every one if all is true, else those named in names. A
+// name that itm does not have is E_INVALIDPID; it could be left out, too, see
+// backend.PropertyRequest. Without includeValues the properties are the same,
+// only without their values.
+//
+// One snapshot under one critical section — reading value/description via two
+// separate lock/unlock pairs could otherwise mix two different generations of
+// this item's state across a concurrent Write.
+func propertiesFor(itm *item, all bool, names []xmlda.QName, includeValues bool) []backend.Property {
 	itm.mu.Lock()
-	value := itm.value
-	description := itm.description
+	props := []backend.Property{
+		{ID: xmlda.PropDataType, Value: xmlda.NewQNameValue(itm.value.TypeName())},
+		{ID: xmlda.PropDescription, Value: xmlda.NewString(itm.description)},
+		{ID: xmlda.PropValue, Value: itm.value},
+		// A property of this vendor's own: it needs the vendor's namespace.
+		{Name: "simulated", Namespace: VendorNamespace, Description: "Whether the simulator changes the item", Value: xmlda.NewBool(itm.simulated)},
+	}
+	if itm.hasRange {
+		props = append(props,
+			backend.Property{ID: xmlda.PropHighEU, Value: xmlda.NewFloat64(float64(itm.rangeMax))},
+			backend.Property{ID: xmlda.PropLowEU, Value: xmlda.NewFloat64(float64(itm.rangeMin))})
+	}
 	itm.mu.Unlock()
 
-	wanted := func(id xmlda.PropertyID) bool {
-		if all {
-			return true
-		}
-		return slices.Contains(ids, id)
-	}
-
-	var props []backend.Property
-	if wanted(xmlda.PropDataType) {
-		props = append(props, backend.Property{ID: xmlda.PropDataType, Value: xmlda.NewQNameValue(value.TypeName())})
-	}
-	if wanted(xmlda.PropDescription) {
-		props = append(props, backend.Property{ID: xmlda.PropDescription, Value: xmlda.NewString(description)})
-	}
-	if includeValue && wanted(xmlda.PropValue) {
-		props = append(props, backend.Property{ID: xmlda.PropValue, Value: value})
-	}
-	if !all {
-		for _, id := range ids {
-			if !knownPropertyIDs[id] {
-				props = append(props, backend.Property{ID: id, ResultID: xmlda.ErrInvalidPID})
-			}
+	if !includeValues {
+		for i := range props {
+			props[i].Value = xmlda.Value{}
 		}
 	}
-	return props
+	if all {
+		return props
+	}
+	named := make([]backend.Property, 0, len(names))
+	for _, name := range names {
+		i := slices.IndexFunc(props, func(p backend.Property) bool { return p.QName() == name })
+		if i < 0 {
+			named = append(named, backend.Property{Name: name.Local, Namespace: name.Space, ResultID: xmlda.ErrInvalidPID})
+			continue
+		}
+		named = append(named, props[i])
+	}
+	return named
 }
 
 // Browse implements backend.Browser — single-level (this demo address
@@ -425,16 +408,19 @@ func propertiesFor(itm *item, all bool, ids []xmlda.PropertyID, includeValue boo
 func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
 	parent := req.Ref.ItemName
 	b.mu.RLock()
-	children := append([]string(nil), b.tree[parent]...)
+	level, isBranch := b.tree[parent]
+	children := append([]string(nil), level...)
+	_, isItem := b.items[req.Ref]
 	b.mu.RUnlock()
-	sort.Strings(children) // deterministic order, required for stable pagination across calls
-
-	var wantIDs []xmlda.PropertyID
-	for _, n := range req.PropertyNames {
-		if id, ok := propertyIDForName(n); ok {
-			wantIDs = append(wantIDs, id)
-		}
+	// No item here has a path. An item without children is a valid level, and
+	// empty; what does not exist is an error, with the code that says so.
+	switch {
+	case req.Ref.ItemPath != "":
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemPath}
+	case !isBranch && !isItem:
+		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
 	}
+	sort.Strings(children) // deterministic order, required for stable pagination across calls
 
 	var candidates []backend.BrowseElement
 	for _, name := range children {
@@ -456,8 +442,8 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		}
 
 		el := backend.BrowseElement{Name: name, Ref: &ref, IsItem: isItem, HasChildren: hasChildren}
-		if isItem && (req.ReturnAllProperties || len(wantIDs) > 0) {
-			el.Properties = propertiesFor(itm, req.ReturnAllProperties, wantIDs, req.ReturnPropertyValues)
+		if isItem && (req.ReturnAllProperties || len(req.PropertyNames) > 0) {
+			el.Properties = propertiesFor(itm, req.ReturnAllProperties, req.PropertyNames, req.ReturnPropertyValues)
 		}
 		candidates = append(candidates, el)
 	}
@@ -466,7 +452,8 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 	if req.ContinuationPoint != "" {
 		n, err := strconv.Atoi(req.ContinuationPoint)
 		if err != nil || n < 0 || n > len(candidates) {
-			return backend.BrowseResult{}, fmt.Errorf("memorybackend: invalid continuation point %q", req.ContinuationPoint)
+			return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrInvalidContinuationPoint,
+				Err: fmt.Errorf("memorybackend: invalid continuation point %q", req.ContinuationPoint)}
 		}
 		start = n
 	}
@@ -496,7 +483,7 @@ func (b *Backend) GetProperties(ctx context.Context, reqs []backend.PropertyRequ
 			out[i] = backend.Result[[]backend.Property]{ResultID: xmlda.ErrUnknownItemName}
 			continue
 		}
-		out[i] = backend.Result[[]backend.Property]{Value: propertiesFor(itm, r.All, r.PropertyIDs, r.IncludeValues)}
+		out[i] = backend.Result[[]backend.Property]{Value: propertiesFor(itm, r.All, r.Names, r.IncludeValues)}
 	}
 	return out, nil
 }

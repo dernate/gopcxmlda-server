@@ -41,6 +41,9 @@ func msInt32(d time.Duration) int32 {
 // inconvertible: the item stays subscribed, reports the condition for that
 // value, and delivers the next one that fits.
 func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
+	if undefinedType(reqType) {
+		return false
+	}
 	if !v.IsValid() || v.IsNil() && v.TypeName().Local == "anyType" {
 		// The backend declared no data type to judge by. §3.5.2 (p. 60) has
 		// an item rejected for "error conditions" that were detected; not
@@ -108,6 +111,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req.Options)
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Subscribe", "deadline_exceeded")
@@ -116,7 +120,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	}
 	if len(req.ItemList.Items) == 0 {
 		h.metrics.IncRequestError("Subscribe", "empty_item_list")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		writeFault(w, soapVersion(doc), sendersFault(fault(xmlda.ErrFail, "at least one item is required")))
 		return
 	}
 	// Both limits, not just the per-subscription one: MaxItemsPerRequest is
@@ -125,7 +129,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// Subscribe too.
 	if !h.checkItemCount(len(req.ItemList.Items)) || !h.checkSubscriptionItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Subscribe", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Subscribe request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many items in one Subscribe request")))
 		return
 	}
 	if h.rejectOverlongOptions(w, doc, "Subscribe", req.Options,
@@ -167,12 +171,13 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			continue
 		}
 
-		// A negative RequestedSamplingRate is legal xsd:int that means
-		// nothing here; treat it as 0 ("fastest practical"), which is
-		// also what an absent attribute means.
+		// 0 asks for "the fastest practical rate", no attribute at all for
+		// "some server default rate" (§2.5.3, pp.15-16). A negative rate is
+		// a legal xsd:int that means nothing; it is taken for none.
 		var rate time.Duration
-		if p.RequestedSamplingRate != nil && *p.RequestedSamplingRate > 0 {
-			rate = time.Duration(*p.RequestedSamplingRate) * time.Millisecond
+		fastest := false
+		if r := p.RequestedSamplingRate; r != nil {
+			rate, fastest = max(0, msToDuration(*r)), *r == 0
 		}
 		var deadband float64
 		if p.Deadband != nil {
@@ -200,6 +205,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			Ref:                   ref,
 			ClientItemHandle:      it.ClientItemHandle,
 			RequestedSamplingRate: rate,
+			FastestSamplingRate:   fastest,
 			Deadband:              deadband,
 			EnableBuffering:       enableBuffering,
 			// ReqType is hierarchical for Subscribe exactly as it is for
@@ -219,6 +225,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// empty — the same outcome REQ-SUBSCRIPTION-002 defines for a request
 	// whose every item the backend rejected.
 	var res subscription.CreateResult
+	var badValues []xmlda.ErrorCode // of items, if no values are to be returned
 	createCtx, cancel := h.withRequestDeadline(ctx, req.Options)
 	defer cancel()
 	switch {
@@ -226,6 +233,11 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	case requestDeadlineExpired(createCtx):
 		res.Items = timedOutItems(items)
 	default:
+		// Whether an initial value has the requested type is part of the
+		// answer, also if the value itself is not.
+		if !req.ReturnValuesOnReply {
+			badValues = make([]xmlda.ErrorCode, len(items))
+		}
 		var err error
 		res, err = h.subs.Create(createCtx, subscription.CreateRequest{
 			Items:                items,
@@ -234,6 +246,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			CheckItem: func(i int, sample backend.ItemSample) xmlda.ErrorCode {
 				if !convertible(sample.Value, items[i].ReqType) {
 					return xmlda.ErrBadType
+				}
+				if badValues != nil {
+					_, _, badValues[i] = applyReqType(sample, true, xmlda.ErrorCode{}, items[i].ReqType)
 				}
 				return xmlda.ErrorCode{}
 			},
@@ -263,7 +278,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// anybody: the client can neither poll nor cancel it, and only the
 	// abandonment reaper would eventually collect it (after
 	// SubscriptionPingRate × ReapGraceMultiplier, a value the client itself
-	// chooses and which is not capped). A client retrying a failed Subscribe
+	// chooses, up to Config.MaxSubscriptionPingRate). A client retrying a failed Subscribe
 	// would accumulate one such unreachable, backend-polling subscription
 	// per attempt.
 	undelivered := errReplyPanicked
@@ -279,9 +294,16 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// positions, so the reply's item order matches the request's — which
 	// is how a client without ClientItemHandles matches them up at all.
 	engineResults := make([]subscription.CreateItemResult, len(req.ItemList.Items))
+	fastest := time.Duration(0) // rate of a subscribed item
 	for j, i := range engineIdx {
 		if j < len(res.Items) {
 			engineResults[i] = res.Items[j]
+			if rate := res.Items[j].RevisedSamplingRate; hasUsableValue(res.Items[j].ResultID) && (fastest == 0 || rate < fastest) {
+				fastest = rate
+			}
+			if badValues != nil && badValues[j].IsError() && !res.Items[j].ResultID.IsError() {
+				engineResults[i].ResultID = badValues[j]
+			}
 			continue
 		}
 		engineResults[i] = subscription.CreateItemResult{
@@ -302,12 +324,21 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	keepValueless := req.ReturnValuesOnReply
 	listItems := make([]xmlda.SubscribeItemValue, 0, len(req.ItemList.Items))
 	codes := make([]xmlda.ErrorCode, 0, len(req.ItemList.Items))
-	// listRate is the list-level RevisedSamplingRate: the slowest rate
-	// among the items actually subscribed. The attribute used to go out as
-	// a flat 0 for every subscription, which is not a rate any item was
-	// given. The slowest is the honest aggregate — it is the only single
-	// number the whole subscription actually honors.
-	var listRate time.Duration
+	// The list-level RevisedSamplingRate is the rate requested for the list,
+	// or the "Minimum (Fastest Supported Item Sampling Rates)" if that is
+	// more or nothing was requested (§2.5.3, p.17). How fast an item could
+	// be is not known, only what it got. That comes to the same: if all got
+	// more than the list's rate, those that inherited it got their fastest.
+	//
+	// Except if none inherited it: a list of 50 ms with items of 5 s and 7 s
+	// gives 5 s, while the pseudo code would give what the fastest of them is
+	// capable of. But the rate is "an indication of the fastest that a client
+	// should be submitting SubscriptionPolledRefresh requests" (p.15), and
+	// nothing can have changed any sooner than after these 5 s.
+	listRate := fastest
+	if r := xmlda.MergeItemParams(req.Params, req.ItemList.Params, xmlda.ItemParams{}).RequestedSamplingRate; r != nil && fastest > 0 {
+		listRate = max(listRate, msToDuration(*r))
+	}
 	for i := range req.ItemList.Items {
 		if decodeErrs[i] != nil {
 			iv, code := buildItemDecodeFailure(refs[i], clientHandles[i], decodeErrs[i], req.Options)
@@ -320,9 +351,6 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		if !keepValueless && resultID.IsZero() {
 			// Nothing to report for this item and no values were asked
 			// for: it stays out of RItemList entirely.
-			if itemRes.RevisedSamplingRate > listRate {
-				listRate = itemRes.RevisedSamplingRate
-			}
 			continue
 		}
 		iv := h.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
@@ -340,9 +368,6 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			RevisedSamplingRate: msInt32(itemRes.RevisedSamplingRate),
 			ItemValue:           iv,
 		})
-		if hasUsableValue(resultID) && itemRes.RevisedSamplingRate > listRate {
-			listRate = itemRes.RevisedSamplingRate
-		}
 	}
 
 	resp := xmlda.SubscribeResponse{

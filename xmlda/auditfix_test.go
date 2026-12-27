@@ -16,7 +16,7 @@ import (
 // <ItemList>, failing the entire request with a transport-level Client
 // fault. One item's mistyped array element must cost that item only.
 func TestDecodeArray_WrongChildElementStaysWithinTheItem(t *testing.T) {
-	raw := []byte(`<Wrap xmlns:opc="` + Namespace + `" xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
+	raw := []byte(`<Wrap xmlns="` + Namespace + `" xmlns:opc="` + Namespace + `" xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
 		`<Items ItemName="A"><Value xsi:type="opc:ArrayOfInt"><double>1</double></Value></Items>` +
 		`<Items ItemName="B"><Value xsi:type="xsd:int">7</Value></Items>` +
 		`</Wrap>`)
@@ -55,7 +55,7 @@ func TestDecodeArray_WrongChildElementStaysWithinTheItem(t *testing.T) {
 func TestValueTypeQualifier_RejectsAnInvalidLiteral(t *testing.T) {
 	decodeOne := func(t *testing.T, literal string) ItemValue {
 		t.Helper()
-		raw := []byte(`<Wrap xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
+		raw := []byte(`<Wrap xmlns="` + Namespace + `" xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
 			`<Items ItemName="A" ValueTypeQualifier="xsd:duration">` +
 			`<Value xsi:type="xsd:string">` + literal + `</Value></Items></Wrap>`)
 		var w struct {
@@ -178,7 +178,7 @@ func mustArray(t *testing.T, v Value) Array {
 // is no value to type — and rejecting it cost the item E_BADTYPE and
 // discarded the whole array around it.
 func TestDecodeArray_NilledElementWithoutType(t *testing.T) {
-	raw := []byte(`<Wrap xmlns:opc="` + Namespace + `" xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
+	raw := []byte(`<Wrap xmlns="` + Namespace + `" xmlns:opc="` + Namespace + `" xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
 		`<Items ItemName="A"><Value xsi:type="opc:ArrayOfAnyType">` +
 		`<anyType xsi:type="xsd:int">1</anyType>` +
 		`<anyType xsi:nil="true"/>` +
@@ -223,7 +223,7 @@ func TestDecodeArray_NilledElementWithoutType(t *testing.T) {
 // with a Go-internal message in the fault text.
 func TestDecode_NonUTF8Encodings(t *testing.T) {
 	body := func(decl, itemName string) string {
-		return decl + `<Wrap xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
+		return decl + `<Wrap xmlns="` + Namespace + `" xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `">` +
 			`<Items ItemName="` + itemName + `"><Value xsi:type="xsd:int">7</Value></Items></Wrap>`
 	}
 	type wrap struct {
@@ -331,7 +331,7 @@ func TestNewDocumentLimited_RejectsDeepNesting(t *testing.T) {
 // binding gone — which is not the same value, and on a second decode the
 // prefix resolves to whatever happens to be in scope instead.
 func TestUnknownType_RoundTripPreservesNamespaces(t *testing.T) {
-	raw := []byte(`<Wrap xmlns:xsi="` + XSINamespace + `" xmlns:v="urn:vendor" xmlns:w="urn:other">` +
+	raw := []byte(`<Wrap xmlns="` + Namespace + `" xmlns:xsi="` + XSINamespace + `" xmlns:v="urn:vendor" xmlns:w="urn:other">` +
 		`<Items ItemName="A"><Value xsi:type="v:Weird"><v:inner w:attr="1">x</v:inner></Value></Items></Wrap>`)
 	var w struct {
 		XMLName xml.Name    `xml:"Wrap"`

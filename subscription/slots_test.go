@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -20,7 +21,7 @@ import (
 type slowDevice struct {
 	serial  bool
 	honours bool
-	line    sync.Mutex
+	line    chan struct{} // holds the read being served; no Mutex, which synctest does not know
 	release chan struct{}
 
 	mu            sync.Mutex
@@ -32,7 +33,8 @@ type slowDevice struct {
 }
 
 func newSlowDevice(serial bool) *slowDevice {
-	return &slowDevice{serial: serial, dead: map[string]bool{}, running: map[context.Context]bool{}, release: make(chan struct{})}
+	return &slowDevice{serial: serial, dead: map[string]bool{}, running: map[context.Context]bool{},
+		release: make(chan struct{}), line: make(chan struct{}, 1)}
 }
 
 func (r *slowDevice) set(work time.Duration, dead ...string) {
@@ -86,11 +88,11 @@ func (r *slowDevice) Read(ctx context.Context, items []backend.ReadRequestItem) 
 		return nil, errors.New("too late")
 	}
 	if r.serial {
-		r.line.Lock()
+		r.line <- struct{}{}
 	}
 	time.Sleep(work)
 	if r.serial {
-		r.line.Unlock()
+		<-r.line
 	}
 	leave()
 	out := make([]backend.Result[backend.ItemSample], len(items))
@@ -164,29 +166,40 @@ func TestSlots_BoundTheReadsInTime(t *testing.T) {
 // TestSlots_SerialDevice: a device that answers one read at a time keeps
 // up with 60 subscriptions as long as they queue here. If they queue
 // inside it instead, every one of them runs into its own timeout, for good.
+//
+// The time is that of synctest, which passes only while everything waits. With
+// the real clock, a machine that did not run the test for a second made the
+// read then in the device run into its timeout, and the engine was right to
+// report its items as failing until it had read them again.
 func TestSlots_SerialDevice(t *testing.T) {
-	const timeout = time.Second // reads take 40 ms: a busy machine must not matter
+	const timeout = time.Second
 	for _, dead := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dead=%v", dead), func(t *testing.T) {
 			t.Parallel()
-			r := newSlowDevice(true)
-			m := newSlowManager(t, r, timeout, 4)
-			if dead {
-				subscribe(t, m, item("dead", 100*time.Millisecond))
-				r.set(0, "dead")
-				eventually(t, 5*time.Second, "the dead item to hang", func() bool { _, _, n := r.stats(); return n > 0 })
-			}
-			var healthy []Handle
-			for i := range 60 {
-				healthy = append(healthy, subscribe(t, m, item(fmt.Sprint("ok", i), 5*time.Second)))
-			}
-			r.set(40 * time.Millisecond)
-			for look := range 24 {
-				time.Sleep(500 * time.Millisecond)
-				if n := failing(t, m, healthy...); n > 0 {
-					t.Errorf("look %d: %d healthy items are reported as failing", look, n)
+			synctest.Test(t, func(t *testing.T) {
+				r := newSlowDevice(true)
+				m := newSlowManager(t, r, timeout, 4)
+				if dead {
+					subscribe(t, m, item("dead", 100*time.Millisecond))
+					r.set(0, "dead")
+					eventually(t, 5*time.Second, "the dead item to hang", func() bool { _, _, n := r.stats(); return n > 0 })
 				}
-			}
+				var healthy []Handle
+				for i := range 60 {
+					healthy = append(healthy, subscribe(t, m, item(fmt.Sprint("ok", i), 5*time.Second)))
+				}
+				r.set(40 * time.Millisecond)
+				_, before, _ := r.stats()
+				for look := range 24 {
+					time.Sleep(500 * time.Millisecond)
+					if n := failing(t, m, healthy...); n > 0 {
+						t.Errorf("look %d: %d healthy items are reported as failing", look, n)
+					}
+				}
+				if _, reads, _ := r.stats(); reads-before < len(healthy) {
+					t.Errorf("the test did not load the device: %d reads in 12 s", reads-before)
+				}
+			})
 		})
 	}
 }

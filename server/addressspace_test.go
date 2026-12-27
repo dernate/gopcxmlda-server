@@ -50,13 +50,13 @@ func TestHandleGetProperties_UnknownNamesByItemResult(t *testing.T) {
 func TestHandleGetProperties_RequestReachesTheBackend(t *testing.T) {
 	a := backend.ItemRef{ItemName: "A"}
 	names := `<PropertyNames xmlns:o="` + xmlda.Namespace + `">o:value</PropertyNames><PropertyNames>description</PropertyNames>`
-	ids := []xmlda.PropertyID{xmlda.PropValue, xmlda.PropDescription}
+	qnames := []xmlda.QName{xmlda.StandardPropertyName(xmlda.PropValue), xmlda.StandardPropertyName(xmlda.PropDescription)}
 	for name, tc := range map[string]struct {
 		attrs, content string
 		want           []backend.PropertyRequest
 	}{
-		"names":                 {"", `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, PropertyIDs: ids}}},
-		"names and values":      {`ReturnPropertyValues="true"`, `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, PropertyIDs: ids, IncludeValues: true}}},
+		"names":                 {"", `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, Names: qnames}}},
+		"names and values":      {`ReturnPropertyValues="true"`, `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, Names: qnames, IncludeValues: true}}},
 		"all, names are moot":   {`ReturnAllProperties="true"`, `<ItemIDs ItemName="A"/>` + names, []backend.PropertyRequest{{Ref: a, All: true}}},
 		"neither names nor all": {"", `<ItemIDs ItemName="A"/>`, []backend.PropertyRequest{{Ref: a}}},
 		// The path of an item overrides the request's, "" included.
@@ -91,12 +91,12 @@ func TestHandleGetProperties_RequestReachesTheBackend(t *testing.T) {
 // TestHandleGetProperties_BackendErrors: the faults of §3.9.2 (p.79) a
 // backend can cause.
 func TestHandleGetProperties_BackendErrors(t *testing.T) {
-	for fault, want := range map[backend.FaultCode]string{"": "E_FAIL", backend.FaultOutOfMemory: "E_OUTOFMEMORY",
-		backend.FaultServerState: "E_SERVERSTATE", backend.FaultTimedOut: "E_TIMEDOUT"} {
-		f := failingBackend{&backend.BackendError{Fault: fault}}
+	for fault, want := range map[xmlda.ErrorCode]string{{}: "E_FAIL", xmlda.ErrOutOfMemory: "E_OUTOFMEMORY",
+		xmlda.ErrServerState: "E_SERVERSTATE", xmlda.ErrTimedOut: "E_TIMEDOUT"} {
+		f := failingBackend{&backend.BackendError{Code: fault}}
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: f, Properties: f}, Config{}, nil)
 		if got := decodeFault(t, postSOAP(t, h, getPropertiesRequestBody("A"))); got == nil || got.Code.Local != want {
-			t.Errorf("%q: got %+v, want %s", fault, got, want)
+			t.Errorf("%v: got %+v, want %s", fault, got, want)
 		}
 	}
 }

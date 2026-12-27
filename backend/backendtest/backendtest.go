@@ -32,6 +32,7 @@ package backendtest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -77,16 +78,26 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		fn   func(*testing.T, Fixture)
 	}{
 		{"Validate", testValidate},
+		{"LocalesAreAccepted", testLocales},
 		{"ReadResultShape", testReadResultShape},
 		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem},
 		{"ReadEmptyRequest", testReadEmptyRequest},
 		{"ReadValuesAreEncodable", testReadValuesAreEncodable},
 		{"ReadHonorsContext", testReadHonorsContext},
+		{"ReviseSamplingRates", testReviseSamplingRates},
 		{"WriteResultShape", testWriteResultShape},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity},
+		{"WriteInAnyLocale", testWriteInAnyLocale},
 		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
+		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel},
 		{"GetPropertiesResultShape", testGetPropertiesResultShape},
+		{"GetPropertiesUnknownItemIsPerItem", testGetPropertiesUnknownItem},
+		{"GetPropertiesReturnsValues", testGetPropertiesValues},
+		{"GetPropertiesByName", testGetPropertiesByName},
+		{"BrowsePropertiesByName", testBrowsePropertiesByName},
+		{"EngineeringUnitRange", testEURange},
 		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone},
+		{"WatchEventsStandForThemselves", testWatchEvents},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -102,6 +113,115 @@ func testValidate(t *testing.T, f Fixture) {
 	if err := f.Backend.Validate(); err != nil {
 		t.Fatalf("Backend.Validate: %v — Status and Reader are both required", err)
 	}
+}
+
+// checkCode checks the form of a result code (§3.1.9, p.38): "Vendors may
+// choose to create their own custom result codes, but these must be qualified
+// with a vendor-specific namespace", and "critical errors are prefixed with
+// 'E_' and none critical errors are prefixed with 'S_'". The server acts on
+// the prefix: it sends no value with an E_ code.
+func checkCode(t *testing.T, what string, code xmlda.ErrorCode) {
+	t.Helper()
+	switch {
+	case code.IsZero():
+	case !code.IsError() && !code.IsSuccess():
+		t.Errorf("%s is %q; a result code begins with E_ or S_", what, code.Local)
+	case code.Space == "":
+		t.Errorf("%s is %s without a namespace; a vendor's own code needs the vendor's, and the "+
+			"standard ones are variables of package xmlda", what, code.Local)
+	case code.Space == xmlda.Namespace && xmlda.StandardErrorText(code) == "":
+		t.Errorf("%s is %s in the OPC XML-DA namespace, which defines no such code; a vendor's own "+
+			"code needs the vendor's namespace", what, code.Local)
+	}
+}
+
+// checkFailure checks the code of a whole-operation error.
+func checkFailure(t *testing.T, what string, err error) {
+	t.Helper()
+	var be *backend.BackendError
+	if !errors.As(err, &be) {
+		return
+	}
+	checkCode(t, what+"'s BackendError.Code", be.Code)
+	if !be.Code.IsError() {
+		t.Errorf("%s returned a BackendError with the code %q. An error needs an E_ code; the client "+
+			"gets E_FAIL instead.", what, be.Code.Local)
+	}
+}
+
+// testLocales checks that the backend works in every locale it lists. A
+// client is told that this locale was used, so what the server is and what an
+// item is must not depend on it.
+//
+// Whether the backend follows the locale is not checked, because a backend may
+// have nothing that depends on it: only what differs between two locales would
+// show that. If nothing does, the log says so.
+func testLocales(t *testing.T, f Fixture) {
+	ctx := context.Background()
+	st, err := f.Backend.Status.GetStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetStatus without a locale: %v — the server asks like that on its own account", err)
+	}
+	if len(st.SupportedLocaleIDs) == 0 {
+		t.Error("SupportedLocaleIDs is empty. It takes at least one, the first of which is the default.")
+	}
+	item := []backend.ReadRequestItem{{Ref: f.ReadableItem}}
+	plain, err := f.Backend.Reader.Read(ctx, item)
+	if err != nil || len(plain) != 1 {
+		return // the other checks are about that
+	}
+	if len(st.SupportedLocaleIDs) > 1 && !localeMatters(ctx, f, st.SupportedLocaleIDs) {
+		t.Logf("NOTE: the backend lists the locales %q, but VendorInfo, StatusInfo, and the value and the properties "+
+			"of Fixture.ReadableItem are the same in each. If any of its texts is translated, it does not look at "+
+			"backend.LocaleFromContext.", st.SupportedLocaleIDs)
+	}
+	for _, id := range st.SupportedLocaleIDs {
+		ctx := backend.ContextWithLocale(ctx, id)
+		got, err := f.Backend.Status.GetStatus(ctx)
+		if err != nil {
+			t.Errorf("GetStatus in the locale %q, which is a supported one: %v", id, err)
+		} else if !slices.Equal(got.SupportedLocaleIDs, st.SupportedLocaleIDs) || !got.StartTime.Equal(st.StartTime) {
+			t.Errorf("GetStatus in the locale %q reports other locales or another StartTime (%q, %v) than without one (%q, %v). "+
+				"Only VendorInfo and StatusInfo depend on the locale.", id, got.SupportedLocaleIDs, got.StartTime, st.SupportedLocaleIDs, st.StartTime)
+		}
+		if res, err := f.Backend.Reader.Read(ctx, item); err != nil {
+			t.Errorf("Read in the locale %q, which is a supported one: %v", id, err)
+		} else if len(res) == 1 && res[0].ResultID.IsError() != plain[0].ResultID.IsError() {
+			t.Errorf("Read in the locale %q reports %v for an item that reports %v without a locale", id, res[0].ResultID, plain[0].ResultID)
+		}
+	}
+}
+
+// localeMatters reports whether any of the texts it looks at differ between
+// the locales ids.
+func localeMatters(ctx context.Context, f Fixture, ids []string) bool {
+	texts := func(id string) []string {
+		ctx := backend.ContextWithLocale(ctx, id)
+		var out []string
+		add := func(v xmlda.Value) {
+			if s, err := v.String(); err == nil {
+				out = append(out, s)
+			}
+		}
+		if st, err := f.Backend.Status.GetStatus(ctx); err == nil {
+			out = append(out, st.VendorInfo, st.StatusInfo)
+		}
+		if res, err := f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}}); err == nil && len(res) == 1 {
+			add(res[0].Value.Value)
+		}
+		if f.Backend.Properties != nil {
+			res, err := f.Backend.Properties.GetProperties(ctx, []backend.PropertyRequest{{Ref: f.ReadableItem, All: true, IncludeValues: true}})
+			if err == nil && len(res) == 1 {
+				for _, p := range res[0].Value {
+					out = append(out, p.Description)
+					add(p.Value)
+				}
+			}
+		}
+		return out
+	}
+	first := texts(ids[0])
+	return slices.ContainsFunc(ids[1:], func(id string) bool { return !slices.Equal(texts(id), first) })
 }
 
 // testReadResultShape checks the contract every per-item method shares:
@@ -123,6 +243,7 @@ func testReadResultShape(t *testing.T, f Fixture) {
 			"so a shorter or longer slice mislabels every item after the discrepancy", len(got), len(items))
 	}
 	for i, r := range got {
+		checkCode(t, "Read's ResultID", r.ResultID)
 		if r.ResultID.IsError() {
 			t.Errorf("result %d for a readable item reports %v", i, r.ResultID)
 		}
@@ -147,6 +268,7 @@ func testReadUnknownItemIsPerItem(t *testing.T, f Fixture) {
 	if len(got) != 2 {
 		t.Fatalf("Read returned %d results for 2 items", len(got))
 	}
+	checkCode(t, "Read's ResultID for the unknown item", got[1].ResultID)
 	if !got[1].ResultID.IsError() {
 		t.Errorf("the unknown item reports ResultID %v, want an E_ code (E_UNKNOWNITEMNAME)", got[1].ResultID)
 	}
@@ -213,6 +335,42 @@ func testReadHonorsContext(t *testing.T, f Fixture) {
 	}
 }
 
+// testReviseSamplingRates checks that there is a rate for each request, and
+// that 0 is understood: as the request for the fastest rate the item has, and
+// not as a missing one. So no other request may get a faster one, and a
+// backend that knows what is too fast knows what is fastest.
+func testReviseSamplingRates(t *testing.T, f Fixture) {
+	reviser, ok := f.Backend.Reader.(backend.SamplingRateReviser)
+	if !ok {
+		t.Skip("Reader does not implement SamplingRateReviser")
+	}
+	const short = time.Millisecond
+	reqs := []backend.RateRequest{
+		{Ref: f.ReadableItem},
+		{Ref: f.ReadableItem, RequestedSamplingRate: short},
+		{Ref: f.ReadableItem, RequestedSamplingRate: time.Minute},
+		{Ref: f.ReadableItem, RequestedSamplingRate: time.Second, Default: true},
+	}
+	got, err := reviser.ReviseSamplingRates(context.Background(), reqs)
+	if err != nil {
+		t.Fatalf("ReviseSamplingRates: %v — every item keeps its requested rate then", err)
+	}
+	if len(got) != len(reqs) {
+		t.Fatalf("ReviseSamplingRates returned %d rates for %d requests; the server ignores all of them then", len(got), len(reqs))
+	}
+	fastest, forShort := got[0], got[1]
+	switch {
+	case fastest <= 0 && forShort > short:
+		t.Errorf("a request for %v is revised to %v, but there is no opinion on one for 0. That asks for the fastest "+
+			"practical rate, so it is the same question; return the item's shortest interval.", short, forShort)
+	case fastest > 0 && forShort <= 0:
+		t.Errorf("a request for 0, the fastest practical rate, gets %v, but there is no opinion on one for %v, which "+
+			"would be faster", fastest, short)
+	case fastest > max(forShort, short) && forShort > 0:
+		t.Errorf("a request for 0, the fastest practical rate, gets %v, and one for %v gets %v, which is faster", fastest, short, forShort)
+	}
+}
+
 func testWriteResultShape(t *testing.T, f Fixture) {
 	if f.Backend.Writer == nil {
 		t.Skip("Backend has no Writer")
@@ -230,6 +388,9 @@ func testWriteResultShape(t *testing.T, f Fixture) {
 	}
 	if len(got) != len(items) {
 		t.Fatalf("Write returned %d results for %d items", len(got), len(items))
+	}
+	for _, r := range got {
+		checkCode(t, "Write's ResultID", r.ResultID)
 	}
 }
 
@@ -256,6 +417,7 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 	if len(got) != 1 {
 		t.Fatalf("Write returned %d results for 1 item", len(got))
 	}
+	checkCode(t, "Write's ResultID", got[0].ResultID)
 	switch {
 	case got[0].ResultID == xmlda.ErrNotSupported:
 		// Correct refusal.
@@ -269,16 +431,63 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 	}
 }
 
+// testWriteInAnyLocale checks that a client whose locale the backend does not
+// know can still write what does not depend on one. "A server will return
+// E_BADTYPE errors ... if it does not support the locale specified" (§3.4.1,
+// p.53) is about "a floating-point value as a string formatted with the
+// client's default locale". Whether the backend reads such a string by the
+// right rules is not checked: the suite cannot know what it is to give.
+func testWriteInAnyLocale(t *testing.T, f Fixture) {
+	if f.Backend.Writer == nil {
+		t.Skip("Backend has no Writer")
+	}
+	if f.WritableItem == (backend.ItemRef{}) || !f.WriteValue.IsValid() {
+		t.Skip("Fixture.WritableItem/WriteValue not set")
+	}
+	st, err := f.Backend.Status.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	// As the server does it for a locale that no backend has.
+	const unknown = "x-none"
+	ctx := backend.ContextWithRequestedLocale(context.Background(), unknown)
+	if len(st.SupportedLocaleIDs) > 0 {
+		ctx = backend.ContextWithLocale(ctx, st.SupportedLocaleIDs[0])
+	}
+	got, err := f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
+	switch {
+	case err != nil:
+		t.Errorf("Write for a client that requested the locale %q returned a whole-operation error: %v. "+
+			"A string that cannot be read is that item's xmlda.ErrBadType.", unknown, err)
+	case len(got) != 1:
+		t.Errorf("Write returned %d results for 1 item", len(got))
+	case got[0].ResultID.IsError() && f.WriteValue.Type() != xmlda.TypeString:
+		t.Errorf("Write of a value that is no string gives %v for a client that requested the locale %q. "+
+			"Only strings depend on the locale.", got[0].ResultID, unknown)
+	}
+}
+
 // testBrowseCursorIsUntrusted checks the warning on
 // backend.BrowseRequest.ContinuationPoint: the framework authenticates the
 // token, which proves the server issued it — not that it is still
 // meaningful. A backend must range-check and existence-check it like any
-// other client-supplied value.
+// other client-supplied value, and say so if it cannot use it
+// (E_INVALIDCONTINUATIONPOINT, §3.8.2 p.74): an empty page tells the client
+// that it has seen everything, and the first page sends it round in circles.
+//
+// A backend that returns no cursor for a page of one element is taken not to
+// page. It never gets a cursor, so what it does with one does not matter.
 func testBrowseCursorIsUntrusted(t *testing.T, f Fixture) {
 	if f.Backend.Browser == nil {
 		t.Skip("Backend has no Browser")
 	}
-	for _, cursor := range []string{"", "../../etc/passwd", "999999999999999999", "\x00\xff", "not a cursor"} {
+	first, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{
+		Ref: f.BrowseRoot, MaxElementsReturned: 1, Filter: xmlda.BrowseFilterAll})
+	if err != nil {
+		t.Fatalf("Browse of Fixture.BrowseRoot: %v", err)
+	}
+	pages := first.ContinuationPoint != ""
+	for _, cursor := range []string{"../../etc/passwd", "999999999999999999", "\x00\xff", "not a cursor"} {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -292,8 +501,34 @@ func testBrowseCursorIsUntrusted(t *testing.T, f Fixture) {
 				ContinuationPoint: cursor,
 				Filter:            xmlda.BrowseFilterAll,
 			})
-			_ = err // an error (or an empty page) is the correct answer; a panic is not
+			if code := backend.ErrorCodeFor(err); pages && (err == nil || code != xmlda.ErrInvalidContinuationPoint) {
+				t.Errorf("Browse with the continuation point %q, which the backend never issued, returned the error %v; "+
+					"want a backend.BackendError with xmlda.ErrInvalidContinuationPoint", cursor, err)
+			}
 		}()
+	}
+}
+
+// testBrowseUnknownLevel checks that a level that does not exist is told from
+// one that is empty: §3.8.2 (p.73) has only a valid one succeed.
+func testBrowseUnknownLevel(t *testing.T, f Fixture) {
+	if f.Backend.Browser == nil {
+		t.Skip("Backend has no Browser")
+	}
+	if f.UnknownItem == (backend.ItemRef{}) {
+		t.Skip("Fixture.UnknownItem not set")
+	}
+	_, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{Ref: f.UnknownItem, Filter: xmlda.BrowseFilterAll})
+	if err == nil {
+		t.Fatal("Browse of a level that does not exist succeeded. The client takes that for a level without " +
+			"children; return a backend.BackendError with xmlda.ErrUnknownItemName.")
+	}
+	checkFailure(t, "Browse", err)
+	switch code := backend.ErrorCodeFor(err); code {
+	case xmlda.ErrUnknownItemName, xmlda.ErrUnknownItemPath, xmlda.ErrInvalidItemName, xmlda.ErrInvalidItemPath:
+	default:
+		t.Errorf("Browse of a level that does not exist fails with %s (%v); the client has to get the code that "+
+			"says so, for example a backend.BackendError with xmlda.ErrUnknownItemName", code.Local, err)
 	}
 }
 
@@ -313,20 +548,85 @@ func testGetPropertiesResultShape(t *testing.T, f Fixture) {
 		t.Fatalf("GetProperties returned %d results for %d requests", len(got), len(reqs))
 	}
 	for i, r := range got {
+		checkCode(t, "GetProperties' ResultID", r.ResultID)
 		for j, p := range r.Value {
-			if p.ResultID.IsError() {
-				continue
-			}
-			if p.ID == 0 && p.Name == "" {
-				t.Errorf("result %d property %d has neither a standard PropertyID nor a Name; "+
-					"the wire format needs one to build the required Name attribute", i, j)
-			}
-			if p.ID == 0 && p.Name != "" && p.Namespace == "" {
+			checkCode(t, "a property's ResultID", p.ResultID)
+			switch name := p.QName(); {
+			case name.Local == "":
+				t.Errorf("result %d property %d has neither the ID of a standard property (it is %d) nor a Name; "+
+					"the wire format needs one to build the required Name attribute", i, j, p.ID)
+			case name.Space == "":
 				t.Errorf("result %d property %d is a vendor property (%q) with no Namespace. "+
 					"§3.1.10 requires a vendor-specific namespace; without one the server cannot "+
 					"emit a qualified name for it.", i, j, p.Name)
+			case name.Space == xmlda.Namespace && !isStandardProperty(name):
+				t.Errorf("result %d property %d has the name %q in the OPC XML-DA namespace, which defines no such "+
+					"property; one of the vendor's own needs the vendor's namespace", i, j, p.Name)
 			}
 		}
+	}
+}
+
+// testGetPropertiesValues checks that IncludeValues has an effect.
+func testGetPropertiesValues(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("Backend has no PropertyReader")
+	}
+	got, err := f.Backend.Properties.GetProperties(context.Background(),
+		[]backend.PropertyRequest{{Ref: f.ReadableItem, All: true, IncludeValues: true}})
+	if err != nil {
+		t.Fatalf("GetProperties returned a whole-operation error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("GetProperties returned %d results for 1 request", len(got))
+	}
+	checkValuesReturned(t, "GetProperties", got[0].Value)
+}
+
+// checkValuesReturned checks that a backend returns values if asked for them.
+// props are the properties of an item, with values. A single one may have none
+// at present; if that is so for all, it is the request that was not read.
+func checkValuesReturned(t *testing.T, what string, props []backend.Property) {
+	t.Helper()
+	without := 0
+	for _, p := range props {
+		if p.ResultID.IsError() || p.Value.IsValid() {
+			return
+		}
+		without++
+	}
+	if without > 0 {
+		t.Errorf("%s was asked for values, too, and returned none for any of the %d properties; a property that "+
+			"has none needs an E_ code or xmlda.NewNil", what, without)
+	}
+}
+
+// testGetPropertiesUnknownItem is testReadUnknownItemIsPerItem for
+// GetProperties. The client must be able to tell an item that does not exist
+// (E_UNKNOWNITEMNAME, §3.9.2, p.79) from one without properties.
+func testGetPropertiesUnknownItem(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("Backend has no PropertyReader")
+	}
+	if f.UnknownItem == (backend.ItemRef{}) {
+		t.Skip("Fixture.UnknownItem not set")
+	}
+	got, err := f.Backend.Properties.GetProperties(context.Background(),
+		[]backend.PropertyRequest{{Ref: f.ReadableItem, All: true}, {Ref: f.UnknownItem, All: true}})
+	if err != nil {
+		t.Fatalf("GetProperties returned a whole-operation error because one item was unknown: %v\n"+
+			"That discards the other items' properties. Report it as that item's Result.ResultID.", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("GetProperties returned %d results for 2 requests", len(got))
+	}
+	if got[0].ResultID.IsError() {
+		t.Errorf("the readable item reports %v next to an unknown one", got[0].ResultID)
+	}
+	checkCode(t, "GetProperties' ResultID", got[1].ResultID)
+	if !got[1].ResultID.IsError() {
+		t.Errorf("the unknown item is reported as a success with %d properties; its Result.ResultID has to be an "+
+			"E_ code such as xmlda.ErrUnknownItemName", len(got[1].Value))
 	}
 }
 
@@ -364,5 +664,253 @@ func testWatchClosesOnDone(t *testing.T, f Fixture) {
 				"backend.ChangeNotifier requires the backend to close it when ctx is done.")
 			return
 		}
+	}
+}
+
+// watchEventWait is how long testWatchEvents waits for an event.
+const watchEventWait = 2 * time.Second
+
+// testWatchEvents checks the events a backend sends of its own accord, or
+// because WritableItem is written: each is about a watched item and says what
+// its state is, either with a value or with an E_ code or an Err.
+func testWatchEvents(t *testing.T, f Fixture) {
+	cn, ok := f.Backend.Reader.(backend.ChangeNotifier)
+	if !ok {
+		t.Skip("Reader does not implement ChangeNotifier")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watched := []backend.WatchRequest{{Ref: f.ReadableItem, RequestedSamplingRate: 100 * time.Millisecond}}
+	write := f.Backend.Writer != nil && f.WritableItem != (backend.ItemRef{}) && f.WriteValue.IsValid()
+	if write && f.WritableItem != f.ReadableItem {
+		watched = append(watched, backend.WatchRequest{Ref: f.WritableItem, RequestedSamplingRate: 100 * time.Millisecond})
+	}
+	ch, err := cn.WatchItems(ctx, watched)
+	if err != nil {
+		t.Fatalf("WatchItems: %v", err)
+	}
+	if write {
+		if _, err := f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	select {
+	case ev, open := <-ch:
+		if !open {
+			t.Fatal("WatchItems' channel was closed although its context is not done; the subscription would " +
+				"be polled from then on")
+		}
+		checkEvent(t, ev, watched)
+	case <-time.After(watchEventWait):
+		t.Skipf("no event within %v; nothing to check", watchEventWait)
+	}
+}
+
+func checkEvent(t *testing.T, ev backend.ChangeEvent, watched []backend.WatchRequest) {
+	t.Helper()
+	if !slices.ContainsFunc(watched, func(w backend.WatchRequest) bool { return w.Ref == ev.Ref }) {
+		t.Errorf("the event is about %+v, which is not watched; Ref must be the one of the WatchRequest", ev.Ref)
+	}
+	checkCode(t, "ChangeEvent.ResultID", ev.ResultID)
+	if ev.Err != nil {
+		checkFailure(t, "ChangeEvent.Err", ev.Err)
+		if ev.ResultID.IsSuccess() {
+			t.Errorf("the event has an Err and the success code %s; the client gets it as a failure", ev.ResultID.Local)
+		}
+		return
+	}
+	if !ev.ResultID.IsError() && !ev.Sample.Value.IsValid() {
+		t.Error("the event has neither an error nor a value that was constructed. An S_ code comes with a value " +
+			"too; use an E_ code if there is none, or xmlda.NewNil and a bad quality.")
+	}
+}
+
+func isStandardProperty(name xmlda.QName) bool {
+	for id := xmlda.PropDataType; id <= xmlda.PropTimeZone; id++ {
+		if xmlda.StandardPropertyName(id) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// noSuchProperty is a name no backend has.
+var noSuchProperty = xmlda.QName{Space: "urn:gopcxmlda-server:backendtest", Local: "noSuchProperty"}
+
+// propertyNames are the names of props, without those that have no property of
+// that name.
+func propertyNames(props []backend.Property) []xmlda.QName {
+	var names []xmlda.QName
+	for _, p := range props {
+		if p.ResultID != xmlda.ErrInvalidPID {
+			names = append(names, p.QName())
+		}
+	}
+	return names
+}
+
+// checkNamed checks that got is what asked was for, given what the item has.
+func checkNamed(t *testing.T, what string, got []backend.Property, asked, has []xmlda.QName) {
+	t.Helper()
+	names := propertyNames(got)
+	for _, p := range got {
+		if !slices.Contains(asked, p.QName()) {
+			t.Errorf("%s: asked for %v, the backend returned %v, too; without All it returns the properties "+
+				"asked for and no others", what, asked, p.QName())
+		}
+	}
+	for _, name := range asked {
+		n := 0
+		for _, other := range names {
+			if other == name {
+				n++
+			}
+		}
+		switch want := slices.Contains(has, name); {
+		case want && n != 1:
+			t.Errorf("%s: asked for %v, which is one of the item's properties, the backend returned it %d times; "+
+				"clients ask by the name that Property.QName returns, a vendor's own properties included", what, name, n)
+		case !want && n != 0:
+			t.Errorf("%s: asked for %v, which the item does not have, the backend returned it; leave it out, or "+
+				"return it with xmlda.ErrInvalidPID", what, name)
+		}
+	}
+}
+
+// testGetPropertiesByName checks that every property a backend advertises can
+// be asked for by its name, alone and with others, and that whether values
+// are wanted does not change which properties there are.
+func testGetPropertiesByName(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("Backend has no PropertyReader")
+	}
+	get := func(reqs ...backend.PropertyRequest) []backend.Result[[]backend.Property] {
+		t.Helper()
+		got, err := f.Backend.Properties.GetProperties(context.Background(), reqs)
+		if err != nil {
+			t.Fatalf("GetProperties: %v", err)
+		}
+		if len(got) != len(reqs) {
+			t.Fatalf("GetProperties returned %d results for %d requests", len(got), len(reqs))
+		}
+		return got
+	}
+	all := get(backend.PropertyRequest{Ref: f.ReadableItem, All: true, IncludeValues: true}, backend.PropertyRequest{Ref: f.ReadableItem, All: true})
+	has := propertyNames(all[0].Value)
+	for _, name := range has {
+		if !slices.Contains(propertyNames(all[1].Value), name) {
+			t.Errorf("without IncludeValues the property %v is missing; clients get values \"in addition to the "+
+				"property names\" (§3.9.1, p.77), so only its Value may be left out", name)
+		}
+	}
+	lists := [][]xmlda.QName{append(slices.Clone(has), noSuchProperty), {noSuchProperty}}
+	for _, name := range has {
+		lists = append(lists, []xmlda.QName{name})
+	}
+	reqs := make([]backend.PropertyRequest, len(lists))
+	for i, names := range lists {
+		reqs[i] = backend.PropertyRequest{Ref: f.ReadableItem, Names: names, IncludeValues: true}
+	}
+	for i, res := range get(reqs...) {
+		if res.ResultID.IsError() {
+			t.Errorf("asked for %v, the item reports %s; a name it does not have is no error of the item", lists[i], res.ResultID.Local)
+			continue
+		}
+		checkNamed(t, "GetProperties", res.Value, lists[i], has)
+	}
+}
+
+// maxBrowsedLevels is how many levels levelOf looks at.
+const maxBrowsedLevels = 200
+
+// levelOf finds the level at which ref is an element.
+func levelOf(f Fixture, ref backend.ItemRef) (level backend.ItemRef, ok bool) {
+	levels := []backend.ItemRef{f.BrowseRoot}
+	for i := 0; i < len(levels) && i < maxBrowsedLevels; i++ {
+		res, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{Ref: levels[i], Filter: xmlda.BrowseFilterAll})
+		if err != nil {
+			continue
+		}
+		for _, el := range res.Elements {
+			switch {
+			case el.Ref == nil:
+			case *el.Ref == ref:
+				return levels[i], true
+			case el.HasChildren && !slices.Contains(levels, *el.Ref):
+				levels = append(levels, *el.Ref)
+			}
+		}
+	}
+	return level, false
+}
+
+// testEURange checks highEU and lowEU of an item that has them: the server
+// measures a Deadband against the range between them, and reports every change
+// if it cannot.
+func testEURange(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("no PropertyReader")
+	}
+	high, low := backend.Property{ID: xmlda.PropHighEU}.QName(), backend.Property{ID: xmlda.PropLowEU}.QName()
+	res, err := f.Backend.Properties.GetProperties(context.Background(),
+		[]backend.PropertyRequest{{Ref: f.ReadableItem, Names: []xmlda.QName{high, low}, IncludeValues: true}})
+	if err != nil || len(res) != 1 {
+		return // GetPropertiesResultShape is about that
+	}
+	limits := map[xmlda.QName]float64{}
+	for _, p := range res[0].Value {
+		if name := p.QName(); (name == high || name == low) && !p.ResultID.IsError() {
+			v, ok := p.Value.NumericAsFloat64()
+			if !ok {
+				t.Errorf("the property %s is no number", name.Local)
+				return
+			}
+			limits[name] = v
+		}
+	}
+	switch {
+	case len(limits) == 1:
+		t.Error("the item has only one of the properties highEU and lowEU. There is no range then, and a client's Deadband is ignored.")
+	case len(limits) == 2 && !(limits[high] > limits[low]):
+		t.Errorf("highEU is %v and lowEU is %v, which is no range; a client's Deadband is ignored", limits[high], limits[low])
+	}
+}
+
+// testBrowsePropertiesByName is testGetPropertiesByName for Browse.
+func testBrowsePropertiesByName(t *testing.T, f Fixture) {
+	if f.Backend.Browser == nil {
+		t.Skip("Backend has no Browser")
+	}
+	level, ok := levelOf(f, f.ReadableItem)
+	if !ok {
+		t.Skipf("Fixture.ReadableItem was not found in the first %d levels", maxBrowsedLevels)
+	}
+	browse := func(req backend.BrowseRequest) []backend.Property {
+		t.Helper()
+		req.Ref, req.Filter = level, xmlda.BrowseFilterAll
+		res, err := f.Backend.Browser.Browse(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Browse: %v", err)
+		}
+		for _, el := range res.Elements {
+			if el.Ref != nil && *el.Ref == f.ReadableItem {
+				return el.Properties
+			}
+		}
+		t.Fatalf("Browse returned %+v before and does not now", f.ReadableItem)
+		return nil
+	}
+	props := browse(backend.BrowseRequest{ReturnAllProperties: true, ReturnPropertyValues: true})
+	checkValuesReturned(t, "Browse", props)
+	has := propertyNames(props)
+	if props := browse(backend.BrowseRequest{}); len(props) != 0 {
+		t.Errorf("Browse returned %v although the request asks for no properties", propertyNames(props))
+	}
+	lists := [][]xmlda.QName{append(slices.Clone(has), noSuchProperty)}
+	for _, name := range has {
+		lists = append(lists, []xmlda.QName{name})
+	}
+	for _, names := range lists {
+		checkNamed(t, "Browse", browse(backend.BrowseRequest{PropertyNames: names}), names, has)
 	}
 }

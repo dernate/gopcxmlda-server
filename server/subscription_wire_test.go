@@ -62,7 +62,7 @@ func TestHandlePolledRefresh_FailedPollIsReported(t *testing.T) {
 	}{
 		{"plain error", errors.New("secret device address 10.0.0.7"), xmlda.ErrFail},
 		{"deadline", context.DeadlineExceeded, xmlda.ErrTimedOut},
-		{"backend error", &backend.BackendError{Fault: backend.FaultAccessDenied}, xmlda.ErrAccessDenied},
+		{"backend error", &backend.BackendError{Code: xmlda.ErrAccessDenied}, xmlda.ErrAccessDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := clocktest.New(testEpoch)
@@ -206,7 +206,8 @@ func TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality(t *testing.T) {
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{}, nil)
 
 	for _, returnValues := range []bool{false, true} {
-		raw := readBody(t, postSOAP(t, h, subscribeRequestBody("Item1", "c", returnValues)))
+		raw := readBody(t, postSOAP(t, h, strings.Replace(subscribeRequestBody("Item1", "c", returnValues),
+			"<Items ", `<Items RequestedSamplingRate="1000" `, 1)))
 		got := decodeResponseFrom[xmlda.SubscribeResponse](t, raw)
 		if len(got.RItemList.Items) != 1 {
 			t.Fatalf("got %d items, want 1: %s", len(got.RItemList.Items), raw)
@@ -377,9 +378,9 @@ type gatedStatus struct {
 	gate *hangGate
 }
 
-func (s *gatedStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *gatedStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	s.gate.pass()
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // TestHandlePolledRefresh_ReportsTheStateAtReply: ReplyBase's ServerState

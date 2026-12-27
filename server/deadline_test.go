@@ -36,9 +36,9 @@ type slowStatus struct {
 	d   time.Duration
 }
 
-func (s slowStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s slowStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	s.clk.Advance(s.d)
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // badItem is refused by the server itself.
@@ -261,7 +261,7 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 		return nil, ctx.Err()
 	})
 	itsOwn := funcWriter(func(context.Context, []backend.WriteRequestItem) (writeResults, error) {
-		return nil, &backend.BackendError{Fault: backend.FaultTimedOut}
+		return nil, &backend.BackendError{Code: xmlda.ErrTimedOut}
 	})
 	stuck := make(chan struct{})
 	defer close(stuck)
@@ -306,7 +306,7 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 		})
 	}
 	// Any other failure keeps its text.
-	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: failingBackend{&backend.BackendError{Fault: backend.FaultAccessDenied}}}
+	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: failingBackend{&backend.BackendError{Code: xmlda.ErrAccessDenied}}}
 	if f := decodeFault(t, postSOAP(t, newTestHandler(t, be, Config{}, nil), writeBody("true", "", writeItem("A", intValue)))); f == nil || strings.Contains(f.Text, "written") {
 		t.Errorf("got %+v, want E_ACCESS_DENIED with its own text", f)
 	}
@@ -359,12 +359,12 @@ type blockedStatus struct {
 	release chan struct{}
 }
 
-func (s *blockedStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *blockedStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	if s.blocked.Load() {
 		s.entered <- struct{}{}
 		<-s.release // whatever ctx says
 	}
-	return s.testStatus.GetStatus(ctx, locale)
+	return s.testStatus.GetStatus(ctx)
 }
 
 // TestRequestDeadline_DuringTheStatusFetch: the server asks for its state
@@ -574,7 +574,7 @@ func TestRequestDeadline_PolledRefresh(t *testing.T) {
 			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 				Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour, DefaultSamplingRate: 12 * time.Hour}, clk)
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "", `<ItemList><Items ItemName="A"/></ItemList>`)))
+			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
 			h.backend.Status = slowStatus{newTestStatus(), clk, tc.statusTakes}
 			const timers = 2 // the reaper's and the poll's
 			if !clk.WaitForPending(timers, eventually) {
@@ -614,7 +614,7 @@ func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 	st := &blockedStatus{testStatus: newTestStatus(), entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r}, Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour}, clk)
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "", `<ItemList><Items ItemName="A"/></ItemList>`)))
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
 	release := sync.OnceFunc(func() { close(st.release) })
 	defer release()
 	st.blocked.Store(true)
@@ -632,5 +632,19 @@ func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
 	release()
 	if got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, <-done); len(got.InvalidServerSubHandles) != 0 || len(got.Errors) != 0 {
 		t.Errorf("got %+v, want an ordinary reply", got)
+	}
+}
+
+// TestOptionsBeforeDecoding_Namespace: what is read of a request in advance
+// follows the rule for elements of the rest of it (xmlda, isOwn).
+func TestOptionsBeforeDecoding_Namespace(t *testing.T) {
+	for ns, own := range map[string]bool{xmlda.Namespace: true, "": true, "urn:vendor": false} {
+		doc, err := xmlda.NewDocument([]byte(opElement("Read", "", strings.Replace(deadlineOptions(0), "<Options", `<Options xmlns="`+ns+`"`, 1))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := optionsBeforeDecoding("Read", doc).RequestDeadline; (got != nil) != own {
+			t.Errorf("Options in the namespace %q: a RequestDeadline is found: %v, want %v", ns, got != nil, own)
+		}
 	}
 }

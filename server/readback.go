@@ -141,7 +141,7 @@ func (h *Handler) finishWrittenValue(v *writtenValue, ref backend.ItemRef, writt
 	// the value(s) being supplied in the Write request" (§3.4.2, p.54). A
 	// value that does not fit that type goes out as the backend has it: it
 	// carries its own type, and the write it reports did succeed.
-	if written != nil && valueIsSent(v.sample) && !v.sample.Value.IsNil() {
+	if written != nil && valueIsSent(v.sample) {
 		typ := written.TypeName()
 		if converted, ok := coerceToReqType(v.sample.Value, &typ); ok {
 			v.sample.Value = converted

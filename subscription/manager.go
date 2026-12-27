@@ -69,9 +69,21 @@ type Config struct {
 	// DefaultSubscriptionPingRate is substituted whenever a client sends
 	// SubscriptionPingRate=0 (REQ-SUBSCRIPTION-015, OQ-10).
 	DefaultSubscriptionPingRate time.Duration
-	// DefaultSamplingRate is substituted whenever a client requests
-	// RequestedSamplingRate=0 ("fastest practical") for a poll-mode item.
+	// DefaultSamplingRate is the "server default rate" (§2.5.3, p.16) of an
+	// item for which the client names none.
 	DefaultSamplingRate time.Duration
+	// MinSamplingRate is the shortest sampling interval any item gets,
+	// whatever the client asks for or the backend offers, and the one for
+	// "the fastest practical rate" (§2.5.3, p.15) if the backend names none.
+	// Zero or less means that there is no such limit; the fastest rate then
+	// is DefaultSamplingRate.
+	MinSamplingRate time.Duration
+	// MaxSubscriptionPingRate is the longest SubscriptionPingRate a
+	// subscription gets; <= 0 means unlimited. The server "may reevaluate the
+	// existence of the client at a rate faster than the SubscriptionPingRate
+	// based on its own implementation, and resource constraints" (§3.5.1,
+	// p.57).
+	MaxSubscriptionPingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds how many buffered (undelivered)
 	// changes one item may accumulate before the oldest are purged
 	// (REQ-SUBSCRIPTION-007). The Latest Changed Value is always
@@ -214,6 +226,9 @@ type Manager struct {
 	// budget needs no map scan under the lock. Guarded by mu.
 	totalItems int
 
+	// waits numbers the items that begin to wait (itemState.waitsSince).
+	waits atomic.Uint64
+
 	cfg     Config
 	clock   clock.Clock
 	backend backend.Backend
@@ -231,8 +246,11 @@ type Manager struct {
 	pollSem, testSem, retrySem, lentSem chan struct{}
 	// pollGate, createGate and optionalGate are the hard limits on calls
 	// inside the backend: for polls, for Subscribe's reads, and for
-	// ReviseSamplingRates and WatchItems.
-	pollGate, createGate, optionalGate *callGate
+	// ReviseSamplingRates and WatchItems. rangeGate is that for the
+	// GetProperties of Manager.deadbands. It has its own, because a
+	// subscription whose WatchItems is refused is polled for all its life, and
+	// that is too much to pay for a range.
+	pollGate, createGate, optionalGate, rangeGate *callGate
 
 	// budget bounds buffered samples across every subscription
 	// (Config.MaxTotalBufferedSamples).
@@ -283,6 +301,7 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 	m.pollGate = gate("polls", max(minPollCalls, callsPerPollSlot*cfg.MaxConcurrentPolls))
 	m.createGate = gate("Subscribe reads", maxCreateCalls)
 	m.optionalGate = gate("Subscribe rates and watches", maxCreateCalls)
+	m.rangeGate = gate("Subscribe ranges", maxRangeCalls)
 	m.startReaper()
 	return m
 }
@@ -312,12 +331,12 @@ type update struct {
 // itemState is one subscribed item's mutable state, private to the
 // subState that owns it.
 type itemState struct {
-	ref                   backend.ItemRef
-	clientItemHandle      string
-	requestedSamplingRate time.Duration
-	revisedSamplingRate   time.Duration
-	deadband              float64 // 0-100%, analog/array types only
-	enableBuffering       bool
+	ref                 backend.ItemRef
+	clientItemHandle    string
+	revisedSamplingRate time.Duration
+	deadband            float64 // as requested, in percent
+	band                float64 // deadband in the units of the value, see Manager.deadbands
+	enableBuffering     bool
 	// reqType is the client's requested value type, carried through
 	// untouched so every result can report it back to the server layer,
 	// which is where coercion happens.
@@ -357,6 +376,11 @@ type itemState struct {
 	lastResultID xmlda.ErrorCode
 	buffer       []update // pending, undelivered changes; oldest first
 	overflowed   bool     // changes have been purged from buffer since the last delivery
+	// waitsSince is not 0 if the client was subscribed without the item's
+	// value, or a reply had no room for any of its changes, and not everything
+	// recorded since then has been delivered. It is from Manager.waits: the
+	// item with the smallest has waited longest.
+	waitsSince uint64
 	// released reports that this item's subscription has been terminated
 	// and its buffered samples already returned to the server-wide budget
 	// (releaseBuffers). An applyUpdate whose s.ctx check passed just

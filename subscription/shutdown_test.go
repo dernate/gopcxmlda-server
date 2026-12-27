@@ -52,7 +52,8 @@ func TestShutdown_NoGoroutineLeak_MixedPollAndPush(t *testing.T) {
 		ref := backend.ItemRef{ItemName: "Item"}
 		pr.Set(ref, xmlda.NewInt32(int32(i)))
 		if _, err := m.Create(context.Background(), CreateRequest{
-			Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH"}},
+			ReturnValuesOnReply: true,
+			Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH"}},
 		}); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
@@ -117,7 +118,8 @@ func TestManagerWait_BlocksForInFlightPollCallback(t *testing.T) {
 	})
 
 	if _, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -169,7 +171,8 @@ func TestManagerWait_BlocksForInFlightWatchItemsCall(t *testing.T) {
 	createDone := make(chan error, 1)
 	go func() {
 		_, err := m.Create(context.Background(), CreateRequest{
-			Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
+			ReturnValuesOnReply: true,
+			Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		})
 		createDone <- err
 	}()
@@ -236,7 +239,8 @@ func TestCancel_StopsPendingPollTimer(t *testing.T) {
 
 	before := fake.PendingCount()
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -269,7 +273,8 @@ func TestBeginShutdown_StopsAllPendingTimers(t *testing.T) {
 
 	for _, ref := range refs {
 		if _, err := m.Create(context.Background(), CreateRequest{
-			Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH"}},
+			ReturnValuesOnReply: true,
+			Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH"}},
 		}); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
@@ -293,7 +298,8 @@ func TestShutdown_StopsPollScheduling(t *testing.T) {
 	m := newTestManager(r, fake, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second})
 
 	if _, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -348,7 +354,8 @@ func TestShutdown_ConcurrentCreate_NoWaitGroupRace(t *testing.T) {
 			defer wg.Done()
 			<-start
 			_, _ = m.Create(context.Background(), CreateRequest{
-				Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
+				ReturnValuesOnReply: true,
+				Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 			})
 		}()
 		go func() {
@@ -395,7 +402,8 @@ func TestShutdown_ConcurrentCreate_PushMode_NoWaitGroupRace(t *testing.T) {
 			defer wg.Done()
 			<-start
 			_, _ = m.Create(context.Background(), CreateRequest{
-				Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
+				ReturnValuesOnReply: true,
+				Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 			})
 		}()
 		go func() {
@@ -477,7 +485,8 @@ func TestSchedulePoll_AfterShutdownIsNoOp(t *testing.T) {
 	m := NewManager(backend.Backend{Reader: r}, nil, nil, nil, Config{ReapInterval: time.Hour})
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)

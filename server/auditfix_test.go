@@ -146,13 +146,13 @@ func TestHandleGetStatus_LocalizedRefetchIsNormalized(t *testing.T) {
 // — the shape normalizeStatus exists to absorb.
 type forgetfulStatus struct{}
 
-func (forgetfulStatus) GetStatus(_ context.Context, locale string) (backend.ServerStatus, error) {
+func (forgetfulStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	st := backend.ServerStatus{
 		StartTime:          time.Unix(0, 0).UTC(),
 		SupportedLocaleIDs: []string{"en-US", "de"},
 		ProductVersion:     "1.0",
 	}
-	if locale == "" {
+	if _, ok := backend.LocaleFromContext(ctx); !ok {
 		st.State = xmlda.ServerStateRunning
 	}
 	return st, nil
@@ -370,7 +370,7 @@ func TestServeHTTP_LongPollsDoNotStarveShortOperations(t *testing.T) {
 	h := newTestHandler(t, be, Config{MaxConcurrentRequests: 4, MaxPolledRefreshWait: 5 * time.Second}, clock.Real{})
 	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", false)))
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", true)))
 	if sub.ServerSubHandle == "" {
 		t.Fatal("setup: no subscription handle")
 	}

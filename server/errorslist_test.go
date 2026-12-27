@@ -241,7 +241,7 @@ func TestEngineResultIDsHaveTheirErrorsEntry(t *testing.T) {
 		options := `<Options ReturnErrorText="` + strconv.FormatBool(texts) + `"/>`
 
 		raw := readBody(t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
-			options+`<ItemList EnableBuffering="true"><Items ItemName="A"/></ItemList>`)))
+			options+`<ItemList EnableBuffering="true" RequestedSamplingRate="1000"><Items ItemName="A"/></ItemList>`)))
 		checkErrorsEntries(t, "Subscribe", raw, texts, "S_UNSUPPORTEDRATE")
 		handle := decodeResponseFrom[xmlda.SubscribeResponse](t, raw).ServerSubHandle
 
@@ -258,7 +258,7 @@ func TestEngineResultIDsHaveTheirErrorsEntry(t *testing.T) {
 		check("overflow", "S_DATAQUEUEOVERFLOW")
 		check("nothing new")
 		r.read = func(context.Context, int) (int, error) {
-			return 0, &backend.BackendError{Fault: backend.FaultAccessDenied}
+			return 0, &backend.BackendError{Code: xmlda.ErrAccessDenied}
 		}
 		check("failed read, mapped", "E_ACCESS_DENIED")
 		r.read = func(context.Context, int) (int, error) { return 1, nil }

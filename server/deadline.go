@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/element"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -128,7 +129,7 @@ func (f *firstOptions) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
 				}
 				continue
 			case depth == 3:
-				if t.Name.Local == "Options" {
+				if element.Is(t.Name, xmlda.Namespace, "Options") {
 					var options xmlda.RequestOptions
 					if d.DecodeElement(&options, &t) == nil {
 						f.options = options

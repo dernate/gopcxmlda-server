@@ -19,6 +19,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req.Options)
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Read", "deadline_exceeded")
@@ -30,12 +31,12 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 	// else an E_FAIL will be returned" (§3.3.1, p.47).
 	if len(req.ItemList.Items) == 0 {
 		h.metrics.IncRequestError("Read", "empty_item_list")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		writeFault(w, soapVersion(doc), sendersFault(fault(xmlda.ErrFail, "at least one item is required")))
 		return
 	}
 	if !h.checkItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Read", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Read request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many items in one Read request")))
 		return
 	}
 	if h.rejectOverlongOptions(w, doc, "Read", req.Options,

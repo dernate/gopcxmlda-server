@@ -99,10 +99,23 @@ func (h *Handler) noteCode(code xmlda.ErrorCode) {
 // since that is the one negotiated for the request (§2.4, p.11), whose
 // values the backend may well have localized.
 func (h *Handler) noteUntranslated(locale string) {
-	if locale != "" && !isEnglish(locale) && h.loggedLocales.first(locale) {
+	if locale != "" && locale != undetermined && !isEnglish(locale) && h.loggedLocales.first(locale) {
 		h.log.Warn("the backend supports a locale that Config.ErrorText supplies no text for; error texts are sent in English",
 			"locale", locale)
 	}
+}
+
+// undetermined is the language tag for a language that is not known (BCP 47,
+// RFC 5646 §4.1). Config.ErrorText gets it if the server's locales are not
+// known, since "" is the ID of the invariant one.
+const undetermined = "und"
+
+// textLocale is localeFor for the texts of the answer to req.
+func textLocale(req localized, supported []string) string {
+	if len(supported) == 0 {
+		return undetermined
+	}
+	return localeFor(req, supported)
 }
 
 func isEnglish(locale string) bool {
@@ -156,19 +169,24 @@ type localeID string
 
 func (id localeID) RequestedLocaleID() (string, bool) { return string(id), true }
 
+// noLocaleID is a request without a LocaleID.
+type noLocaleID struct{}
+
+func (noLocaleID) RequestedLocaleID() (string, bool) { return "", false }
+
 // locale is the one to answer the request in, the server's default if the
-// request names none or cannot be read, and "" if the server's locales are
-// not known yet.
+// request names none or cannot be read, and undetermined if the server's
+// locales are not known yet.
 func (w *faultWriter) locale() string {
 	var supported []string
 	if known := w.h.lastStatus.Load(); known != nil {
 		supported = known.SupportedLocaleIDs
 	}
 	if w.refused != nil {
-		return localeFor(w.refused, supported)
+		return textLocale(w.refused, supported)
 	}
 	if w.h.cfg.ErrorText == nil || w.doc == nil {
-		return reviseLocale("", supported)
+		return textLocale(noLocaleID{}, supported)
 	}
 	// LocaleID is an attribute of <Options> or, for the operations without
 	// one, of the operation itself. What is wrong with the rest of the
@@ -187,8 +205,8 @@ func (w *faultWriter) locale() string {
 	op := env.Body.Operation
 	for _, id := range []*string{op.LocaleID, op.Options.LocaleID} {
 		if id != nil {
-			return localeFor(localeID(*id), supported)
+			return textLocale(localeID(*id), supported)
 		}
 	}
-	return reviseLocale("", supported)
+	return textLocale(noLocaleID{}, supported)
 }

@@ -279,7 +279,7 @@ func acquire(sem chan struct{}) (release func(), ok bool) {
 func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerStatus, error) {
 	if h.cfg.StatusCacheTTL < 0 || opName == "GetStatus" {
 		st, err := observeBackend(ctx, h, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
-			return h.backend.Status.GetStatus(ctx, "")
+			return h.backend.Status.GetStatus(ctx)
 		})
 		if err != nil {
 			h.noteBackend(st, err)
@@ -345,7 +345,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		fetchCtx := context.WithoutCancel(ctx)
 		f.st, f.err = observeBackend(fetchCtx, h, "GetStatus", h.cfg.BackendTimeout,
 			func() (backend.ServerStatus, error) {
-				return h.backend.Status.GetStatus(fetchCtx, "")
+				return h.backend.Status.GetStatus(fetchCtx)
 			})
 		if f.err == nil {
 			f.st = h.normalizeStatus(f.st)
@@ -606,8 +606,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Transport-level rejections below emit no SOAP envelope at all, so
 	// they use the HTTP status code that actually describes them. Every
-	// response that *does* carry a SOAP Fault goes through writeFault,
-	// which is fixed at 500 per the SOAP 1.1 HTTP binding.
+	// response that *does* carry a SOAP Fault goes through writeFault and
+	// has faultStatus.
 	if r.Method != http.MethodPost {
 		// RFC 9110 §15.5.6 makes the Allow header mandatory on a 405.
 		w.Header().Set("Allow", http.MethodPost)
@@ -648,7 +648,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
 	body, err := readAccounted(r.Body, r.ContentLength, mem)
 	if errors.Is(err, errBudgetExhausted) || errors.Is(err, errBudgetTooSmall) {
-		h.refuseMemory(w, apparentVersion(r, body), opName, err)
+		h.refuseMemory(w, apparentVersion(r, body), opName, err, true)
 		return
 	}
 	if err != nil {
@@ -676,7 +676,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// What decoding takes is reserved at once, before it starts. The
 	// request keeps it to the end, as it does what was decoded.
 	if err := mem.reserve(decodeCost(body)); err != nil {
-		h.refuseMemory(w, apparentVersion(r, body), opName, err)
+		h.refuseMemory(w, apparentVersion(r, body), opName, err, true)
 		return
 	}
 
@@ -709,8 +709,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// The handlers check the decoded lists as well, but by then
 				// the memory the limit is there to save has been used.
 				h.metrics.IncRequestError(opName, "limit_exceeded")
-				writeFault(w, version, limitExceededFault(fmt.Sprintf(
-					"too many <%s> in one %s request (maximum %d)", tooMany.Element, opName, tooMany.Limit)))
+				writeFault(w, version, sendersFault(limitExceededFault(fmt.Sprintf(
+					"too many <%s> in one %s request (maximum %d)", tooMany.Element, opName, tooMany.Limit))))
 				return
 			}
 			// One of the strings Config.MaxIdentifierLength is about.
@@ -740,6 +740,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.metrics.IncParseError()
 		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
 		return
+	}
+	if !ok && version == soap.Version12 {
+		// The header comes first (Part 1, §2.6). A known operation finds that
+		// out as it decodes its request; the server may still report another
+		// fault before (deadline, limits, its state), as §2.6 permits: "any
+		// single fault from the set of possible faults". SOAP 1.1 has an order
+		// too (§2), but its answers are left as they were.
+		var env soap.Envelope[struct{}]
+		var mu *soap.MustUnderstandError
+		if errors.As(doc.Decode(&env), &mu) {
+			h.metrics.IncRequestError(opName, "parse")
+			writeFault(w, version, h.requestDecodeFault(opName, mu))
+			return
+		}
 	}
 	if !ok && !doc.HasOperation() {
 		// Bucket 1 as well: the document is an envelope, but no request.
@@ -785,7 +799,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	// Locale "" here: this call exists only to obtain State for
+	// No locale in ctx yet: this call exists only to obtain State for
 	// RequiresFault, before the request body has been decoded and the
 	// client's requested LocaleID is even known (REQ-SERVER-002).
 	// GetStatus re-fetches with the requested locale when one was asked
@@ -1118,7 +1132,7 @@ func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Versi
 // no other way to find.
 func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp any, err error, advice string) {
 	if isBudgetError(err) {
-		h.refuseMemory(w, version, opName, err)
+		h.refuseMemory(w, version, opName, err, false)
 		return
 	}
 	if errors.Is(err, errResponseTooLarge) {
@@ -1207,13 +1221,6 @@ const resetWait = 250 * time.Millisecond
 // writeFault encodes f as a SOAP Fault response body. The w of ServeHTTP
 // replaces the text with the localized one; see faultWriter.
 //
-// The status is always 500, as the SOAP 1.1 HTTP binding requires (§6.2:
-// a response carrying a SOAP Fault "MUST" use 500) — and this library
-// always emits the SOAP 1.1 shape (ADR-004). Distinguishing
-// client-input faults with a 400 reads as more informative, but it makes
-// the response non-conformant, and a strict SOAP 1.1 client is entitled
-// to treat a 4xx as a transport failure and never parse the Fault body
-// at all — losing the very error code the fault existed to convey.
 // Failures that emit no SOAP envelope (wrong HTTP method or media type, a
 // body that does not arrive) are not SOAP faults and keep their own status
 // codes; see ServeHTTP.
@@ -1230,6 +1237,11 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 		short.Text = truncateText(f.Text, maxFaultTextLen)
 		f = &short
 	}
+	if f != nil && isSenderFault(f.Code) {
+		blamed := *f
+		blamed.Sender = true
+		f = &blamed
+	}
 	env := soap.Envelope[struct{}]{Version: version, Body: soap.Body[struct{}]{Fault: f}}
 	var buf bytes.Buffer
 	buf.WriteString(xml.Header)
@@ -1245,30 +1257,52 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 		return
 	}
 	setBodyHeader(w, version, buf.Len())
-	// SOAP 1.1's HTTP binding fixes a fault at 500 (§6.2). SOAP 1.2 §7
-	// splits it: a Sender fault — the client's own malformed input — is a
-	// 400, everything else a 500. Answering a 1.2 client with 500 for its
-	// own mistake is not wrong enough to matter, but it is wrong.
-	status := http.StatusInternalServerError
-	if version == soap.Version12 && f != nil && isSenderFault(f.Code) {
-		status = http.StatusBadRequest
-	}
-	w.WriteHeader(status)
+	w.WriteHeader(faultStatus)
 	_, _ = w.Write(buf.Bytes())
 }
 
-// isSenderFault reports whether code names a fault SOAP 1.2 classifies as
-// the sender's, which its HTTP binding answers with 400 rather than 500.
+// faultStatus is the HTTP status of every SOAP fault. For SOAP 1.1 that is
+// what its HTTP binding requires (§6.2).
+//
+// For env:Sender in SOAP 1.2 it is a deliberate deviation, in the status only:
+// Part 2, §7.5.2.2, Table 20 has 400 there. With a 400, .NET's
+// System.ServiceModel.Http gives up with "(400) Bad Request" and never shows
+// the fault to the application, which so cannot tell an E_NOSUBSCRIPTION from
+// a wrong address. With a 500 it reads the whole fault.
+const faultStatus = http.StatusInternalServerError
+
+// isSenderFault reports whether a fault with this code is the sender's, which
+// SOAP 1.2 says in its Code/Value.
+//
+// SOAP 1.2 (Part 1, §5.4.6) separates the two by what a repetition is good
+// for. Sender: the message "did not contain the appropriate information in
+// order to succeed" and "is not to be resent without change". Receiver: the
+// reasons are "attributable to the processing of the message rather than to
+// the contents of the message itself", and it could succeed if resent later. So
+// an OPC code is the sender's if its definition (§3.1.9, p.37) is about what
+// the request names or asks for.
+//
+// A code that does not tell is a Receiver's, because the other answer would
+// blame a request that may be in order: E_FAIL is "Unspecified error", and
+// E_OUTOFMEMORY and E_TIMEDOUT stand both for a request that is too large or
+// too late and for a busy server. Vendor codes do not tell either, nor do
+// success codes, which are no faults. Where the server knows that it is the
+// request, it says so itself, see sendersFault.
 func isSenderFault(code soap.QName) bool {
-	if code.Space != soap.NS11 && code.Space != soap.NS12 {
-		return false
+	switch code.Space {
+	case soap.NS11, soap.NS12:
+		return code.Local == "Client" || code.Local == "Sender"
+	case xmlda.Namespace:
+		switch (xmlda.ErrorCode{QName: xmlda.QName{Space: code.Space, Local: code.Local}}) {
+		case xmlda.ErrAccessDenied, xmlda.ErrBadType, xmlda.ErrInvalidContinuationPoint,
+			xmlda.ErrInvalidFilter, xmlda.ErrInvalidHoldTime, xmlda.ErrInvalidItemID,
+			xmlda.ErrInvalidItemName, xmlda.ErrInvalidItemPath, xmlda.ErrInvalidPID,
+			xmlda.ErrNoSubscription, xmlda.ErrNotSupported, xmlda.ErrRange, xmlda.ErrReadOnly,
+			xmlda.ErrUnknownItemName, xmlda.ErrUnknownItemPath, xmlda.ErrWriteOnly:
+			return true
+		}
 	}
-	switch code.Local {
-	case "Client", "Sender", "MustUnderstand", "VersionMismatch":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 // checkItemCount rejects a request whose item count exceeds

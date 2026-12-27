@@ -275,9 +275,9 @@ func (b whoCalls) GetProperties(ctx context.Context, reqs []backend.PropertyRequ
 	return b.Properties.GetProperties(ctx, reqs)
 }
 
-func (b whoCalls) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (b whoCalls) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
 	b.note(ctx, "GetStatus")
-	return b.Status.GetStatus(ctx, locale)
+	return b.Status.GetStatus(ctx)
 }
 
 // TestServer_Middleware: who a middleware authenticated is what the backend

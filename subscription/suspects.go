@@ -118,7 +118,21 @@ import (
 //
 //  12. 1024 stuck reads block every Subscribe, also of healthy items. One
 //     client can cause that with a dead item and a backend that ignores its
-//     context. There is no minimum sampling rate.
+//     context.
+//  13. Two other limits cost less. With 1024 stuck calls for sampling rates
+//     and watches, new subscriptions keep the rates they asked for and are
+//     polled; with 128 stuck questions for the engineering unit range, their
+//     deadbands are ignored. The limits are separate, so at the worst
+//     max(4096, 128*MaxConcurrentPolls) + 1024 + 1024 + 128 calls for
+//     subscriptions are inside the backend: 6272, unless MaxConcurrentPolls
+//     is above 32.
+//
+// And for a reply that has a limit to its size, whatever the backend does:
+//
+//  14. A change that is too large for a reply of its own makes every refresh a
+//     fault until its item changes again, and the other items of that refresh
+//     get nothing in the meantime, unless some values wait already
+//     (RefreshResult.Reduce). Other subscriptions are not affected.
 const (
 	// searchCalls is how many calls may be stuck before the first test of an
 	// item has to wait as well. The rest up to callGate.repeatLimit is then

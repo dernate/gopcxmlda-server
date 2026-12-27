@@ -24,6 +24,15 @@ func fault(code xmlda.ErrorCode, text string) *soap.Fault {
 	return &soap.Fault{Code: toSoapQName(code), Text: text}
 }
 
+// sendersFault marks f as the fault of the message, which is "not to be resent
+// without change" (SOAP 1.2 Part 1, §5.4.6). It is for faults whose cause says
+// so although the code does not; see isSenderFault. SOAP 1.1 has no place for
+// it beside an OPC code.
+func sendersFault(f *soap.Fault) *soap.Fault {
+	f.Sender = true
+	return f
+}
+
 // backendErrorFault maps a whole-operation error from a backend call (or
 // from subscription.Manager, which surfaces the same kind of plain Go
 // errors for whole-operation failures) to a soap.Fault, per ADR-005.
@@ -45,6 +54,35 @@ func backendErrorFault(err error) *soap.Fault {
 // so the log is where the cause can be found, and the only place.
 func (h *Handler) backendFailed(w http.ResponseWriter, version soap.Version, opName string, err error) {
 	h.noteBackendFailure(opName, err)
+	code := backend.ErrorCodeFor(err)
+	h.noteCode(code)
+	h.logAlteredCode("fault code", opName, code)
+	writeFault(w, version, backendErrorFault(err))
+}
+
+// browseRefusals are the codes a backend answers a Browse with that names
+// something it does not have or cannot use (§3.8.2, p.74), with the reason
+// that telemetry.Metrics gets.
+var browseRefusals = map[xmlda.ErrorCode]string{
+	xmlda.ErrInvalidContinuationPoint: "invalid_continuation_point",
+	xmlda.ErrInvalidFilter:            "invalid_filter",
+	xmlda.ErrInvalidItemName:          "invalid_item",
+	xmlda.ErrInvalidItemPath:          "invalid_item",
+	xmlda.ErrUnknownItemName:          "unknown_item",
+	xmlda.ErrUnknownItemPath:          "unknown_item",
+}
+
+// browseFailed is backendFailed for Browse, whose errors include those of the
+// client. They are no problem of this server, and a client can cause any
+// number of them.
+func (h *Handler) browseFailed(w http.ResponseWriter, version soap.Version, err error) {
+	reason, ok := browseRefusals[backend.ErrorCodeFor(err)]
+	if !ok {
+		h.backendFailed(w, version, "Browse", err)
+		return
+	}
+	h.log.Debug("the backend refused a Browse", "reason", reason, "error", err.Error())
+	h.metrics.IncRequestError("Browse", reason)
 	writeFault(w, version, backendErrorFault(err))
 }
 
@@ -85,8 +123,8 @@ func checkedResults[T any](h *Handler, opName string, results []backend.Result[T
 	return failed
 }
 
-// soapClientFault is a plain SOAP-standard fault (namespace soap.NS11,
-// this library always emits SOAP 1.1 — testing-strategy.md), used for
+// soapClientFault is a plain SOAP-standard fault (in the terms of SOAP 1.1;
+// package soap writes it as env:Sender in SOAP 1.2), used for
 // transport/decode-level failures that are the client's own malformed
 // input rather than an OPC XML-DA condition: matches the real-world
 // fault_soap11_xml_syntax_error.response.xml (SOAP-ENV:Client) and
@@ -105,8 +143,9 @@ func soapClientFault(text string) *soap.Fault {
 // it carries the SOAP namespace, like soapClientFault.
 func mustUnderstandFault(err *soap.MustUnderstandError) *soap.Fault {
 	return &soap.Fault{
-		Code: soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
-		Text: xmlda.ClientErrorText(err),
+		Code:          soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
+		Text:          xmlda.ClientErrorText(err),
+		NotUnderstood: err,
 	}
 }
 

@@ -33,7 +33,7 @@ func (b *panicBackend) enter(method string) {
 	}
 }
 
-func (b *panicBackend) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (b *panicBackend) GetStatus(context.Context) (backend.ServerStatus, error) {
 	b.enter("GetStatus")
 	return backend.ServerStatus{State: xmlda.ServerStateRunning, StartTime: testEpoch,
 		ProductVersion: "1", SupportedLocaleIDs: []string{"en-US"}}, nil
@@ -204,7 +204,7 @@ func TestStatusPanic_EveryWaiterIsAnswered(t *testing.T) {
 // has given up on it.
 type slowPanicStatus struct{ entered, release chan struct{} }
 
-func (s slowPanicStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (s slowPanicStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	close(s.entered)
 	<-s.release
 	panic("simulated late panic")

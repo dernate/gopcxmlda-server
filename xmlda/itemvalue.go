@@ -68,7 +68,8 @@ type ItemValue struct {
 	// write-only item on Read, or Bad quality with no last-known value).
 	// A present Value that itself reports IsNil() true represents an
 	// explicit xsi:nil="true" element (a known type with no value); these
-	// are two distinct "no value" representations — see REQ-TYPE-008.
+	// are two distinct "no value" representations — see REQ-TYPE-008. The
+	// second occurs in requests; the server does not send it (see NewNil).
 	Value *Value
 	// Quality is this item's quality, or nil if it carries none.
 	//
@@ -277,6 +278,15 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	}
 
 	// --- children ---
+	// once refuses a second <Value> or <Quality>: the last one would be
+	// written, and nothing would say so.
+	once := func(seen *bool, name string) {
+		if *seen {
+			record(name, ErrBadType, fmt.Errorf("more than one <%s>", name))
+		}
+		*seen = true
+	}
+	var valueSeen, qualitySeen bool
 	for done := false; !done; {
 		tok, err := d.Token()
 		if err != nil {
@@ -286,8 +296,8 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		case xml.EndElement:
 			done = true
 		case xml.StartElement:
-			switch t.Name.Local {
-			case "DiagnosticInfo":
+			switch {
+			case isElement(t.Name, "DiagnosticInfo"):
 				text, err := elementText(d, t)
 				if err != nil {
 					return err
@@ -296,7 +306,8 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				// including when it is empty: an empty element is the
 				// specification's own "blank string" answer, not an absence.
 				iv.DiagnosticInfo = &text
-			case "Value":
+			case isElement(t.Name, "Value"):
+				once(&valueSeen, "Value")
 				vt := t
 				if hasQualifier && qualifierErr == nil {
 					vt.Attr = valueTypeFromQualifier(qualifier, qualifierRaw, vt.Attr)
@@ -315,7 +326,8 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					continue
 				}
 				iv.Value = &v
-			case "Quality":
+			case isElement(t.Name, "Quality"):
+				once(&qualitySeen, "Quality")
 				var q OPCQuality
 				if err := q.UnmarshalXML(d, t); err != nil {
 					// The same distinction as for a value: "BAD" is no

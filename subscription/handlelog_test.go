@@ -59,7 +59,7 @@ func TestLog_HasNoWholeHandle(t *testing.T) {
 			if tc.before != nil {
 				tc.before(m)
 			}
-			res, err := m.Create(ctx, CreateRequest{Items: []CreateItemRequest{{Ref: ref}}, SubscriptionPingRate: time.Minute})
+			res, err := m.Create(ctx, CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{{Ref: ref}}, SubscriptionPingRate: time.Minute})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -17,6 +17,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req)
 
 	if h.backend.Browser == nil {
 		h.metrics.IncRequestError("Browse", "not_supported")
@@ -45,7 +46,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 
 	if !h.checkItemCount(len(req.PropertyNames)) {
 		h.metrics.IncRequestError("Browse", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many property names in one Browse request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many property names in one Browse request")))
 		return
 	}
 	// Unlike Read, Write and Subscribe, Browse addresses one item with the
@@ -80,9 +81,9 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	// less than MaxElementsReturned". The budget is a full page on which
 	// every element carries every standard property, so only a request for
 	// more names than that is affected.
-	if names := len(req.PropertyNames); !req.ReturnAllProperties && h.cfg.MaxBrowseElements > 0 &&
-		names > len(standardPropertyIDs) {
-		page := max(1, h.cfg.MaxBrowseElements*len(standardPropertyIDs)/names)
+	names := requestedProperties(req.ReturnAllProperties, req.PropertyNames)
+	if h.cfg.MaxBrowseElements > 0 && len(names) > len(standardPropertyNames) {
+		page := max(1, h.cfg.MaxBrowseElements*len(standardPropertyNames)/len(names))
 		maxElements = min(maxElements, page)
 	}
 
@@ -95,16 +96,13 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		VendorFilter:         req.VendorFilter,
 		ReturnAllProperties:  req.ReturnAllProperties,
 		ReturnPropertyValues: req.ReturnPropertyValues,
-		PropertyNames:        req.PropertyNames,
-	}
-	if req.ReturnAllProperties {
-		breq.PropertyNames = nil // "PropertyName is ignored" (§3.8.1, p.70)
+		PropertyNames:        names,
 	}
 	bres, err := observeBackend(ctx, h, "Browse", h.cfg.BackendTimeout, func() (backend.BrowseResult, error) {
 		return h.backend.Browser.Browse(ctx, breq)
 	})
 	if err != nil {
-		h.backendFailed(w, soapVersion(doc), "Browse", err)
+		h.browseFailed(w, soapVersion(doc), err)
 		return
 	}
 
@@ -112,15 +110,6 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	// backend's own flag says.
 	cursor := bres.ContinuationPoint
 	moreElements := bres.MoreElements || cursor != ""
-	if !xmlda.ValidText(cursor) {
-		// The client would get another cursor than the backend issued, and
-		// its next request would be refused for a reason that lies here.
-		h.log.Error("the backend's ContinuationPoint is not valid in XML, so no client could send it back; "+
-			"replying with a fault (see xmlda.ValidText)", "of", quotedName(ref.ItemName), "bytes", len(cursor))
-		h.metrics.IncRequestError("Browse", "backend_error")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
-		return
-	}
 
 	// A backend that returned more than it was asked for is truncated here
 	// rather than trusted ("Server must not return any more elements than
@@ -160,12 +149,13 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 			h.logAlteredText("Browse element ItemPath", be.ItemName, path)
 		}
 		h.logAlteredText("Browse element Name", el.Name, el.Name)
-		if len(el.Properties) > 0 {
-			be.Properties = make([]xmlda.ItemProperty, len(el.Properties))
-			for j, p := range el.Properties {
-				be.Properties[j] = h.toItemProperty(p, includeValues)
-				codes = append(codes, be.Properties[j].ResultID)
-			}
+		asked := names
+		if !el.IsItem {
+			asked = nil // a mere branch need not have any
+		}
+		be.Properties = h.itemProperties(el.Properties, asked, includeValues)
+		for _, p := range be.Properties {
+			codes = append(codes, p.ResultID)
 		}
 		elements[i] = be
 	}
@@ -191,39 +181,19 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	writeResponse(h, w, "Browse", soapVersion(doc), resp)
 }
 
-// toItemProperty converts a backend.Property to the wire xmlda.ItemProperty
+// toItemProperty converts a backend.Property, whose name hasPropertyName has
+// found to be one, to the wire xmlda.ItemProperty
 // shape, including its Value only when the request asked for property
-// values and the backend actually supplied one.
+// values, the backend actually supplied one, and the property's result code
+// allows it (hasUsableValue).
 func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.ItemProperty {
 	h.noteCode(p.ResultID)
-	name := xmlda.StandardPropertyName(p.ID)
-	if name.IsZero() && p.Name != "" {
-		// A vendor-defined property (no standard PropertyID) must never
-		// be assigned the OPC XML-DA namespace it didn't ask for — that
-		// would mislabel it as a standard property on the wire. p.Namespace
-		// is empty unless the backend explicitly set it, in which case the
-		// QName is left unqualified rather than defaulting to xmlda.Namespace.
-		name = xmlda.QName{Space: p.Namespace, Local: p.Name}
-		if p.Namespace == "" {
-			// §3.1.10 requires vendor properties to be "qualified with a
-			// vendor-specific namespace". An unqualified one is encoded
-			// with a local xmlns="" reset so it does not become an OPC
-			// name — which is correct for the QName but pulls that one
-			// element out of the response's default namespace. Worth
-			// telling the operator about rather than silently shipping a
-			// schema-invalid element.
-			h.logItemProblem(h.log.Warn, "property namespace", p.Name, "backend returned a vendor item property with no namespace; "+
-				"set backend.Property.Namespace to a vendor URI (see docs/specification/error-mapping.md)",
-				"property", p.Name)
-		}
-	}
+	name := p.QName()
 	ip := xmlda.ItemProperty{
 		Name:        name,
 		Description: p.Description,
 		ResultID:    p.ResultID,
 	}
-	h.logAlteredText("property Name", name.Local, name.Local)
-	h.logAlteredText("property Namespace", name.Local, name.Space)
 	h.logAlteredCode("property ResultID", name.Local, p.ResultID)
 	h.logAlteredText("property Description", name.Local, p.Description)
 	if p.Ref != nil {
@@ -239,7 +209,9 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 	// fails the whole document, which writeResponse can only report as a
 	// blanket E_FAIL fault — discarding every other item's data over one
 	// missing property value.
-	if includeValues && p.Value.IsValid() {
+	// A nil one is left out like that of an item (see xmlda.NewNil), and so
+	// is one next to a code that says it is of no use.
+	if includeValues && hasUsableValue(p.ResultID) && p.Value.IsValid() && !p.Value.IsNil() {
 		// The same treatment an item's value gets; see
 		// Handler.buildItemValue.
 		if err := checkEncodable(p.Value); err != nil {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
-	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 // startPush begins push-mode refresh for s using cn: exactly one
@@ -264,7 +263,7 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
 	changed := false
 	for i, res := range results {
-		if seen[items[i].ref] || res.ResultID.IsError() || !items[i].expectRead(res.Value) {
+		if seen[items[i].ref] || isFailure(res.ResultID) || !items[i].expectRead(res.Value) {
 			continue
 		}
 		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
@@ -281,15 +280,15 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 func (it *itemState) expectRead(sample backend.ItemSample) bool {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	if it.lastResultID.IsError() || !sample.Timestamp.IsZero() && sample.Timestamp.Before(it.cached.Timestamp) {
+	if isFailure(it.lastResultID) || !sample.Timestamp.IsZero() && sample.Timestamp.Before(it.cached.Timestamp) {
 		return false
 	}
 	it.readFloor = sample.Timestamp
 	return true
 }
 
-// admitEvent decides what becomes of an event for it, given that the item
-// has also been read: "values for any specific item must be ordered by time
+// admitEvent decides what becomes of an event for it that sent a sample or,
+// if fails, a critical condition, given that the item has also been read: "values for any specific item must be ordered by time
 // for that item" (§2.5.4, p. 18), but events may lag behind a read.
 //
 // An event older than the last read is dropped. As soon as one is not, the
@@ -302,20 +301,19 @@ func (it *itemState) expectRead(sample backend.ItemSample) bool {
 //
 // If the item has reported an error in the meantime, even an old event says
 // that this is over. The value then is the one read, which is newer.
-func (it *itemState) admitEvent(ev backend.ChangeEvent) (sample backend.ItemSample, ok bool) {
+func (it *itemState) admitEvent(sent backend.ItemSample, fails bool) (sample backend.ItemSample, ok bool) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	ts := ev.Sample.Timestamp
-	switch {
+	switch ts := sent.Timestamp; {
 	case it.readFloor.IsZero() || ts.IsZero():
-		return ev.Sample, true
+		return sent, true
 	case !ts.Before(it.readFloor):
 		it.readFloor = time.Time{}
-		return ev.Sample, true
-	case ev.Err == nil && it.lastResultID.IsError():
+		return sent, true
+	case !fails && isFailure(it.lastResultID):
 		return it.cached, true
 	}
-	return ev.Sample, false
+	return sent, false
 }
 
 // handlePushEvent processes one backend-supplied ChangeEvent, recovering
@@ -336,20 +334,24 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	// the client is the only party that can react to one of its subscribed
 	// items having gone away, and it cannot do so if the condition never
 	// leaves the server's log. backend.ErrorCodeFor is the same mapping
-	// the server layer applies to a whole-operation backend error, so a
-	// backend signalling e.g. FaultAccessDenied gets E_ACCESS_DENIED here
-	// too rather than a flat E_FAIL.
-	resultID := xmlda.ErrorCode{}
-	if ev.Err != nil {
+	// the server layer applies to a whole-operation backend error.
+	resultID := ev.ResultID
+	if ev.Err != nil && !resultID.IsError() {
 		resultID = backend.ErrorCodeFor(ev.Err)
+	}
+	if isFailure(resultID) {
+		cause := ""
+		if ev.Err != nil {
+			cause = ev.Err.Error()
+		}
 		// One lost device can break the watch of every item, again and again.
 		m.problems.Log(m.clock.Now(), m.log.Warn, "watch", ev.Ref.ItemPath+" "+ev.Ref.ItemName, "subscription: item watch broke",
 			"handle", s.handle.Short(), "itemPath", ev.Ref.ItemPath, "itemName", ev.Ref.ItemName,
-			"resultID", resultID.Local, "error", ev.Err.Error())
+			"resultID", resultID.Local, "error", cause)
 	}
 	changed := false
 	for _, it := range its {
-		sample, ok := it.admitEvent(ev)
+		sample, ok := it.admitEvent(ev.Sample, isFailure(resultID))
 		if !ok {
 			dropped = true
 			continue

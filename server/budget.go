@@ -365,7 +365,11 @@ func (b *responseBuffer) discard() {
 // refuseMemory answers a request for which requestMemory.reserve returned
 // err. One that would not fit into an idle server either is not told to try
 // again.
-func (h *Handler) refuseMemory(w http.ResponseWriter, version soap.Version, opName string, err error) {
+//
+// ofRequest says that the memory was for the request alone. If it does not fit,
+// it never will, and the fault is the sender's; how much there is to return can
+// change.
+func (h *Handler) refuseMemory(w http.ResponseWriter, version soap.Version, opName string, err error, ofRequest bool) {
 	h.log.Warn("request refused by a configured limit", "operation", opName,
 		"limit", "Config.MaxBufferedBytes", "value", h.cfg.MaxBufferedBytes, "reason", err.Error())
 	if !errors.Is(err, errBudgetTooSmall) {
@@ -373,8 +377,10 @@ func (h *Handler) refuseMemory(w http.ResponseWriter, version soap.Version, opNa
 		return
 	}
 	h.metrics.IncRequestError(opName, "request_too_large")
-	writeFault(w, version, limitExceededFault(fmt.Sprintf(
-		"the request, with its response, is larger than the %d bytes of memory this server is configured to use", h.cfg.MaxBufferedBytes)))
+	f := limitExceededFault(fmt.Sprintf(
+		"the request, with its response, is larger than the %d bytes of memory this server is configured to use", h.cfg.MaxBufferedBytes))
+	f.Sender = ofRequest
+	writeFault(w, version, f)
 }
 
 // refuseBusy answers a request in excess of the limit on concurrent ones;

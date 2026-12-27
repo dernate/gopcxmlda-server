@@ -106,7 +106,7 @@ func TestClientTexts_HaveNoPackageNames(t *testing.T) {
 		"Read":                   {item("Read", ""), Config{}, "cannot be represented: the value is not"},
 		"Subscribe":              {item("Subscribe", `ReturnValuesOnReply="true"`), Config{}, "cannot be represented: the value is not"},
 		"Write":                  {item("Write", `ReturnValuesOnReply="true"`), Config{}, "cannot be represented: the value is not"},
-		"too many items":         {item("Subscribe", ""), Config{MaxTotalSubscribedItems: 1}, "maximum number of subscribed items"},
+		"too many items":         {item("Subscribe", ""), Config{MaxTotalSubscribedItems: 1, MaxItemsPerSubscription: -1}, "maximum number of subscribed items"},
 		"too many subscriptions": {item("Subscribe", ""), Config{MaxConcurrentSubscriptions: 1}, "maximum number of concurrent subscriptions"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -129,6 +129,23 @@ func (p *pushReader) Push(ev backend.ChangeEvent) {
 
 func TestMain(m *testing.M) { logtest.Main(m) }
 
+// euRange is a PropertyReader by which every item has the range from 0 to it.
+type euRange float64
+
+func (r euRange) GetProperties(_ context.Context, reqs []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+	out := make([]backend.Result[[]backend.Property], len(reqs))
+	for i := range out {
+		out[i].Value = []backend.Property{{ID: xmlda.PropLowEU, Value: xmlda.NewFloat64(0)}, {ID: xmlda.PropHighEU, Value: xmlda.NewFloat64(float64(r))}}
+	}
+	return out, nil
+}
+
+// newRangedManager is newTestManager with items that range from 0 to 100, so
+// that a Deadband of 10 is 10 in their units.
+func newRangedManager(r backend.Reader, fake *clocktest.Fake, cfg Config) *Manager {
+	return NewManager(backend.Backend{Reader: r, Properties: euRange(100)}, fake, logtest.Logger{}, telemetry.NoopMetrics(), cfg)
+}
+
 func newTestManager(r backend.Reader, fake *clocktest.Fake, cfg Config) *Manager {
 	return NewManager(backend.Backend{Reader: r}, fake, logtest.Logger{}, telemetry.NoopMetrics(), cfg)
 }
@@ -197,7 +214,7 @@ func (c *clampReader) Read(ctx context.Context, items []backend.ReadRequestItem)
 
 type fixStatus struct{}
 
-func (fixStatus) GetStatus(context.Context, string) (backend.ServerStatus, error) {
+func (fixStatus) GetStatus(context.Context) (backend.ServerStatus, error) {
 	return backend.ServerStatus{
 		State:              xmlda.ServerStateRunning,
 		SupportedLocaleIDs: []string{"en-US"},

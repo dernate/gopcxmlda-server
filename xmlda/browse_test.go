@@ -25,7 +25,7 @@ func TestBrowseRequest_RoundTrip(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	var got BrowseRequest
-	if err := Decode(out, &got); err != nil {
+	if err := decodeFragment(out, &got); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, out)
 	}
 	if got.ClientRequestHandle != "CRH1" || got.ItemName != "Root" {

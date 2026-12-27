@@ -166,17 +166,15 @@ func (r *BrowseRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 		case xml.EndElement:
 			return nil
 		case xml.StartElement:
-			if t.Name.Local != "PropertyNames" {
+			if !isElement(t.Name, "PropertyNames") {
 				if err := d.Skip(); err != nil {
 					return err
 				}
 				continue
 			}
-			qn, err := decodePropertyNameElement(d, t)
-			if err != nil {
+			if r.PropertyNames, err = appendPropertyName(r.PropertyNames, r.ReturnAllProperties, d, t); err != nil {
 				return err
 			}
-			r.PropertyNames = append(r.PropertyNames, qn)
 		}
 	}
 }

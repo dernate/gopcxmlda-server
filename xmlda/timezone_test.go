@@ -37,7 +37,7 @@ func TestTimeAndDate_KeepTheirTimezone(t *testing.T) {
 			}
 		}
 		var got scopedItems
-		if err := Decode([]byte(`<W xmlns:xsi="`+XSINamespace+`" xmlns:xsd="`+XSDNamespace+`"><Items`+attr+`>`+tc.item+`</Items></W>`), &got); err != nil {
+		if err := decodeFragment([]byte(`<W xmlns:xsi="`+XSINamespace+`" xmlns:xsd="`+XSDNamespace+`"><Items`+attr+`>`+tc.item+`</Items></W>`), &got); err != nil {
 			t.Fatalf("%s: %v", tc.item, err)
 		}
 		if got.Items[0].Value == nil {

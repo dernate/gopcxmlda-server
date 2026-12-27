@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"strconv"
@@ -16,11 +17,14 @@ import (
 // Browse's ContinuationPoint enforcement is a framework concern, not a
 // backend one (REQ-BROWSE-002). The wire-visible token is
 //
-//	<hex HMAC>:<expiry unix seconds>:<backendCursor>
+//	<hex HMAC>:<expiry unix seconds>:<base64url of backendCursor>
 //
 // where the HMAC covers the expiry, the cursor, and a digest of every
 // request field that must stay identical across a continued Browse call.
-// Backends only ever see/return their own private, opaque cursor half.
+// Backends only ever see/return their own private, opaque cursor half. It is
+// encoded because it may hold anything, and an attribute may not: XML replaces
+// what it cannot carry and normalizes white space. It is not encrypted; a
+// client can read it.
 //
 // The MAC is keyed, not a bare digest, and that is the point. Every input
 // to the filter digest comes from the request the client itself sends, so
@@ -117,7 +121,7 @@ func (h *Handler) buildContinuationToken(req xmlda.BrowseRequest, backendCursor 
 		expiry = h.clk.Now().Add(h.cfg.ContinuationPointTTL).Unix()
 	}
 	return h.continuationMAC(req, expiry, backendCursor) + ":" +
-		strconv.FormatInt(expiry, 10) + ":" + backendCursor
+		strconv.FormatInt(expiry, 10) + ":" + base64.RawURLEncoding.EncodeToString([]byte(backendCursor))
 }
 
 // parseContinuationToken extracts the backend cursor from a client-
@@ -138,10 +142,15 @@ func (h *Handler) parseContinuationToken(token string, req xmlda.BrowseRequest) 
 	if !found {
 		return "", false
 	}
-	expiryText, cursor, found := strings.Cut(rest, ":")
+	expiryText, encoded, found := strings.Cut(rest, ":")
 	if !found {
 		return "", false
 	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return "", false
+	}
+	cursor := string(decoded)
 	expiry, err := strconv.ParseInt(expiryText, 10, 64)
 	if err != nil {
 		return "", false

@@ -107,7 +107,7 @@ func TestPoll_EveryItemKeepsItsOwnRate(t *testing.T) {
 	}
 	m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
 	defer shutdownManager(t, m)
-	if _, err := m.Create(context.Background(), CreateRequest{Items: reqs, SubscriptionPingRate: time.Hour}); err != nil {
+	if _, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: reqs, SubscriptionPingRate: time.Hour}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
@@ -194,7 +194,7 @@ func TestPoll_ManyRatesAreReadTogether(t *testing.T) {
 			for i := range reqs {
 				reqs[i] = item(fmt.Sprint(i), tc.rate(i))
 			}
-			res, err := m.Create(context.Background(), CreateRequest{Items: reqs, SubscriptionPingRate: time.Hour})
+			res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: reqs, SubscriptionPingRate: time.Hour})
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
@@ -252,7 +252,7 @@ func TestPoll_FailedReadAffectsOnlyTheItemsRead(t *testing.T) {
 	r.Set(slow, xmlda.NewInt32(1))
 	m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
 	defer shutdownManager(t, m)
-	res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{
+	res, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{
 		{Ref: fast, ClientItemHandle: "fast", RequestedSamplingRate: time.Second},
 		{Ref: slow, ClientItemHandle: "slow", RequestedSamplingRate: 10 * time.Second},
 	}})

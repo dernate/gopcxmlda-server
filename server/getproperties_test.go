@@ -145,7 +145,7 @@ func TestHandleGetProperties_UnknownPropertyName_InvalidPID(t *testing.T) {
 
 	body := soapEnvelopeOpen + `<GetProperties xmlns="` + xmlda.Namespace + `" ReturnAllProperties="false">` +
 		`<ItemIDs ItemName="Item1"/>` +
-		`<PropertyNames xmlns="">totallyUnknownProperty</PropertyNames>` +
+		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">totallyUnknownProperty</o:PropertyNames>` +
 		`</GetProperties>` + soapEnvelopeClose
 	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, body))
 
@@ -180,7 +180,7 @@ func TestHandleGetProperties_UnknownPropertyName_IgnoredWhenReturnAllProperties(
 
 	body := soapEnvelopeOpen + `<GetProperties xmlns="` + xmlda.Namespace + `" ReturnAllProperties="true">` +
 		`<ItemIDs ItemName="Item1"/>` +
-		`<PropertyNames xmlns="">totallyUnknownProperty</PropertyNames>` +
+		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">totallyUnknownProperty</o:PropertyNames>` +
 		`</GetProperties>` + soapEnvelopeClose
 	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, body))
 

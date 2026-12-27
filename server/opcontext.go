@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -47,6 +48,18 @@ func (h *Handler) replyBase(oc opContext, clientRequestHandle string, req locali
 // LocaleID.
 type localized interface {
 	RequestedLocaleID() (id string, ok bool)
+}
+
+// withLocale returns ctx for the backend calls made to answer req.
+func (oc opContext) withLocale(ctx context.Context, req localized) context.Context {
+	if id, ok := req.RequestedLocaleID(); ok {
+		ctx = backend.ContextWithRequestedLocale(ctx, id)
+	}
+	supported := oc.status.SupportedLocaleIDs
+	if len(supported) == 0 {
+		return ctx
+	}
+	return backend.ContextWithLocale(ctx, localeFor(req, supported))
 }
 
 // localeFor is reviseLocale for a request that may ask for the invariant

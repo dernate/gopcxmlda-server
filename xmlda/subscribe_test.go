@@ -217,7 +217,7 @@ func TestSubscribeRequest_MarshalUnmarshalRoundTrip(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	var got SubscribeRequest
-	if err := Decode(out, &got); err != nil {
+	if err := decodeFragment(out, &got); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, out)
 	}
 	if got.ReturnValuesOnReply != req.ReturnValuesOnReply || got.SubscriptionPingRate != req.SubscriptionPingRate {

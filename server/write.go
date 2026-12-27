@@ -30,6 +30,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		return
 	}
 	req := env.Body.Content
+	ctx = oc.withLocale(ctx, req.Options)
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Write", "deadline_exceeded")
@@ -41,12 +42,12 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	// else an E_FAIL will be returned" (§3.4.1, p.51).
 	if len(req.ItemList.Items) == 0 {
 		h.metrics.IncRequestError("Write", "empty_item_list")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		writeFault(w, soapVersion(doc), sendersFault(fault(xmlda.ErrFail, "at least one item is required")))
 		return
 	}
 	if !h.checkItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Write", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Write request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many items in one Write request")))
 		return
 	}
 	if h.rejectOverlongOptions(w, doc, "Write", req.Options,
@@ -96,7 +97,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		fits = reply.keepRoomForResults(w, soapVersion(doc))
 	}
 	if isBudgetError(fits) {
-		h.refuseMemory(w, soapVersion(doc), "Write", fits)
+		h.refuseMemory(w, soapVersion(doc), "Write", fits, false)
 		return
 	}
 	if fits != nil {
@@ -304,7 +305,7 @@ func (r writeReply) response() xmlda.WriteResponse {
 			// was True" (§3.4.2, p.54), not even a nil one.
 			iv.Value = nil
 		}
-		if r.values == nil && !resultID.IsError() {
+		if r.values == nil && hasUsableValue(resultID) {
 			// A Write the client did not ask values back from carries no
 			// value, so it has no quality to state either. The explicit
 			// Bad quality buildItemValue supplies for a sample-less item
@@ -409,8 +410,7 @@ func dropTexts(resp *xmlda.WriteResponse) {
 
 // dropQualities leaves each item with its ResultID, like the reply to a Write
 // that asks for no values. The "bad" of a failed item repeats what its code
-// says, and takes three times the space; the nil Value of a write-only item
-// (writeOnlyAsNil) likewise.
+// says, and takes three times the space.
 func dropQualities(resp *xmlda.WriteResponse) {
 	for i := range resp.RItemList.Items {
 		iv := &resp.RItemList.Items[i]

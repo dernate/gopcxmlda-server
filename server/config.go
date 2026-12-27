@@ -26,7 +26,8 @@ type Config struct {
 	// requests no limit — see checkItemCount.
 	MaxItemsPerRequest int
 	// MaxItemsPerSubscription bounds how many items one subscription may
-	// hold. Zero applies the built-in default (1000); a negative value
+	// hold. Zero applies the built-in default (1000, or
+	// MaxTotalSubscribedItems if that is less); a negative value
 	// explicitly requests no limit — see checkSubscriptionItemCount.
 	MaxItemsPerSubscription int
 	// MaxConcurrentSubscriptions bounds how many subscriptions may exist
@@ -98,10 +99,12 @@ type Config struct {
 	// the operation has run, so set it well above the largest reply the
 	// deployment legitimately produces. A Write is refused before anything
 	// is written if its results alone would exceed the limit; if the values
-	// it is to return do, it is answered without them. A SubscriptionPolledRefresh over the limit is
-	// first reduced by leaving out the oldest changes, down to the latest
-	// value of each item, with DataBufferOverflow set; if it is answered
-	// with the fault even so, no buffered change is lost. Zero applies the
+	// it is to return do, it is answered without them. A
+	// SubscriptionPolledRefresh over the limit is first reduced by leaving out
+	// the oldest changes, down to the latest value of each item, with
+	// DataBufferOverflow set; if it is answered with the fault even so, no
+	// buffered change is lost. A single change over the limit makes that
+	// happen at every refresh until its item changes again. Zero applies the
 	// built-in default (32 MiB); a negative value explicitly requests no
 	// limit, which New accepts only if MaxBufferedBytes is negative too:
 	// every response counts towards that.
@@ -234,12 +237,17 @@ type Config struct {
 	// times this number, whichever is more, altogether.
 	//
 	// This is about polls only. Calls made for Subscribe, Read, Write,
-	// Browse and GetProperties are bounded by MaxConcurrentRequests alone,
-	// and that has to leave room for every waiting
-	// SubscriptionPolledRefresh. No setting limits all calls to a device
-	// together: a backend whose device needs that, above all one that does
-	// a single request at a time, must queue them itself, with a mutex or
-	// semaphore that stops waiting when the call's context ends.
+	// Browse and GetProperties are bounded by MaxConcurrentRequests, as long
+	// as the request waits for them, and that has to leave room for every
+	// waiting SubscriptionPolledRefresh. Of those that a backend goes on with
+	// after that, Subscribe can leave 1024 reads behind, as many calls for
+	// sampling rates and watches, and 128 for the engineering unit ranges that
+	// a Deadband needs; what the others leave has no limit.
+	//
+	// No setting limits all calls to a device together: a backend whose device
+	// needs that, above all one that does a single request at a time, must
+	// queue them itself, with a mutex or semaphore that stops waiting when the
+	// call's context ends.
 	MaxConcurrentPolls int
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
@@ -254,10 +262,38 @@ type Config struct {
 	// SubscriptionPingRate=0 (forwarded to subscription.Config). Zero
 	// applies the built-in default (60s); a negative value is refused.
 	DefaultSubscriptionPingRate time.Duration
-	// DefaultSamplingRate is substituted when a client requests
-	// RequestedSamplingRate=0 (forwarded to subscription.Config). Zero
-	// applies the built-in default (1s); a negative value is refused.
+	// DefaultSamplingRate is the sampling rate of an item for which the
+	// client names none (forwarded to subscription.Config). Zero applies the
+	// built-in default (1s); a negative value is refused.
 	DefaultSamplingRate time.Duration
+	// MinSamplingRate is the shortest sampling interval an item gets
+	// (forwarded to subscription.Config). A client that asks for a shorter
+	// one, down to 1 ms by the protocol, is told S_UNSUPPORTEDRATE and this
+	// one as the RevisedSamplingRate. It is also what "the fastest practical
+	// rate", a request for 0, comes to unless the backend knows better, see
+	// backend.SamplingRateReviser. Some clients send that 0 when their user has
+	// set no rate, gopcxmlda v1.4.0 for every item. With a backend that is not
+	// a SamplingRateReviser each of these items is read at this rate, ten times
+	// a second by default. If that is too much for the data source, set this,
+	// or have the backend say what is practical.
+	//
+	// Zero applies the built-in default (100ms, or DefaultSamplingRate if
+	// that is shorter). A negative value explicitly requests no limit; a
+	// request for the fastest rate then gets DefaultSamplingRate.
+	MinSamplingRate time.Duration
+	// MaxSubscriptionPingRate is the longest SubscriptionPingRate that is
+	// honored (forwarded to subscription.Config). That is how long a client
+	// may stay away before its subscription counts as abandoned, times
+	// ReapGraceMultiplier. The client chooses it, up to 24 days by the
+	// protocol, and until then a client that is gone for good holds its share
+	// of MaxConcurrentSubscriptions and has its items polled.
+	//
+	// The specification allows a server to look for the client more often
+	// than asked (§3.5.1, p.57) but has no way to tell it so. A client that
+	// polls less often than this finds its subscription gone. Zero applies
+	// the built-in default (24h, or DefaultSubscriptionPingRate if that is
+	// longer); a negative value explicitly requests no limit.
+	MaxSubscriptionPingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds per-item buffered changes
 	// (forwarded to subscription.Config). Zero applies the built-in default
 	// (100); it cannot be switched off.
@@ -392,7 +428,9 @@ type Config struct {
 	// ErrorText supplies the human-readable text for a result code, in the
 	// response's Errors list and in SOAP faults. It receives the code and
 	// the locale the server resolved for the request (the default one for a
-	// request that cannot be read), and should return
+	// request that cannot be read). That is "" for the invariant locale, and
+	// "und", the language tag for "undetermined", as long as the backend has
+	// not named its locales. It should return
 	// xmlda.StandardErrorText, or "", for codes it does not handle. That
 	// text is in English, whatever locale the response names, so a server
 	// that lists other SupportedLocaleIDs needs this function; a locale it
@@ -578,6 +616,18 @@ func (c Config) validate() error {
 		add("Config.MaxConcurrentPolledRefresh (%d) leaves other operations nothing of Config.MaxConcurrentRequests (%d); "+
 			"raise the latter, or set the former to a negative value if long polls may take every slot", polls, requests)
 	}
+	if c.MaxTotalSubscribedItems > 0 && c.MaxItemsPerSubscription > c.MaxTotalSubscribedItems {
+		add("Config.MaxItemsPerSubscription (%d) is more than all subscriptions together may hold, Config.MaxTotalSubscribedItems (%d)",
+			c.MaxItemsPerSubscription, c.MaxTotalSubscribedItems)
+	}
+	if d.MinSamplingRate > d.DefaultSamplingRate {
+		add("Config.MinSamplingRate (%v) is longer than Config.DefaultSamplingRate (%v), which no item would get",
+			d.MinSamplingRate, d.DefaultSamplingRate)
+	}
+	if longest := d.MaxSubscriptionPingRate; longest > 0 && d.DefaultSubscriptionPingRate > longest {
+		add("Config.DefaultSubscriptionPingRate (%v) is longer than Config.MaxSubscriptionPingRate (%v)",
+			d.DefaultSubscriptionPingRate, longest)
+	}
 	if d.ReadTimeout > 0 && d.ReadHeaderTimeout > d.ReadTimeout {
 		add("Config.ReadHeaderTimeout (%v) is longer than Config.ReadTimeout (%v), which includes it", d.ReadHeaderTimeout, d.ReadTimeout)
 	}
@@ -608,6 +658,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.MaxItemsPerSubscription == 0 {
 		c.MaxItemsPerSubscription = 1000
+		if total := c.MaxTotalSubscribedItems; total > 0 {
+			c.MaxItemsPerSubscription = min(1000, total)
+		}
 	}
 	if c.MaxConcurrentSubscriptions == 0 {
 		c.MaxConcurrentSubscriptions = 10000
@@ -721,6 +774,12 @@ func (c *Config) applySubscriptionDefaults() {
 	c.ReapGraceMultiplier = d.ReapGraceMultiplier
 	c.DefaultSubscriptionPingRate = d.DefaultSubscriptionPingRate
 	c.DefaultSamplingRate = d.DefaultSamplingRate
+	if c.MinSamplingRate == 0 {
+		c.MinSamplingRate = min(100*time.Millisecond, c.DefaultSamplingRate)
+	}
+	if c.MaxSubscriptionPingRate == 0 {
+		c.MaxSubscriptionPingRate = max(24*time.Hour, c.DefaultSubscriptionPingRate)
+	}
 	c.MaxBufferedSamplesPerItem = d.MaxBufferedSamplesPerItem
 	c.PollTimeout = d.PollTimeout
 }
@@ -736,6 +795,8 @@ func (c Config) subscriptionConfig() subscription.Config {
 		ReapGraceMultiplier:         c.ReapGraceMultiplier,
 		DefaultSubscriptionPingRate: c.DefaultSubscriptionPingRate,
 		DefaultSamplingRate:         c.DefaultSamplingRate,
+		MinSamplingRate:             c.MinSamplingRate,
+		MaxSubscriptionPingRate:     c.MaxSubscriptionPingRate,
 		MaxBufferedSamplesPerItem:   c.MaxBufferedSamplesPerItem,
 		PollTimeout:                 c.PollTimeout,
 		BackendTimeout:              c.BackendTimeout,

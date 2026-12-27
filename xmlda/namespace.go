@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/dernate/gopcxmlda-server/internal/element"
 )
 
 // Namespace is the single XML namespace used by every OPC XML-DA 1.0
@@ -269,7 +271,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			head.op = se.Name
 			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
 		}
-		if len(path) == 3 && path[1].local == "Body" && se.Name.Local == "Options" && !head.localeIDSet {
+		if len(path) == 3 && path[1].local == "Body" && isElement(se.Name, "Options") && !head.localeIDSet {
 			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
 		}
 		// The depth check rides along on this pass because it is the first
@@ -492,6 +494,11 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 	return resolveQName(d, raw)
 }
 
+// errNoDefaultNamespace is why a name without a prefix is not resolved. It
+// would be one without a namespace, which no code and no type is; see
+// decodePropertyNameElement for the names that may be.
+var errNoDefaultNamespace = errors.New("no default namespace in scope")
+
 // resolveQName is the single place any "prefix:local" wire text is ever
 // interpreted. It resolves raw (an xsi:type value, a ResultID value, an
 // ItemProperty Name, ...) against the prefix scope registered for d via
@@ -523,7 +530,7 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 	uri, ok := ps.table.lookup(prefix, d.InputOffset())
 	if !ok || (uri == "" && prefix != "") {
 		if prefix == "" {
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: no default namespace in scope", raw)
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: %w", raw, errNoDefaultNamespace)
 		}
 		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", raw, prefix)
 	}
@@ -758,11 +765,34 @@ func newDecoder(raw []byte) *xml.Decoder {
 	return d
 }
 
-// attrValue returns the value of the first attribute in attrs whose
-// resolved name matches name, and whether it was found.
+// isElement reports whether name is that of the element local of OPC XML-DA
+// (see element.Is).
+func isElement(name xml.Name, local string) bool { return element.Is(name, Namespace, local) }
+
+// isOwn reports whether an element called name can be one of OPC XML-DA (see
+// element.In).
+func isOwn(name xml.Name) bool { return element.In(name, Namespace) }
+
+// ownAttrs returns the attributes in attrs that can be those of an OPC XML-DA
+// element. They have no namespace. One that is qualified with the namespace of
+// OPC XML-DA is accepted as well: strictly it is an unknown attribute, but it
+// cannot mean anything else, which is not so for one of another namespace.
+//
+// It is for the elements whose attributes encoding/xml decodes, which looks at
+// the local name only. The others go through attrValue, which has the same
+// rule.
+func ownAttrs(attrs []xml.Attr) []xml.Attr {
+	return slices.DeleteFunc(slices.Clone(attrs), func(a xml.Attr) bool {
+		return a.Name.Space != "" && a.Name.Space != Namespace
+	})
+}
+
+// attrValue returns the value of the first attribute in attrs that is called
+// name, and whether it was found. For a name without a namespace see
+// ownAttrs.
 func attrValue(attrs []xml.Attr, name xml.Name) (string, bool) {
 	for _, a := range attrs {
-		if a.Name.Local == name.Local && (name.Space == "" || a.Name.Space == name.Space) {
+		if a.Name.Local == name.Local && (a.Name.Space == name.Space || name.Space == "" && a.Name.Space == Namespace) {
 			return a.Value, true
 		}
 	}
@@ -933,7 +963,12 @@ func encodePropertyNames(e *xml.Encoder, names []QName) error {
 			// decode against whatever default namespace an ancestor
 			// element happens to declare, silently changing this QName's
 			// identity instead of round-tripping it unchanged.
-			pnStart.Attr = append(pnStart.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: ""})
+			// The element itself is one of OPC XML-DA all the same, for which
+			// it then needs a prefix.
+			prefix := prefixForNamespace(Namespace)
+			pnStart.Name.Local = prefix + ":" + pnStart.Name.Local
+			pnStart.Attr = append(pnStart.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: Namespace},
+				xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: ""})
 		}
 		if err := e.EncodeToken(pnStart); err != nil {
 			return err
@@ -961,10 +996,34 @@ func elementText(d *xml.Decoder, start xml.StartElement) (string, error) {
 	return holder.Text, nil
 }
 
-// decodePropertyNameElement decodes one <PropertyNames> element's text
-// content into a QName, resolving any namespace prefix against d's scope.
-// Shared by BrowseRequest.UnmarshalXML and GetPropertiesRequest.UnmarshalXML,
-// the two operations that carry a PropertyNames list.
+// appendPropertyName adds the name in one <PropertyNames> element to names,
+// resolving any namespace prefix against d's scope. Shared by
+// BrowseRequest.UnmarshalXML and GetPropertiesRequest.UnmarshalXML, the two
+// operations that carry a PropertyNames list.
+//
+// An empty element, or one that is xsi:nil, names nothing and asks for
+// nothing (§3.1.2 p.28: "null and \"\" have the same meaning"). What else is
+// no xs:QName is an error of the request, because the reply could not name it
+// to say that there is no such property. With ReturnAllProperties,
+// "PropertyName is ignored" (p.70, p.77), so then it is no error either.
+func appendPropertyName(names []QName, all bool, d *xml.Decoder, start xml.StartElement) ([]QName, error) {
+	qn, err := decodePropertyNameElement(d, start)
+	switch {
+	case err == nil && !qn.IsZero():
+		return append(names, qn), nil
+	case err == nil || all && errors.As(err, new(*propertyNameError)):
+		return names, nil
+	default:
+		return names, err
+	}
+}
+
+// propertyNameError is about the content of a PropertyNames element, all of
+// which has been read, and not about the document.
+type propertyNameError struct{ error }
+
+func (e *propertyNameError) Unwrap() error { return e.error }
+
 func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, error) {
 	var holder struct {
 		Text string `xml:",chardata"`
@@ -972,7 +1031,22 @@ func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, e
 	if err := d.DecodeElement(&holder, &start); err != nil {
 		return QName{}, err
 	}
-	return resolveQNameIn(d, start.Attr, holder.Text)
+	if strings.TrimSpace(holder.Text) == "" {
+		return QName{}, nil
+	}
+	qn, err := resolveQNameIn(d, start.Attr, holder.Text)
+	if errors.Is(err, errNoDefaultNamespace) {
+		// An unprefixed name where there is no default namespace is a valid
+		// xs:QName, without a namespace.
+		qn, err = QName{Local: strings.TrimSpace(holder.Text)}, nil
+	}
+	if err == nil && !isNCName(qn.Local) {
+		err = fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", shortened(holder.Text))
+	}
+	if err != nil {
+		return QName{}, &propertyNameError{err}
+	}
+	return qn, nil
 }
 
 // decodeReturnFlags reads the ReturnAllProperties/ReturnPropertyValues/

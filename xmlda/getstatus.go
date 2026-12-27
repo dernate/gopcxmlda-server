@@ -27,6 +27,7 @@ func (r GetStatusRequest) RequestedLocaleID() (id string, ok bool) {
 // UnmarshalXML implements xml.Unmarshaler, to notice a blank LocaleID.
 func (r *GetStatusRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type plain GetStatusRequest // without this method
+	start.Attr = ownAttrs(start.Attr)
 	if err := d.DecodeElement((*plain)(r), &start); err != nil {
 		return err
 	}

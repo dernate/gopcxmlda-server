@@ -48,6 +48,7 @@ func TestReaper_AbandonsSubscriptionPastGracePeriod(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second, // grace = 1s * 2 = 2s
 	})
@@ -77,6 +78,7 @@ func TestReaper_DoesNotAbandonActivelyPolledSubscription(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -119,6 +121,7 @@ func TestReaper_TerminateIfStillAbandoned_RefusesRecentlyRenewed(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second, // grace = 1s * 2 = 2s
 	})
@@ -158,6 +161,7 @@ func TestReaper_TerminateIfStillAbandoned_TerminatesWhenNotRenewed(t *testing.T)
 	defer shutdownManager(t, m)
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -188,6 +192,7 @@ func TestReaper_OnlyAbandonedSubscriptionsAreReaped(t *testing.T) {
 	defer shutdownManager(t, m)
 
 	active, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref1, ClientItemHandle: "CIH1"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -195,6 +200,7 @@ func TestReaper_OnlyAbandonedSubscriptionsAreReaped(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	_, err = m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: ref2, ClientItemHandle: "CIH2"}},
 		SubscriptionPingRate: time.Second,
 	})
@@ -248,6 +254,7 @@ func TestReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}, ClientItemHandle: "h"}},
 		SubscriptionPingRate: 50 * time.Millisecond, // grace = 50ms
 	})
@@ -298,6 +305,7 @@ func TestReaper_StillReapsAbandoned(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply:  true,
 		Items:                []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 		SubscriptionPingRate: 30 * time.Millisecond,
 	})
@@ -316,5 +324,45 @@ func TestReaper_StillReapsAbandoned(t *testing.T) {
 	_, err = m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
 	if !errors.Is(err, ErrNoSubscription) {
 		t.Fatalf("got %v, want ErrNoSubscription after the reap", err)
+	}
+}
+
+// TestReaper_LongestPingRate: a client chooses how long its subscription lives
+// without it, but the server "may reevaluate the existence of the client at a
+// rate faster than the SubscriptionPingRate based on ... resource constraints"
+// (§3.5.1, p.57).
+func TestReaper_LongestPingRate(t *testing.T) {
+	const longest = time.Hour
+	for _, tc := range []struct {
+		limit, requested, life time.Duration // life: without grace
+	}{
+		{longest, 24 * 24 * time.Hour, longest},
+		{longest, longest, longest},
+		{longest, time.Minute, time.Minute},
+		{longest, 0, 5 * time.Minute},
+		{0, 24 * time.Hour, 24 * time.Hour},
+	} {
+		// Each tick of the reaper is a step of the clock. One a second would be
+		// hundreds of thousands for a day.
+		reap := tc.life / 60
+		fake, r, ref := clocktest.New(testEpoch), newFakeReader(), backend.ItemRef{ItemName: "a"}
+		r.Set(ref, xmlda.NewInt32(1))
+		m := newTestManager(r, fake, Config{ReapInterval: reap, DefaultSubscriptionPingRate: 5 * time.Minute, MaxSubscriptionPingRate: tc.limit})
+		res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{Ref: ref, RequestedSamplingRate: 1000 * time.Hour}},
+			ReturnValuesOnReply: true, SubscriptionPingRate: tc.requested})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A client that polls at that rate keeps it.
+		for range 3 {
+			fake.Advance(tc.life)
+			if _, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}}); err != nil {
+				t.Errorf("%+v: polled in time, but: %v", tc, err)
+			}
+		}
+		if fake.Advance(2*tc.life + 2*reap); m.count() != 0 {
+			t.Errorf("%+v: the subscription is still there", tc)
+		}
+		shutdownManager(t, m)
 	}
 }

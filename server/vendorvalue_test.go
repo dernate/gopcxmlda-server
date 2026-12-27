@@ -149,7 +149,7 @@ func TestVendorValue_NamespacesCountAgainstTheResponseLimit(t *testing.T) {
 func TestVendorValue_ChangeOfNamespaceIsReported(t *testing.T) {
 	vendorValue := func(uri string) xmlda.Value {
 		var iv xmlda.ItemValue
-		if err := xmlda.Decode([]byte(`<Items xmlns:v="urn:v" xmlns:p="`+uri+`" xmlns:xsi="`+xmlda.XSINamespace+
+		if err := xmlda.Decode([]byte(`<Items xmlns="`+xmlda.Namespace+`" xmlns:v="urn:v" xmlns:p="`+uri+`" xmlns:xsi="`+xmlda.XSINamespace+
 			`"><Value xsi:type="v:T"><p:a/></Value></Items>`), &iv); err != nil || iv.DecodeErr != nil {
 			t.Fatal(err, iv.DecodeErr)
 		}

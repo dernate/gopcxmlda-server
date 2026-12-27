@@ -22,7 +22,7 @@ func TestWriteRequest_RoundTrip(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	var got WriteRequest
-	if err := Decode(out, &got); err != nil {
+	if err := decodeFragment(out, &got); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, out)
 	}
 	if !got.ReturnValuesOnReply {
@@ -103,7 +103,7 @@ func TestWriteRequest_AtomicQualityAndTimestamp(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	var got WriteRequest
-	if err := Decode(out, &got); err != nil {
+	if err := decodeFragment(out, &got); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
 	if len(got.ItemList.Items) != 1 {

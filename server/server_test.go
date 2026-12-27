@@ -65,7 +65,7 @@ func TestServer_Shutdown_UnblocksLongPollBeforeWaitingOnHTTP(t *testing.T) {
 	addr := listenAndServe(t, srv)
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	subResp := postSOAPReal(t, client, addr, subscribeRequestBody("Item1", "CIH1", false))
+	subResp := postSOAPReal(t, client, addr, subscribeRequestBody("Item1", "CIH1", true))
 	sub := decodeResponseBody[xmlda.SubscribeResponse](t, subResp)
 	handle := sub.ServerSubHandle
 

@@ -54,7 +54,8 @@ func awaitRefresh(t *testing.T, ch <-chan refreshCall) refreshCall {
 func createOneItem(t *testing.T, m *Manager, ref backend.ItemRef, rate time.Duration, buffering bool) Handle {
 	t.Helper()
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", RequestedSamplingRate: rate, EnableBuffering: buffering}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: ref, ClientItemHandle: "CIH1", RequestedSamplingRate: rate, EnableBuffering: buffering}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -621,7 +622,8 @@ func TestPolledRefresh_CancelledMidHoldReportsInvalidHandle(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
-		Items: []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
+		ReturnValuesOnReply: true,
+		Items:               []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}}},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -659,6 +661,7 @@ func TestPolledRefresh_ReturnAllItemsIncludesBufferedValues(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	res, err := m.Create(context.Background(), CreateRequest{
+		ReturnValuesOnReply: true,
 		Items: []CreateItemRequest{{
 			Ref: backend.ItemRef{ItemName: "A"}, ClientItemHandle: "h", EnableBuffering: true,
 		}},
@@ -783,4 +786,55 @@ func TestPolledRefresh_CancelOneOfSeveral(t *testing.T) {
 			t.Errorf("got %+v (err %v), want all three handles invalid", c.result, c.err)
 		}
 	})
+}
+
+// TestPolledRefresh_LateSignalDoesNotEndTheWait: a change is stored first and
+// signalled afterwards, so the refresh before this one may have delivered it
+// by then. The signal ended the wait with an empty reply, but a server waits
+// "the specified number of milliseconds after HoldTime before returning if
+// there are no changes to report" (§3.6.1, p.62).
+func TestPolledRefresh_LateSignalDoesNotEndTheWait(t *testing.T) {
+	for _, n := range []int{1, 3} { // subscriptions; a single one waits differently
+		fake, r, ref := clocktest.New(testEpoch), newFakeReader(), backend.ItemRef{ItemName: "Item1"}
+		r.Set(ref, xmlda.NewInt32(1))
+		m := newTestManager(r, fake, longPollCfg())
+		handles := make([]Handle, n)
+		for i := range handles {
+			handles[i] = createOneItem(t, m, ref, time.Hour, false)
+		}
+		m.mu.RLock()
+		s := m.subs[handles[n-1]]
+		m.mu.RUnlock()
+
+		before, hold := fake.PendingCount(), testEpoch.Add(time.Second)
+		ch := callRefreshAsync(m, RefreshRequest{Handles: handles, HoldTime: &hold, WaitTime: 10 * time.Second})
+		waitForPending(t, fake, before+1) // HoldTime
+		fake.Advance(time.Second)
+		waitForPending(t, fake, before+1) // WaitTime
+		stillWaiting := func(when string) {
+			t.Helper()
+			select {
+			case c := <-ch:
+				t.Fatalf("%d subscriptions: returned %s: %+v", n, when, c)
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+		for range 3 {
+			s.notifyChanged()
+			stillWaiting("at a signal without a change")
+		}
+		fake.Advance(9 * time.Second)
+		stillWaiting("before WaitTime was over")
+		if n == 1 { // a change still ends it
+			applyUpdate(s.items[0], backend.ItemSample{Value: xmlda.NewInt32(2), Quality: xmlda.NewGoodQuality()}, xmlda.ErrorCode{}, "", 100, nil)
+			s.notifyChanged()
+		} else { // and so does WaitTime, which did not start anew
+			fake.Advance(time.Second)
+		}
+		c := awaitRefresh(t, ch)
+		if c.err != nil || (len(c.result.Subscriptions) == 1) != (n == 1) {
+			t.Errorf("%d subscriptions: got %+v, %v", n, c.result, c.err)
+		}
+		shutdownManager(t, m)
+	}
 }
