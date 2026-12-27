@@ -119,6 +119,14 @@ jobs:
             xmllint --noout --schema testdata/schema/soap11-envelope.xsd "$f"
           done
 
+      # The golden files are one reply per operation and a fault. This runs
+      # the tests of the root module and of test/clientintegration once
+      # more, records every response the server gives in them, SOAP 1.2
+      # and faults included, and validates each one. It also checks that
+      # xmllint refuses what it should (testdata/schema/selftest).
+      - name: Validate every response of the test suites
+        run: go run ./internal/schemacheck
+
   client-integration-test:
     runs-on: ubuntu-latest
     strategy:
