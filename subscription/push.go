@@ -65,7 +65,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	tracked := m.goTracked(func() {
 		res := watchResult{err: errWatchPanicked}
 		func() {
-			defer call.finish()
+			defer call.finish("", "") // a panic has been logged by then
 			// WatchItems is third-party backend code on a bare goroutine —
 			// no net/http per-request recover exists here, so an
 			// unrecovered panic would take the whole process down.
@@ -86,7 +86,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	})
 	if !tracked { // shutting down
 		stopWatch()
-		call.finish()
+		call.finish("", "")
 		return
 	}
 

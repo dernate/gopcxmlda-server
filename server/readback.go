@@ -120,7 +120,7 @@ func (h *Handler) readRecovered(ctx context.Context, reqs []backend.ReadRequestI
 			err = errBackendPanicked
 		}
 	}()
-	return observeBackend(ctx, h.metrics, h.clk, "Read", h.cfg.BackendTimeout, func() ([]backend.Result[backend.ItemSample], error) {
+	return observeBackend(ctx, h, "Read", h.cfg.BackendTimeout, func() ([]backend.Result[backend.ItemSample], error) {
 		return h.backend.Reader.Read(ctx, reqs)
 	})
 }

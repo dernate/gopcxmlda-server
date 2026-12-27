@@ -110,7 +110,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	h.logRefusedItems("GetProperties", refused)
 
 	if len(reqs) > 0 {
-		backendResults, err := observeBackend(ctx, h.metrics, h.clk, "GetProperties", h.cfg.BackendTimeout, func() ([]backend.Result[[]backend.Property], error) {
+		backendResults, err := observeBackend(ctx, h, "GetProperties", h.cfg.BackendTimeout, func() ([]backend.Result[[]backend.Property], error) {
 			return h.backend.Properties.GetProperties(ctx, reqs)
 		})
 		if err != nil {

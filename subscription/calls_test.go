@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -239,5 +240,40 @@ func TestGates_Limits(t *testing.T) {
 		if admitted != tc.calls {
 			t.Errorf("%s: %d calls were admitted, want %d", tc.name, admitted, tc.calls)
 		}
+	}
+}
+
+// TestCallBackend_LatePanicIsLogged: nobody waits for an abandoned call any
+// more, so the log is the only place that can tell of its panic. One in time
+// is raised at the caller, which logs it.
+func TestCallBackend_LatePanicIsLogged(t *testing.T) {
+	log := newLogCounter()
+	m := NewManager(backend.Backend{Reader: newFakeReader()}, clock.Real{}, log, nil, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	call := func(ctx context.Context, f func() (int, error)) (panicked any, err error) {
+		c, err := m.beginCall(callKey{}, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { panicked = recover() }()
+		_, err = callBackend(ctx, c, opPoll, f)
+		return nil, err
+	}
+	if p, _ := call(context.Background(), func() (int, error) { panic("in time") }); p == nil {
+		t.Error("a panic in time was not raised")
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-entered; cancel() }()
+	if p, err := call(ctx, func() (int, error) { close(entered); <-release; panic("too late") }); err == nil || p != nil {
+		t.Fatalf("err %v, panic %v; want the call to be given up", err, p)
+	}
+	close(release)
+	eventually(t, 10*time.Second, "the panic is logged", func() bool { return log.count("too late") > 0 })
+	if n, in := log.count("too late"), log.count("in time"); n != 1 || in != 0 {
+		t.Errorf("logged %d times, and %d times the one in time; want 1 and 0", n, in)
+	}
+	if log.count("calls_test.go") != 1 {
+		t.Error("the entry lacks the stack")
 	}
 }

@@ -277,7 +277,7 @@ func acquire(sem chan struct{}) (release func(), ok bool) {
 // error is never cached — the next request retries.
 func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerStatus, error) {
 	if h.cfg.StatusCacheTTL < 0 || opName == "GetStatus" {
-		st, err := observeBackend(ctx, h.metrics, h.clk, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
+		st, err := observeBackend(ctx, h, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
 			return h.backend.Status.GetStatus(ctx, "")
 		})
 		if err != nil {
@@ -342,7 +342,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		// another fetch, and the count of permanently-blocked goroutines
 		// grew with the request rate. BackendTimeout is what bounds it.
 		fetchCtx := context.WithoutCancel(ctx)
-		f.st, f.err = observeBackend(fetchCtx, h.metrics, h.clk, "GetStatus", h.cfg.BackendTimeout,
+		f.st, f.err = observeBackend(fetchCtx, h, "GetStatus", h.cfg.BackendTimeout,
 			func() (backend.ServerStatus, error) {
 				return h.backend.Status.GetStatus(fetchCtx, "")
 			})

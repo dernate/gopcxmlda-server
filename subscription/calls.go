@@ -257,7 +257,10 @@ func (m *Manager) beginCall(key callKey, repeat bool, onLate func(), gates ...*c
 
 // finish is called on the call's own goroutine when the backend has
 // returned.
-func (c *pendingCall) finish() {
+//
+// panicked is the text of its panic, if it did panic. If nobody waits for the
+// call any more, that is logged here.
+func (c *pendingCall) finish(operation, panicked string) {
 	defer c.m.wg.Done()
 	c.mu.Lock()
 	c.finished = true
@@ -266,6 +269,9 @@ func (c *pendingCall) finish() {
 		a.gate.leave(c.key, a.repeated, late)
 	}
 	c.mu.Unlock()
+	if late && panicked != "" {
+		c.m.reportPanic(operation, panicked)
+	}
 	if late && c.onLate != nil {
 		c.onLate()
 	}
@@ -311,8 +317,8 @@ func callBackend[T any](ctx context.Context, c *pendingCall, operation string, c
 	defer func() { c.m.metrics.ObserveBackendLatency(operation, c.m.clock.Now().Sub(start)) }()
 	done := make(chan result, 1)
 	go func() {
-		defer c.finish()
 		var r result
+		defer func() { c.finish(operation, r.panicked) }()
 		defer func() {
 			if rec := recover(); rec != nil {
 				r = result{panicked: fmt.Sprintf("%v\n%s", rec, debug.Stack())}

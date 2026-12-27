@@ -38,7 +38,7 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 	status := oc.status
 	revised := reviseLocale(req.LocaleID, status.SupportedLocaleIDs)
 	if revised != "" && req.LocaleID != "" {
-		localized, err := observeBackend(ctx, h.metrics, h.clk, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
+		localized, err := observeBackend(ctx, h, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
 			return h.backend.Status.GetStatus(ctx, revised)
 		})
 		if err != nil {

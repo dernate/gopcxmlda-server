@@ -4,11 +4,10 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
-	"github.com/dernate/gopcxmlda-server/clock"
-	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -278,10 +277,10 @@ func msToDuration(ms int32) time.Duration {
 // data source behind it is slow", which is usually the first question
 // asked when a client complains, so wiring it is worth more than deleting
 // it.
-func observeBackend[T any](ctx context.Context, m telemetry.Metrics, clk clock.Clock, operation string, timeout time.Duration, call func() (T, error)) (T, error) {
-	start := clk.Now()
-	v, err := callBounded(ctx, timeout, call)
-	m.ObserveBackendLatency(operation, clk.Now().Sub(start))
+func observeBackend[T any](ctx context.Context, h *Handler, operation string, timeout time.Duration, call func() (T, error)) (T, error) {
+	start := h.clk.Now()
+	v, err := callBounded(ctx, timeout, call, func(p backendPanic) { h.logPanic(operation, p) })
+	h.metrics.ObserveBackendLatency(operation, h.clk.Now().Sub(start))
 	return v, err
 }
 
@@ -310,19 +309,20 @@ type backendPanic struct {
 // the server stays answerable while the device is not.
 //
 // The abandoned goroutine writes into a buffered channel and then exits,
-// so nothing is retained beyond the call itself.
-func callBounded[T any](ctx context.Context, timeout time.Duration, call func() (T, error)) (T, error) {
+// so nothing is retained beyond the call itself. If it panics by then, there
+// is no caller left to raise the panic at; latePanic is called instead, on
+// that goroutine.
+func callBounded[T any](ctx context.Context, timeout time.Duration, call func() (T, error), latePanic func(backendPanic)) (T, error) {
 	if timeout <= 0 {
 		return call()
 	}
 	type result struct {
-		v          T
-		err        error
-		panicked   bool
-		panicVal   any
-		panicTrace []byte
+		v        T
+		err      error
+		panicked *backendPanic
 	}
 	done := make(chan result, 1)
+	var settled atomic.Bool // by whoever is first, the call or its caller
 	go func() {
 		// The call no longer runs on the handler's own goroutine, so
 		// net/http's recover — and ServeHTTP's — cannot see a panicking
@@ -333,26 +333,37 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, call func() 
 		var r result
 		defer func() {
 			if rec := recover(); rec != nil {
-				r = result{panicked: true, panicVal: rec, panicTrace: debug.Stack()}
+				r = result{panicked: &backendPanic{value: rec, stack: debug.Stack()}}
 			}
 			done <- r
+			if !settled.CompareAndSwap(false, true) && r.panicked != nil {
+				latePanic(*r.panicked)
+			}
 		}()
 		r.v, r.err = call()
 	}()
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	var gaveUp error
 	select {
 	case r := <-done:
-		if r.panicked {
-			panic(backendPanic{value: r.panicVal, stack: r.panicTrace})
+		if r.panicked != nil {
+			panic(*r.panicked)
 		}
 		return r.v, r.err
 	case <-ctx.Done():
-		var zero T
-		return zero, ctx.Err()
+		gaveUp = ctx.Err()
 	case <-timer.C:
-		var zero T
-		return zero, fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout)
+		gaveUp = fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout)
 	}
+	if !settled.CompareAndSwap(false, true) {
+		// The call returned at the last moment. A panic would go unnoticed
+		// if its result were left.
+		if r := <-done; r.panicked != nil {
+			panic(*r.panicked)
+		}
+	}
+	var zero T
+	return zero, gaveUp
 }
