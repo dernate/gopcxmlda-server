@@ -1,6 +1,7 @@
 package xmlda
 
 import (
+	"encoding/xml"
 	"strings"
 	"testing"
 	"time"
@@ -95,5 +96,23 @@ func TestWireTime_IsUTCMilliseconds(t *testing.T) {
 	}
 	if !strings.Contains(string(out), `Timestamp="2026-03-04T09:30:00.123Z"`) {
 		t.Fatalf("ItemValue did not emit a UTC millisecond timestamp: %s", out)
+	}
+}
+
+// TestReplyBase_BlankRevisedLocaleID: a blank attribute names the invariant
+// locale, and is not the same as none.
+func TestReplyBase_BlankRevisedLocaleID(t *testing.T) {
+	for _, want := range []ReplyBase{{}, {RevisedToInvariant: true}, {RevisedLocaleID: "de"}} {
+		raw, err := xml.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got ReplyBase
+		if err := xml.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.RevisedLocaleID != want.RevisedLocaleID || got.RevisedToInvariant != want.RevisedToInvariant {
+			t.Errorf("%s decoded as %+v, want %+v", raw, got, want)
+		}
 	}
 }

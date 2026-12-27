@@ -32,11 +32,13 @@ type opContext struct {
 // genuinely differs from rcvTime by the request's processing duration,
 // which is the only reason the specification carries both.
 func (h *Handler) replyBase(oc opContext, clientRequestHandle string, req localized) xmlda.ReplyBase {
+	revised := localeFor(req, oc.status.SupportedLocaleIDs)
 	return xmlda.ReplyBase{
 		RcvTime:             oc.rcvTime,
 		ReplyTime:           h.clk.Now(),
 		ClientRequestHandle: clientRequestHandle,
-		RevisedLocaleID:     localeFor(req, oc.status.SupportedLocaleIDs),
+		RevisedLocaleID:     revised,
+		RevisedToInvariant:  revisedToInvariant(req, revised, oc.status.SupportedLocaleIDs),
 		ServerState:         oc.status.State,
 	}
 }
@@ -58,6 +60,16 @@ func localeFor(req localized, supported []string) string {
 		return ""
 	}
 	return reviseLocale(id, supported)
+}
+
+// revisedToInvariant reports whether a client that requested another locale
+// gets the invariant one: "In all cases the server should set the
+// RevisedLocaleID … to indicate what locale was actually used if it differs
+// from the requested locale" (§2.4, p.11). revised is also empty if the
+// backend declares no locales at all; then there is nothing to say.
+func revisedToInvariant(req localized, revised string, supported []string) bool {
+	id, _ := req.RequestedLocaleID()
+	return id != "" && revised == "" && len(supported) > 0
 }
 
 // reviseLocale resolves the locale the server will actually report having

@@ -55,12 +55,14 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 		status = h.normalizeStatus(localized)
 	}
 
+	used := localeFor(req, status.SupportedLocaleIDs)
 	resp := xmlda.GetStatusResponse{
 		Result: xmlda.ReplyBase{
 			RcvTime:             oc.rcvTime,
 			ReplyTime:           h.clk.Now(),
 			ClientRequestHandle: req.ClientRequestHandle,
-			RevisedLocaleID:     localeFor(req, status.SupportedLocaleIDs),
+			RevisedLocaleID:     used,
+			RevisedToInvariant:  revisedToInvariant(req, used, status.SupportedLocaleIDs),
 			// The freshly-fetched status is authoritative for the state
 			// reported here, not the pre-decode one.
 			ServerState: status.State,

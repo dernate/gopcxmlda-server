@@ -144,6 +144,11 @@ type ReplyBase struct {
 	ClientRequestHandle string
 	// RevisedLocaleID reports the locale actually used by the server.
 	RevisedLocaleID string
+	// RevisedToInvariant says that RevisedLocaleID is there, but empty: the
+	// client requested another locale and got the invariant one, whose ID is
+	// the empty string (§2.4, p.11). An absent attribute would tell it that
+	// it got what it wanted.
+	RevisedToInvariant bool
 	// ServerState is the server's state at the time of the reply (required).
 	ServerState ServerState
 }
@@ -164,7 +169,7 @@ func (r ReplyBase) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if r.ClientRequestHandle != "" {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "ClientRequestHandle"}, Value: r.ClientRequestHandle})
 	}
-	if r.RevisedLocaleID != "" {
+	if r.RevisedLocaleID != "" || r.RevisedToInvariant {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "RevisedLocaleID"}, Value: r.RevisedLocaleID})
 	}
 	if r.ServerState != "" {
@@ -185,7 +190,7 @@ func (r *ReplyBase) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 		RcvTime             time.Time   `xml:"RcvTime,attr"`
 		ReplyTime           time.Time   `xml:"ReplyTime,attr"`
 		ClientRequestHandle string      `xml:"ClientRequestHandle,attr"`
-		RevisedLocaleID     string      `xml:"RevisedLocaleID,attr"`
+		RevisedLocaleID     *string     `xml:"RevisedLocaleID,attr"`
 		ServerState         ServerState `xml:"ServerState,attr"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
@@ -194,7 +199,10 @@ func (r *ReplyBase) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	r.RcvTime = shadow.RcvTime
 	r.ReplyTime = shadow.ReplyTime
 	r.ClientRequestHandle = shadow.ClientRequestHandle
-	r.RevisedLocaleID = shadow.RevisedLocaleID
+	r.RevisedLocaleID, r.RevisedToInvariant = "", false
+	if id := shadow.RevisedLocaleID; id != nil {
+		r.RevisedLocaleID, r.RevisedToInvariant = *id, *id == ""
+	}
 	r.ServerState = shadow.ServerState
 	return nil
 }

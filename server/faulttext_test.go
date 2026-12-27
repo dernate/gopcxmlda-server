@@ -406,3 +406,38 @@ func TestFaultText_StatesItsLanguage(t *testing.T) {
 		t.Errorf("without locales: %s", raw)
 	}
 }
+
+// TestRevisedLocaleID_InvariantIsNamed: with the invariant locale as the
+// default, a client whose locale is not supported got no RevisedLocaleID,
+// which means that it was. The ID of the invariant locale is the empty string
+// (§2.4, p.11), and that is what the attribute has to say.
+func TestRevisedLocaleID_InvariantIsNamed(t *testing.T) {
+	for _, tc := range []struct {
+		supported []string
+		attr      string
+		want      string // "" for no attribute
+	}{
+		{[]string{"", "en-US"}, `LocaleID="de-DE"`, `RevisedLocaleID=""`},
+		{[]string{"", "en-US"}, `LocaleID="en-US"`, `RevisedLocaleID="en-US"`},
+		{[]string{"", "en-US"}, `LocaleID=""`, ""},
+		{[]string{"", "en-US"}, "", ""},
+		{nil, `LocaleID="de-DE"`, ""},
+	} {
+		st := newTestStatus()
+		st.SetLocales(tc.supported)
+		r := newTestReader()
+		r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+		h := newTestHandler(t, backend.Backend{Status: st, Reader: r, Browser: &testBrowser{}}, Config{}, nil)
+		options := `<Options ` + tc.attr + `/>`
+		for op, body := range map[string]string{
+			"GetStatus": opElement("GetStatus", tc.attr, ""),
+			"Browse":    opElement("Browse", tc.attr, ""),
+			"Read":      opElement("Read", "", options+`<ItemList><Items ItemName="A"/></ItemList>`),
+		} {
+			raw := string(readBody(t, postSOAP(t, h, body)))
+			if n := strings.Count(raw, "RevisedLocaleID"); (n == 0) != (tc.want == "") || !strings.Contains(raw, tc.want) {
+				t.Errorf("%s with %q, supported %q: want %q in %s", op, tc.attr, tc.supported, tc.want, raw)
+			}
+		}
+	}
+}
