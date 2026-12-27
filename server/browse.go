@@ -184,7 +184,8 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 // toItemProperty converts a backend.Property, whose name hasPropertyName has
 // found to be one, to the wire xmlda.ItemProperty
 // shape, including its Value only when the request asked for property
-// values and the backend actually supplied one.
+// values, the backend actually supplied one, and the property's result code
+// allows it (hasUsableValue).
 func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.ItemProperty {
 	h.noteCode(p.ResultID)
 	name := p.QName()
@@ -208,8 +209,9 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 	// fails the whole document, which writeResponse can only report as a
 	// blanket E_FAIL fault — discarding every other item's data over one
 	// missing property value.
-	// A nil one is left out like that of an item (see xmlda.NewNil).
-	if includeValues && p.Value.IsValid() && !p.Value.IsNil() {
+	// A nil one is left out like that of an item (see xmlda.NewNil), and so
+	// is one next to a code that says it is of no use.
+	if includeValues && hasUsableValue(p.ResultID) && p.Value.IsValid() && !p.Value.IsNil() {
 		// The same treatment an item's value gets; see
 		// Handler.buildItemValue.
 		if err := checkEncodable(p.Value); err != nil {

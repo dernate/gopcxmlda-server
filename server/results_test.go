@@ -442,3 +442,58 @@ func TestWrongResultCount_IsReportedAlikeEverywhere(t *testing.T) {
 		}
 	})
 }
+
+// TestProperties_ValueOnlyWithAUsableOutcome: a property follows the rule for
+// items. With a code for a critical error, or one with neither prefix, which a
+// backend must not use (§3.1.9, p.38), nothing says that its value is useful, and
+// then the value is no reason for another code either.
+func TestProperties_ValueOnlyWithAUsableOutcome(t *testing.T) {
+	vendor := func(local string) xmlda.ErrorCode {
+		return xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:vendor", Local: local}}
+	}
+	for _, tc := range []struct {
+		code  xmlda.ErrorCode
+		value bool
+	}{
+		{xmlda.ErrorCode{}, true},
+		{xmlda.SuccessClamp, true},
+		{vendor("S_STALE"), true},
+		{xmlda.ErrAccessDenied, false},
+		{vendor("E_BROKEN"), false},
+		{vendor("JUNK"), false},
+	} {
+		props := []backend.Property{
+			{ID: xmlda.PropHighEU, Value: xmlda.NewFloat64(100), ResultID: tc.code},
+			{ID: xmlda.PropLowEU, Value: xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"}), ResultID: tc.code},
+		}
+		if !tc.value {
+			props = append(props, backend.Property{ID: xmlda.PropDescription, Value: xmlda.NewString("\x01"), ResultID: tc.code})
+		}
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+			Properties: &testProperties{props: map[backend.ItemRef][]backend.Property{{ItemName: "A"}: props}},
+			Browser: &testBrowser{result: backend.BrowseResult{Elements: []backend.BrowseElement{
+				{Name: "A", IsItem: true, Ref: &backend.ItemRef{ItemName: "A"}, Properties: props}}}},
+		}, Config{}, nil)
+		const all = `ReturnAllProperties="true" ReturnPropertyValues="true"`
+		got := map[string][]xmlda.ItemProperty{}
+		for _, l := range decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", all, `<ItemIDs ItemName="A"/>`))).PropertyLists {
+			got["GetProperties"] = l.Properties
+		}
+		for _, e := range decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(all))).Elements {
+			got["Browse"] = e.Properties
+		}
+		for _, op := range []string{"GetProperties", "Browse"} {
+			if len(got[op]) != len(props) {
+				t.Errorf("%s, %q: %d properties, want %d", op, tc.code.Local, len(got[op]), len(props))
+			}
+			for i, p := range got[op] {
+				if p.ResultID != tc.code {
+					t.Errorf("%s, %q: %v has the code %v", op, tc.code.Local, p.Name, p.ResultID)
+				}
+				if want := tc.value && i == 0; (p.Value != nil) != want {
+					t.Errorf("%s, %q: %v has a value: %v, want %v", op, tc.code.Local, p.Name, p.Value != nil, want)
+				}
+			}
+		}
+	}
+}

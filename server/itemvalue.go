@@ -11,15 +11,15 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// hasUsableValue reports whether an item carrying result code c may
+// hasUsableValue reports whether an item or a property with result code c may
 // still carry a value on the wire. True for the zero code (no abnormal
 // condition) and for every success-with-caveat "S_"-prefixed code, false
 // for critical "E_"-prefixed errors — §2.6's own distinction — and for a
 // code with neither prefix, which a backend must not use: nothing says that
 // its value is useful. isFailure in package subscription is the same rule.
 //
-// Used everywhere an item's outcome is turned into a wire ItemValue, so
-// Read, Write, Subscribe and SubscriptionPolledRefresh agree on it.
+// Used everywhere an outcome is turned into a wire ItemValue or ItemProperty,
+// so that all operations agree on it.
 func hasUsableValue(c xmlda.ErrorCode) bool {
 	return c.IsZero() || c.IsSuccess()
 }
