@@ -419,7 +419,9 @@ func TestSuspects_ReturnOfAStuckCallEndsTheWait(t *testing.T) {
 	eventually(t, 5*time.Second, "the return to be noticed", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.armed && !s.armedFor.After(fake.Now().Add(rate))
+		// armed alone may mean that the timer is still to be made, by a clock
+		// that has moved on by then.
+		return s.timer != nil && !s.armedFor.After(fake.Now().Add(rate))
 	})
 	fake.Advance(rate)
 	if code := conditions(t, m, h)["a"]; !code.IsZero() {
