@@ -52,6 +52,9 @@ type localized interface {
 
 // withLocale returns ctx for the backend calls made to answer req.
 func (oc opContext) withLocale(ctx context.Context, req localized) context.Context {
+	if id, ok := req.RequestedLocaleID(); ok {
+		ctx = backend.ContextWithRequestedLocale(ctx, id)
+	}
 	supported := oc.status.SupportedLocaleIDs
 	if len(supported) == 0 {
 		return ctx

@@ -87,6 +87,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"ReviseSamplingRates", testReviseSamplingRates},
 		{"WriteResultShape", testWriteResultShape},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity},
+		{"WriteInAnyLocale", testWriteInAnyLocale},
 		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
 		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel},
 		{"GetPropertiesResultShape", testGetPropertiesResultShape},
@@ -380,6 +381,42 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 		t.Log("NOTE: Write with Quality+Timestamp succeeded. Make sure all three were applied — " +
 			"applying the value and dropping the quality is a specification violation the server " +
 			"cannot detect.")
+	}
+}
+
+// testWriteInAnyLocale checks that a client whose locale the backend does not
+// know can still write what does not depend on one. "A server will return
+// E_BADTYPE errors ... if it does not support the locale specified" (§3.4.1,
+// p.53) is about "a floating-point value as a string formatted with the
+// client's default locale". Whether the backend reads such a string by the
+// right rules is not checked: the suite cannot know what it is to give.
+func testWriteInAnyLocale(t *testing.T, f Fixture) {
+	if f.Backend.Writer == nil {
+		t.Skip("Backend has no Writer")
+	}
+	if f.WritableItem == (backend.ItemRef{}) || !f.WriteValue.IsValid() {
+		t.Skip("Fixture.WritableItem/WriteValue not set")
+	}
+	st, err := f.Backend.Status.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	// As the server does it for a locale that no backend has.
+	const unknown = "x-none"
+	ctx := backend.ContextWithRequestedLocale(context.Background(), unknown)
+	if len(st.SupportedLocaleIDs) > 0 {
+		ctx = backend.ContextWithLocale(ctx, st.SupportedLocaleIDs[0])
+	}
+	got, err := f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
+	switch {
+	case err != nil:
+		t.Errorf("Write for a client that requested the locale %q returned a whole-operation error: %v. "+
+			"A string that cannot be read is that item's xmlda.ErrBadType.", unknown, err)
+	case len(got) != 1:
+		t.Errorf("Write returned %d results for 1 item", len(got))
+	case got[0].ResultID.IsError() && f.WriteValue.Type() != xmlda.TypeString:
+		t.Errorf("Write of a value that is no string gives %v for a client that requested the locale %q. "+
+			"Only strings depend on the locale.", got[0].ResultID, unknown)
 	}
 }
 

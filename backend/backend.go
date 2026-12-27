@@ -99,21 +99,25 @@ type StatusProvider interface {
 	GetStatus(ctx context.Context) (ServerStatus, error)
 }
 
-type localeKey struct{}
+type (
+	localeKey          struct{}
+	requestedLocaleKey struct{}
+)
 
 // LocaleFromContext returns the locale in which a client gets the result of
 // the backend call that ctx belongs to. It concerns texts such as a
 // description or StatusInfo, and "values of type 'string' (this is completely
-// server-specific)" (§2.4, p.10). A Writer that reads numbers from strings may
-// have to follow it as well (§3.4.1, p.53).
+// server-specific)" (§2.4, p.10). For the values a client writes it is the wrong
+// one, see RequestedLocaleFromContext.
 //
 // The ID is one of the ServerStatus.SupportedLocaleIDs in the spelling used
 // there, chosen for what the client asked for: the client is told that this is
 // the locale that was used. It may be "", the invariant locale, if that is one
 // of them.
 //
-// ok is false if there is no locale to follow, because the call is not made
-// for a client or the backend lists no locales. Use the default then.
+// ok is false if there is no locale to follow. Use the default then. That is so
+// if the call is not made for a client, if the backend lists no locales, and in
+// a GetStatus for a client that did not name one.
 //
 // All calls for a subscription, those of ReviseSamplingRates and WatchItems
 // included, have the locale of the Subscribe that created it.
@@ -126,6 +130,31 @@ func LocaleFromContext(ctx context.Context) (id string, ok bool) {
 // id. The server uses it for its calls, and a backend may in its tests.
 func ContextWithLocale(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, localeKey{}, id)
+}
+
+// RequestedLocaleFromContext returns the LocaleID of the client's request as it
+// is there, unchecked: it may be one that the backend does not support, or no
+// locale at all. ok is false if the client named none, which is not the same as
+// "", the invariant locale.
+//
+// It is for a Writer that reads numbers or dates from strings written in the
+// client's locale. LocaleFromContext does not tell which one that is: for a
+// request in "fr" to a backend with "en-US" and "de-DE" it has "en-US", and for
+// one in "de-AT" it has "de-DE". "A server will return E_BADTYPE errors if it
+// does not support localized conversions or if it does not support the locale
+// specified" (§3.4.1, p.53): so answer xmlda.ErrBadType for such a string if
+// the locale requested is not one whose rules the Writer knows, rather than
+// read "1,5" by those of another. Values that are no strings do not depend on
+// the locale and are to be written whatever it is.
+func RequestedLocaleFromContext(ctx context.Context) (id string, ok bool) {
+	id, ok = ctx.Value(requestedLocaleKey{}).(string)
+	return id, ok
+}
+
+// ContextWithRequestedLocale returns a copy of ctx for which
+// RequestedLocaleFromContext returns id, like ContextWithLocale.
+func ContextWithRequestedLocale(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestedLocaleKey{}, id)
 }
 
 // ReadRequestItem is one requested item for Reader.Read.

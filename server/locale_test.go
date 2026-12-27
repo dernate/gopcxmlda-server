@@ -20,6 +20,8 @@ type localeSeer struct {
 	backend.Backend
 	mu   sync.Mutex
 	seen []string
+	// requested are the locales that the clients named.
+	requested []string
 }
 
 func (b *localeSeer) note(ctx context.Context, op string) {
@@ -27,6 +29,11 @@ func (b *localeSeer) note(ctx context.Context, op string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.seen = append(b.seen, fmt.Sprintf("%s %q %v", op, id, ok))
+	if req, ok := backend.RequestedLocaleFromContext(ctx); ok {
+		b.requested = append(b.requested, req)
+	} else {
+		b.requested = append(b.requested, "none")
+	}
 }
 
 // take returns the distinct calls since the last time, sorted.
@@ -34,7 +41,7 @@ func (b *localeSeer) take() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	seen := b.seen
-	b.seen = nil
+	b.seen, b.requested = nil, nil
 	slices.Sort(seen)
 	return slices.Compact(seen)
 }
@@ -188,6 +195,68 @@ func TestErrorText_UnknownLocaleIsUndetermined(t *testing.T) {
 		} {
 			if raw := readBody(t, postSOAP(t, h, opElement("Read", "", body))); !strings.Contains(raw, want+"E_") {
 				t.Errorf("%s: want a text with %q in %s", name, want, raw)
+			}
+		}
+	}
+}
+
+// TestLocale_RequestedReachesTheBackend: "A server that supports locale
+// specific conversions should check the LocaleID specified in the request", and
+// answers E_BADTYPE "if it does not support the locale specified" (§3.4.1,
+// p.53). The locale the reply is in, which a server chooses, hides that.
+func TestLocale_RequestedReachesTheBackend(t *testing.T) {
+	for attr, want := range map[string]string{
+		`LocaleID="fr"`:    "fr",
+		`LocaleID="de-AT"`: "de-AT",
+		`LocaleID="de-de"`: "de-de",
+		`LocaleID=""`:      "",
+		``:                 "none",
+	} {
+		for _, supported := range [][]string{{"en-US", "de-DE"}, nil} {
+			st, r, clk := newTestStatus(), newTestReader(), clocktest.New(testEpoch)
+			st.SetLocales(supported)
+			ref := backend.ItemRef{ItemName: "A"}
+			r.Set(ref, xmlda.NewInt32(1))
+			seer := &localeSeer{Backend: backend.Backend{Status: st, Reader: r, Writer: echoWriter{}, Browser: &testBrowser{},
+				Properties: &testProperties{props: map[backend.ItemRef][]backend.Property{ref: nil}}}}
+			be := backend.Backend{Status: seer, Reader: watchingSeer{seer}, Writer: seer, Browser: seer, Properties: seer}
+			h := newTestHandler(t, be, Config{ReapInterval: time.Hour, StatusCacheTTL: time.Hour}, clk)
+			postSOAP(t, h, opElement("Read", "", "")) // fetches the status
+			seer.take()
+			check := func(op string, atLeast int) {
+				t.Helper()
+				seer.mu.Lock()
+				got := slices.Clone(seer.requested)
+				seer.mu.Unlock()
+				seer.take()
+				if len(got) < atLeast || slices.ContainsFunc(got, func(id string) bool { return id != want }) {
+					t.Errorf("%s with %q and %q supported: the backend saw %q, want %q", op, attr, supported, got, want)
+				}
+			}
+			options, list := `<Options `+attr+`/>`, `<ItemList><Items ItemName="A"/></ItemList>`
+			for op, body := range map[string]string{
+				"Read":          opElement("Read", "", options+list),
+				"Write":         opElement("Write", `ReturnValuesOnReply="true"`, options+`<ItemList>`+writeItem("A", intValue)+`</ItemList>`),
+				"Browse":        opElement("Browse", attr, ""),
+				"GetProperties": opElement("GetProperties", attr+` ReturnAllProperties="true"`, `<ItemIDs ItemName="A"/>`),
+			} {
+				postSOAP(t, h, body)
+				check(op, 1)
+			}
+			postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, options+list))
+			check("Subscribe", 3)
+			clk.Advance(3 * time.Second)
+			check("a poll", 1)
+			if want == "fr" && supported != nil {
+				seer.take()
+				h.cfg.StatusCacheTTL = 0
+				postSOAP(t, h, opElement("GetStatus", attr, ""))
+				seer.mu.Lock()
+				got := slices.Clone(seer.requested)
+				seer.mu.Unlock()
+				if !slices.Equal(got, []string{"none", "fr"}) {
+					t.Errorf("GetStatus: the backend saw %q, want the server's own question and the client's", got)
+				}
 			}
 		}
 	}

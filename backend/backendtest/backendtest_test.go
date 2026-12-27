@@ -2,6 +2,7 @@ package backendtest
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -471,6 +472,67 @@ func (b localeBackend) Read(ctx context.Context, items []backend.ReadRequestItem
 		return nil, err
 	}
 	return goodReader{}.Read(ctx, items)
+}
+
+type writerFunc func(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error)
+
+func (f writerFunc) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	return f(ctx, items)
+}
+
+// TestSuite_ChecksWritesInAnyLocale: only a string depends on the locale of
+// the client that writes it (§3.4.1, p.53).
+func TestSuite_ChecksWritesInAnyLocale(t *testing.T) {
+	known := func(ctx context.Context) bool {
+		id, ok := backend.RequestedLocaleFromContext(ctx)
+		return !ok || id == "en"
+	}
+	for name, tc := range map[string]struct {
+		value xmlda.Value
+		code  func(ctx context.Context, v xmlda.Value) (xmlda.ErrorCode, error)
+		fails bool
+	}{
+		"refuses strings only": {xmlda.NewFloat64(1.5), func(ctx context.Context, v xmlda.Value) (xmlda.ErrorCode, error) {
+			if v.Type() == xmlda.TypeString && !known(ctx) {
+				return xmlda.ErrBadType, nil
+			}
+			return xmlda.ErrorCode{}, nil
+		}, false},
+		"refuses a string": {xmlda.NewString("1,5"), func(ctx context.Context, _ xmlda.Value) (xmlda.ErrorCode, error) {
+			if !known(ctx) {
+				return xmlda.ErrBadType, nil
+			}
+			return xmlda.ErrorCode{}, nil
+		}, false},
+		"refuses everything": {xmlda.NewFloat64(1.5), func(ctx context.Context, _ xmlda.Value) (xmlda.ErrorCode, error) {
+			if !known(ctx) {
+				return xmlda.ErrBadType, nil
+			}
+			return xmlda.ErrorCode{}, nil
+		}, true},
+		"fails the operation": {xmlda.NewFloat64(1.5), func(ctx context.Context, _ xmlda.Value) (xmlda.ErrorCode, error) {
+			if !known(ctx) {
+				return xmlda.ErrorCode{}, errors.New("unknown locale")
+			}
+			return xmlda.ErrorCode{}, nil
+		}, true},
+	} {
+		f := fixtureFor(goodReader{})
+		f.WritableItem, f.WriteValue = f.ReadableItem, tc.value
+		f.Backend.Writer = writerFunc(func(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+			out := make([]backend.Result[backend.WriteOutcome], len(items))
+			for i, it := range items {
+				var err error
+				if out[i].ResultID, err = tc.code(ctx, it.Value); err != nil {
+					return nil, err
+				}
+			}
+			return out, nil
+		})
+		if failed := runCapturing(t, name, testWriteInAnyLocale, f); failed != tc.fails {
+			t.Errorf("%s: failed = %v, want %v", name, failed, tc.fails)
+		}
+	}
 }
 
 func TestSuite_ChecksLocales(t *testing.T) {
