@@ -302,6 +302,10 @@ func (p Property) QName() xmlda.QName {
 // the per-ITEM condition (e.g. E_UNKNOWNITEMNAME ⇒ no properties at
 // all); each Property's own ResultID is a per-PROPERTY condition (e.g.
 // E_INVALIDPID for one unrecognized property among several valid ones).
+//
+// The server itself asks for highEU and lowEU of an item that a client
+// subscribes to with a Deadband, which is "the percentage of full engineering
+// unit range" (§3.5.1, p.57). For an item without both it reports every change.
 type PropertyReader interface {
 	GetProperties(ctx context.Context, reqs []PropertyRequest) ([]Result[[]Property], error)
 }
@@ -313,7 +317,10 @@ type WatchRequest struct {
 	// SamplingRateReviser had its say: no more than one change per interval
 	// is of interest. It is never zero.
 	RequestedSamplingRate time.Duration
-	// Deadband is 0-100%, meaningful only for analog/array types.
+	// Deadband is 0-100, in percent of the item's engineering unit range,
+	// and meaningful only for numbers and arrays of them. The server applies
+	// it to the events itself if it can, see PropertyReader. The backend may
+	// do so before, to send fewer of them.
 	Deadband float64
 }
 

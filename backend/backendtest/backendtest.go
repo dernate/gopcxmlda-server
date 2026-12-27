@@ -92,6 +92,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"GetPropertiesResultShape", testGetPropertiesResultShape},
 		{"GetPropertiesByName", testGetPropertiesByName},
 		{"BrowsePropertiesByName", testBrowsePropertiesByName},
+		{"EngineeringUnitRange", testEURange},
 		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone},
 		{"WatchEventsStandForThemselves", testWatchEvents},
 	} {
@@ -697,6 +698,38 @@ func levelOf(f Fixture, ref backend.ItemRef) (level backend.ItemRef, ok bool) {
 }
 
 // testBrowsePropertiesByName is testGetPropertiesByName for Browse.
+// testEURange checks highEU and lowEU of an item that has them: the server
+// measures a Deadband against the range between them, and reports every change
+// if it cannot.
+func testEURange(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("no PropertyReader")
+	}
+	high, low := backend.Property{ID: xmlda.PropHighEU}.QName(), backend.Property{ID: xmlda.PropLowEU}.QName()
+	res, err := f.Backend.Properties.GetProperties(context.Background(),
+		[]backend.PropertyRequest{{Ref: f.ReadableItem, Names: []xmlda.QName{high, low}, IncludeValues: true}})
+	if err != nil || len(res) != 1 {
+		return // GetPropertiesResultShape is about that
+	}
+	limits := map[xmlda.QName]float64{}
+	for _, p := range res[0].Value {
+		if name := p.QName(); (name == high || name == low) && !p.ResultID.IsError() {
+			v, ok := p.Value.NumericAsFloat64()
+			if !ok {
+				t.Errorf("the property %s is no number", name.Local)
+				return
+			}
+			limits[name] = v
+		}
+	}
+	switch {
+	case len(limits) == 1:
+		t.Error("the item has only one of the properties highEU and lowEU. There is no range then, and a client's Deadband is ignored.")
+	case len(limits) == 2 && !(limits[high] > limits[low]):
+		t.Errorf("highEU is %v and lowEU is %v, which is no range; a client's Deadband is ignored", limits[high], limits[low])
+	}
+}
+
 func testBrowsePropertiesByName(t *testing.T, f Fixture) {
 	if f.Backend.Browser == nil {
 		t.Skip("Backend has no Browser")

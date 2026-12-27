@@ -68,7 +68,7 @@ func TestPolledRefreshFunc_PutsBackWhatIsNotDelivered(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, fake, metrics := newFakeReader(), clocktest.New(testEpoch), &dropCounter{Metrics: telemetry.NoopMetrics()}
 			tc.cfg.ReapInterval = time.Hour
-			m := NewManager(backend.Backend{Reader: r}, fake, nil, metrics, tc.cfg)
+			m := NewManager(backend.Backend{Reader: r, Properties: euRange(100)}, fake, nil, metrics, tc.cfg)
 			t.Cleanup(func() { shutdownManager(t, m) })
 			create := func(name string, buffering bool) Handle {
 				r.Set(backend.ItemRef{ItemName: name}, xmlda.NewInt32(0))
@@ -186,9 +186,9 @@ func TestReduce_ToTheLatest(t *testing.T) {
 // a value from a ReturnAllItems refresh, a deadband is measured from it,
 // beginning with what the item came to during the delivery.
 func TestPolledRefreshFunc_DeliveredValueIsTheNewReference(t *testing.T) {
-	for during, want := range map[int32]int{94: 1, 97: 0} { // 94 is within 10 % of 100, but not of the 105 sent
+	for during, want := range map[int32]int{94: 1, 97: 0} { // 94 is within 10 of 100, but not of the 105 sent
 		r, fake := newFakeReader(), clocktest.New(testEpoch)
-		m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+		m := newRangedManager(r, fake, Config{ReapInterval: time.Hour})
 		ref := backend.ItemRef{ItemName: "it"}
 		set := func(v int32) { r.Set(ref, xmlda.NewInt32(v)); fake.Advance(time.Second) }
 		r.Set(ref, xmlda.NewInt32(100))

@@ -72,8 +72,7 @@ func (it *modelItem) observe(s modelState) {
 	}
 	changed := prev.code != s.code || it.ref.bad != s.bad
 	if !changed && it.ref.val != s.val {
-		moved := math.Abs(float64(s.val-it.ref.val)) / math.Abs(float64(it.ref.val)) * 100
-		changed = it.ref.val == 0 || moved >= it.deadband
+		changed = math.Abs(float64(s.val-it.ref.val)) >= it.deadband // of a range of 100
 	}
 	if changed {
 		it.ref = s
@@ -174,7 +173,7 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 	rng, clk := rand.New(rand.NewSource(seed)), clocktest.New(testEpoch)
 	r := &modelReader{items: map[string]modelState{}, clk: clk}
 	pusher := &modelPusher{modelReader: r}
-	be := backend.Backend{Reader: r}
+	be := backend.Backend{Reader: r, Properties: euRange(100)}
 	if push {
 		be.Reader = pusher
 	}
@@ -210,7 +209,7 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 	}
 
 	// change moves some items and has the engine see it. Values walk by up
-	// to 12 %, so that deadbands suppress some of the steps.
+	// to 12, so that deadbands suppress some of the steps.
 	change := func() {
 		var moved []*modelItem
 		r.mu.Lock()

@@ -45,7 +45,7 @@ const (
 	// MiB, not counting what the backend itself keeps for each.
 	minPollCalls = 4096
 	// maxCreateCalls is the limit on Subscribe's own reads, and once more on
-	// the optional calls it can do without (ReviseSamplingRates,
+	// the optional calls it can do without (ReviseSamplingRates, GetProperties,
 	// WatchItems). They are separate so that none of these uses up what
 	// another one needs.
 	maxCreateCalls = 1024

@@ -531,3 +531,38 @@ func TestSuite_ChecksLocales(t *testing.T) {
 		}
 	}
 }
+
+// fixedProperties answers every request with the same properties.
+type fixedProperties []backend.Property
+
+func (p fixedProperties) GetProperties(_ context.Context, reqs []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+	out := make([]backend.Result[[]backend.Property], len(reqs))
+	for i := range out {
+		out[i].Value = p
+	}
+	return out, nil
+}
+
+func TestSuite_ChecksTheEngineeringUnitRange(t *testing.T) {
+	high := func(v xmlda.Value) backend.Property { return backend.Property{ID: xmlda.PropHighEU, Value: v} }
+	low := func(v xmlda.Value) backend.Property { return backend.Property{ID: xmlda.PropLowEU, Value: v} }
+	for name, tc := range map[string]struct {
+		props fixedProperties
+		fails bool
+	}{
+		"none":     {nil, false},
+		"invalid":  {fixedProperties{{ID: xmlda.PropHighEU, ResultID: xmlda.ErrInvalidPID}, {ID: xmlda.PropLowEU, ResultID: xmlda.ErrInvalidPID}}, false},
+		"a range":  {fixedProperties{high(xmlda.NewFloat64(5)), low(xmlda.NewFloat64(-5))}, false},
+		"integers": {fixedProperties{high(xmlda.NewInt32(5)), low(xmlda.NewInt32(-5))}, false},
+		"one only": {fixedProperties{high(xmlda.NewFloat64(5))}, true},
+		"swapped":  {fixedProperties{high(xmlda.NewFloat64(-5)), low(xmlda.NewFloat64(5))}, true},
+		"empty":    {fixedProperties{high(xmlda.NewFloat64(5)), low(xmlda.NewFloat64(5))}, true},
+		"strings":  {fixedProperties{high(xmlda.NewString("5")), low(xmlda.NewString("0"))}, true},
+	} {
+		f := fixtureFor(goodReader{})
+		f.Backend.Properties = tc.props
+		if failed := runCapturing(t, "range", testEURange, f); failed != tc.fails {
+			t.Errorf("%s: the suite failed: %v, want %v", name, failed, tc.fails)
+		}
+	}
+}

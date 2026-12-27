@@ -231,7 +231,7 @@ type Manager struct {
 	pollSem, testSem, retrySem, lentSem chan struct{}
 	// pollGate, createGate and optionalGate are the hard limits on calls
 	// inside the backend: for polls, for Subscribe's reads, and for
-	// ReviseSamplingRates and WatchItems.
+	// ReviseSamplingRates, GetProperties and WatchItems.
 	pollGate, createGate, optionalGate *callGate
 
 	// budget bounds buffered samples across every subscription
@@ -282,7 +282,7 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 	}
 	m.pollGate = gate("polls", max(minPollCalls, callsPerPollSlot*cfg.MaxConcurrentPolls))
 	m.createGate = gate("Subscribe reads", maxCreateCalls)
-	m.optionalGate = gate("Subscribe rates and watches", maxCreateCalls)
+	m.optionalGate = gate("Subscribe rates, ranges and watches", maxCreateCalls)
 	m.startReaper()
 	return m
 }
@@ -315,7 +315,8 @@ type itemState struct {
 	ref                 backend.ItemRef
 	clientItemHandle    string
 	revisedSamplingRate time.Duration
-	deadband            float64 // 0-100%, analog/array types only
+	deadband            float64 // as requested, in percent
+	band                float64 // deadband in the units of the value, see Manager.deadbands
 	enableBuffering     bool
 	// reqType is the client's requested value type, carried through
 	// untouched so every result can report it back to the server layer,

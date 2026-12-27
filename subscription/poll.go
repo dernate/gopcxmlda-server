@@ -498,15 +498,6 @@ func (m *Manager) applyPoll(s *subState, items []*itemState, results []backend.R
 // polls is reported once, not on every tick; recovery back to a zero
 // resultID always counts as a change, since the client must learn the
 // item is healthy again.
-//
-// Deadband here is a best-effort approximation: the specification's
-// percentage-of-engineering-range definition needs the item's EU range
-// (highEU/lowEU), which is a property this layer does not have access
-// to — so, when a deadband is set and both the previous and new values
-// are numeric, this compares percentage change relative to the previous
-// value instead of the item's EU range. Documented as an accepted
-// simplification (deadband/buffering are explicitly "soft negotiated
-// behaviors" per docs/architecture/subscription-model.md), not a bug.
 func applyUpdate(it *itemState, sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget) bool {
 	return applyUpdateMetered(it, sample, resultID, diagnosticInfo, maxBuffer, budget, nil)
 }
@@ -554,15 +545,15 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		// out of one, which the client must be told about even when the
 		// value itself compares equal.
 		changed = resultID != it.lastResultID || !it.haveLast ||
-			sampleChanged(it.last, sample, it.deadband)
+			sampleChanged(it.last, sample, it.band)
 		if changed {
 			// it.last is the last value REPORTED to the client, not the
 			// last value read — that is what a deadband is defined
 			// against. Advancing it on a suppressed reading turned the
-			// deadband into a rate-of-change filter: with a 10% deadband
-			// and 5%-per-poll drift, every single step compares against
+			// deadband into a rate-of-change filter: with a drift of half
+			// the band per poll, every single step compares against
 			// the previous reading, stays under the band, and the value
-			// walks from 100 to 200 without the client ever being told.
+			// walks any distance without the client ever being told.
 			//
 			// With no deadband this is behaviorally identical to the
 			// unconditional assignment, since "unchanged" then means the
@@ -626,7 +617,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 // values are not both numeric arrays, or their lengths differ, in which
 // case a changed shape is a change in its own right and the caller's
 // ordinary comparison decides.
-func arrayExceedsDeadband(prev, next xmlda.Value, deadbandPct float64) (changed, applicable bool) {
+func arrayExceedsDeadband(prev, next xmlda.Value, band float64) (changed, applicable bool) {
 	pa, err := prev.Array()
 	if err != nil {
 		return false, false
@@ -644,7 +635,7 @@ func arrayExceedsDeadband(prev, next xmlda.Value, deadbandPct float64) (changed,
 		return false, false
 	}
 	for i := range pv {
-		if scalarExceedsDeadband(pv[i], nv[i], deadbandPct) {
+		if scalarExceedsDeadband(pv[i], nv[i], band) {
 			return true, true
 		}
 	}
@@ -653,32 +644,26 @@ func arrayExceedsDeadband(prev, next xmlda.Value, deadbandPct float64) (changed,
 
 // scalarExceedsDeadband is the single-value deadband rule, shared by the
 // scalar and the element-wise array comparison so the two can never
-// disagree.
-func scalarExceedsDeadband(pf, nf, deadbandPct float64) bool {
+// disagree: "'Uninteresting' value changes are those which are less than the
+// Deadband" (§2.5.3, p.17).
+//
+// NaN compares false against everything, so it cannot take part in that. A
+// transition into or out of it is a change, two in a row are none.
+func scalarExceedsDeadband(pf, nf, band float64) bool {
 	pNaN, nNaN := math.IsNaN(pf), math.IsNaN(nf)
 	if pNaN || nNaN {
 		return pNaN != nNaN
 	}
-	if pf == nf {
-		return false
-	}
-	if pf != 0 {
-		delta := (nf - pf) / pf * 100
-		if delta < 0 {
-			delta = -delta
-		}
-		return delta >= deadbandPct
-	}
-	return true // previous was exactly zero: any change is significant
+	return pf != nf && math.Abs(nf-pf) >= band
 }
 
 // sampleChanged reports whether next differs meaningfully from prev: any
-// quality change always counts; a numeric value change counts if it
-// exceeds deadbandPct percent of the previous value (or unconditionally,
-// if deadbandPct is 0 or either value is non-numeric). A value that is not
+// quality change always counts; a change of a numeric value counts if it is no
+// smaller than band, which is in the units of the value; any other one counts,
+// as all do if band is 0. A value that is not
 // sent because of its quality is no value for the client, so what it is does
 // not count.
-func sampleChanged(prev, next backend.ItemSample, deadbandPct float64) bool {
+func sampleChanged(prev, next backend.ItemSample, band float64) bool {
 	if prev.Quality.QualityField() != next.Quality.QualityField() ||
 		prev.Quality.LimitField() != next.Quality.LimitField() ||
 		prev.Quality.VendorField() != next.Quality.VendorField() {
@@ -687,43 +672,19 @@ func sampleChanged(prev, next backend.ItemSample, deadbandPct float64) bool {
 	if sent := valueIsSent(next); !sent || !valueIsSent(prev) {
 		return sent != valueIsSent(prev)
 	}
-	if deadbandPct > 0 {
+	if band > 0 {
 		// §3.5.1: "The deadband will also apply to array types. The entire
 		// array is returned if any array element exceeds the deadband
 		// threshold." Falling through to a plain equality comparison for
 		// arrays meant a deadbanded client got every single element change
 		// — the exact flood it had asked the server to suppress.
-		if changed, ok := arrayExceedsDeadband(prev.Value, next.Value, deadbandPct); ok {
+		if changed, ok := arrayExceedsDeadband(prev.Value, next.Value, band); ok {
 			return changed
 		}
 		pf, pok := prev.Value.NumericAsFloat64()
 		nf, nok := next.Value.NumericAsFloat64()
 		if pok && nok {
-			pNaN, nNaN := math.IsNaN(pf), math.IsNaN(nf)
-			if pNaN || nNaN {
-				// NaN compares false against every operation below
-				// (IEEE-754), so it can't take part in a percentage
-				// comparison — without this, a transition into or out of
-				// NaN (e.g. a sensor fault clearing) silently computed a
-				// NaN delta, which "delta >= deadbandPct" then always
-				// reported as unchanged, permanently hiding that
-				// transition from a deadbanded client. Treat any
-				// transition into/out of NaN as significant, and two
-				// consecutive NaN readings as unchanged (avoiding a
-				// notification storm while the value stays invalid).
-				return pNaN != nNaN
-			}
-			if pf == nf {
-				return false
-			}
-			if pf != 0 {
-				delta := (nf - pf) / pf * 100
-				if delta < 0 {
-					delta = -delta
-				}
-				return delta >= deadbandPct
-			}
-			return true // previous was exactly zero: any change is significant
+			return scalarExceedsDeadband(pf, nf, band)
 		}
 	}
 	return !prev.Value.Equal(next.Value)

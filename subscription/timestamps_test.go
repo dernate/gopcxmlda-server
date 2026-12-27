@@ -185,14 +185,14 @@ func TestPolledRefresh_ReturnAllItemsIsCurrent(t *testing.T) {
 		{name: "within the deadband", deadband: 10, samples: []float64{104, 108}, want: "108, t2", next: 109},
 		{name: "within the deadband, buffered", be: true, deadband: 10, samples: []float64{120, 125}, want: "120, t1; 125, t2", next: 126},
 		// The value returned is what the next deadband comparison starts
-		// from: 118 is 9 % away from the 108 the client has, 120 is 11 %.
-		{name: "deadband counts from the value returned", deadband: 10, samples: []float64{108}, want: "108, t1", next: 118},
+		// from: 117 is 9 away from the 108 the client has, 120 is 12.
+		{name: "deadband counts from the value returned", deadband: 10, samples: []float64{108}, want: "108, t1", next: 117},
 		{name: "deadband exceeded from the value returned", deadband: 10, samples: []float64{108}, want: "108, t1", next: 120, wantNext: "120, t2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := clocktest.New(testEpoch)
 			dev := &deviceReader{clk: fake, v: 100}
-			m := newTestManager(dev, fake, Config{ReapInterval: time.Hour})
+			m := newRangedManager(dev, fake, Config{ReapInterval: time.Hour})
 			defer shutdownManager(t, m)
 			res, err := m.Create(context.Background(), CreateRequest{Items: []CreateItemRequest{{
 				Ref: tableRef, RequestedSamplingRate: time.Second, EnableBuffering: tc.be, Deadband: tc.deadband,

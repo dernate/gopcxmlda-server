@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -40,8 +41,10 @@ type CreateItemRequest struct {
 	// practical rate" (§2.5.3, p.15), which is a rate of 0 on the wire.
 	// RequestedSamplingRate is ignored then.
 	FastestSamplingRate bool
-	Deadband            float64 // 0-100%, analog/array types only
-	EnableBuffering     bool
+	// Deadband is 0-100, in percent of the item's engineering unit range,
+	// see Manager.deadbands.
+	Deadband        float64
+	EnableBuffering bool
 	// ReqType is the client's requested value type for this item
 	// (§3.1.3's hierarchical ReqType, which SubscribeRequestItemList and
 	// SubscribeRequestItem both carry). This engine stores it and hands
@@ -138,6 +141,8 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 
 	rates := m.negotiateSamplingRates(ctx, req.Items)
 
+	bands := m.deadbands(ctx, req.Items, results)
+
 	var items []*itemState
 	out := CreateResult{Items: make([]CreateItemResult, len(req.Items))}
 	for i, it := range req.Items {
@@ -174,6 +179,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				clientItemHandle:    it.ClientItemHandle,
 				revisedSamplingRate: rate,
 				deadband:            it.Deadband,
+				band:                bands[i],
 				enableBuffering:     it.EnableBuffering,
 				reqType:             it.ReqType,
 				haveLast:            true,
@@ -360,4 +366,61 @@ func (m *Manager) reviseSamplingRates(ctx context.Context, items []CreateItemReq
 		return nil
 	}
 	return rates
+}
+
+// deadbands returns for each item how far its value has to move to be of
+// interest, in the units of the value: Deadband is "the percentage of full
+// engineering unit range of an item's value" (§3.5.1, p.57). It is 0, for any
+// change, where no deadband is asked for or the range is not known. The
+// specification has no other measure to take in that case, and a change too
+// many does less harm than one the client never hears of.
+//
+// The range is that of the properties highEU and lowEU (§3.1.10, p.41). They
+// are asked for once, so a later change of the range does not count.
+func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read []backend.Result[backend.ItemSample]) []float64 {
+	bands := make([]float64, len(items))
+	if m.backend.Properties == nil {
+		return bands
+	}
+	high, low := xmlda.QName{Space: xmlda.Namespace, Local: "highEU"}, xmlda.QName{Space: xmlda.Namespace, Local: "lowEU"}
+	var asked []int
+	var askedItems []CreateItemRequest
+	var reqs []backend.PropertyRequest
+	for i, it := range items {
+		if it.Deadband > 0 && !read[i].ResultID.IsError() {
+			asked, askedItems = append(asked, i), append(askedItems, it)
+			reqs = append(reqs, backend.PropertyRequest{Ref: it.Ref, Names: []xmlda.QName{high, low}, IncludeValues: true})
+		}
+	}
+	if len(asked) == 0 {
+		return bands
+	}
+	results, err := createCall(ctx, m, newCallKey("GetProperties", askedItems), m.optionalGate,
+		func(ctx context.Context) ([]backend.Result[[]backend.Property], error) {
+			return m.backend.Properties.GetProperties(ctx, reqs)
+		})
+	switch {
+	case err != nil:
+		m.log.Warn("subscription: GetProperties for the engineering unit ranges failed, ignoring the deadbands",
+			"error", err.Error())
+		return bands
+	case len(results) != len(reqs):
+		m.log.Warn("subscription: GetProperties returned the wrong number of results, ignoring the deadbands",
+			"requested", len(reqs), "returned", len(results))
+		return bands
+	}
+	for n, i := range asked {
+		limits := map[xmlda.QName]float64{}
+		for _, p := range results[n].Value {
+			if name := p.QName(); (name == high || name == low) && !p.ResultID.IsError() {
+				if v, ok := p.Value.NumericAsFloat64(); ok {
+					limits[name] = v
+				}
+			}
+		}
+		if size := limits[high] - limits[low]; len(limits) == 2 && size > 0 && !math.IsInf(size, 0) {
+			bands[i] = items[i].Deadband / 100 * size
+		}
+	}
+	return bands
 }
