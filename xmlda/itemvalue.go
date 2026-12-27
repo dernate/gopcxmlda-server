@@ -442,7 +442,7 @@ func valueTypeFromQualifier(qn QName, qualifierRaw string, attrs []xml.Attr) []x
 	if _, typed := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "type"}); typed {
 		return attrs
 	}
-	if _, ok := scalarTypesByQName[qn]; !ok {
+	if _, ok := standardType(scalarTypesByQName, qn); !ok {
 		return attrs
 	}
 	return append(slices.Clone(attrs), xml.Attr{

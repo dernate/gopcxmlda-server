@@ -248,6 +248,12 @@ type Value struct {
 	scalar   any
 	array    Array
 	raw      RawValue
+	// longNamespaceOK says that v was decoded with a namespace name beyond
+	// DefaultMaxNamespaceLength, as its type or in its content. It is
+	// possible text then: encoding/xml refuses characters that XML does not
+	// have, also as references. All values of a request can share one name of
+	// megabytes, and reading it for each of them took minutes.
+	longNamespaceOK bool
 }
 
 // Kind reports which shape v holds.
@@ -471,10 +477,10 @@ func decodeNilKind(typeName QName) (Kind, ScalarType) {
 	if typeName == (QName{XSDNamespace, "anyType"}) {
 		return KindUnknown, TypeAnyType // as for a nil without a type
 	}
-	if et, ok := arrayElemTypesByQName[typeName]; ok {
+	if et, ok := standardType(arrayElemTypesByQName, typeName); ok {
 		return KindArray, et
 	}
-	if st, ok := scalarTypesByQName[typeName]; ok {
+	if st, ok := standardType(scalarTypesByQName, typeName); ok {
 		return KindScalar, st
 	}
 	if typeName == qualityTypeName {
@@ -2032,6 +2038,17 @@ func (v Value) marshalArray(e *xml.Encoder, start xml.StartElement) error {
 	return e.EncodeToken(start.End())
 }
 
+// standardType looks qn up in one of the maps below. Doing that directly
+// reads all of its namespace name, which a client chooses, for every value.
+func standardType(types map[QName]ScalarType, qn QName) (ScalarType, bool) {
+	if len(qn.Space) > max(len(XSDNamespace), len(Namespace)) {
+		return "", false
+	}
+	steps(len(qn.Space))
+	t, ok := types[qn]
+	return t, ok
+}
+
 // scalarTypesByQName maps a standard XSD scalar xsi:type QName to its
 // ScalarType.
 var scalarTypesByQName = map[QName]ScalarType{
@@ -2109,6 +2126,9 @@ func (v *Value) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 // and anything that failed before that is finished off with d.Skip().
 func (v *Value) unmarshalXML(d *xml.Decoder, start xml.StartElement, depth int) error {
 	consumed, err := v.decodeElement(d, start, depth)
+	if qn, _ := v.scalar.(QName); max(len(v.typeName.Space), len(qn.Space)) > DefaultMaxNamespaceLength {
+		v.longNamespaceOK = true
+	}
 	if err == nil && depth == 0 {
 		// Whatever is accepted here may be stored and sent to other
 		// clients, so it has to be possible to send it.
@@ -2167,10 +2187,10 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 		return true, d.Skip()
 	}
 
-	if st, ok := scalarTypesByQName[tn]; ok {
+	if st, ok := standardType(scalarTypesByQName, tn); ok {
 		return v.decodeScalar(d, start, st, tn)
 	}
-	if et, ok := arrayElemTypesByQName[tn]; ok {
+	if et, ok := standardType(arrayElemTypesByQName, tn); ok {
 		return v.decodeArray(d, et, tn, depth)
 	}
 	if tn == qualityTypeName {

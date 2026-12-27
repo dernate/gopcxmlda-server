@@ -26,7 +26,7 @@ func (v Value) CheckEncodable() error {
 	if !v.IsValid() {
 		return errors.New("xmlda: the value was never constructed and has no type")
 	}
-	if !isNCName(v.typeName.Local) || v.typeName.Space == xmlnsNamespace || !ValidText(v.typeName.Space) {
+	if !isNCName(v.typeName.Local) || !v.possibleNamespace(v.typeName.Space) {
 		return fmt.Errorf("xmlda: %s is not a possible name of a type", v.typeName)
 	}
 	if v.isNil {
@@ -35,6 +35,12 @@ func (v Value) CheckEncodable() error {
 	reason := ""
 	switch v.kind {
 	case KindScalar:
+		if qn, ok := v.scalar.(QName); ok {
+			if !isNCName(qn.Local) || !v.possibleNamespace(qn.Space) {
+				reason = "it is not a qualified name"
+			}
+			break
+		}
 		reason = unencodableScalar(v.scalar, v.typ)
 	case KindQuality:
 		if q, ok := v.scalar.(OPCQuality); ok {
@@ -85,6 +91,19 @@ func (v Value) CheckEncodable() error {
 	return nil
 }
 
+// possibleNamespace reports whether uri, of v's type or its content, can be
+// the name of a namespace.
+func (v Value) possibleNamespace(uri string) bool {
+	if uri == xmlnsNamespace {
+		return false
+	}
+	if v.longNamespaceOK {
+		return true
+	}
+	steps(len(uri))
+	return ValidText(uri)
+}
+
 // ValidText reports whether an XML document can contain s: whether it is
 // valid UTF-8 and has only characters of XML 1.0 (§2.2), which leaves out
 // most control characters. The encoder would write U+FFFD in place of
@@ -95,7 +114,20 @@ func ValidText(s string) bool {
 	if !utf8.ValidString(s) {
 		return false
 	}
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		// Eight bytes at a time as long as they are ASCII without control
+		// characters, which nearly all text is.
+		if i+8 <= len(s) {
+			const each, high = 0x0101010101010101, 0x8080808080808080
+			w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+				uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+			if w&high == 0 && (w-0x20*each)&high == 0 {
+				i += 8
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
 		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
 			return false
 		}
@@ -117,10 +149,6 @@ func unencodableScalar(val any, t ScalarType) string {
 		}
 		if t == TypeDuration && !ValidDuration(val) {
 			return "it is not a duration literal"
-		}
-	case QName:
-		if !isNCName(val.Local) || val.Space == xmlnsNamespace || !ValidText(val.Space) {
-			return "it is not a qualified name"
 		}
 	case time.Time:
 		// XSD Part 2 §3.2.7: "0000" is not a year. Later years may have

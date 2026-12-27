@@ -76,13 +76,13 @@ type Config struct {
 	// this server's memory stays bounded by the other limits: its strings
 	// are held once however often it uses them, so by MaxRequestBodyBytes;
 	// diagnostic texts shorten a namespace; and what a reply repeats counts
-	// towards MaxResponseBytes and MaxBufferedBytes. The time is not: a
-	// string of megabytes costs this server, and possibly the backend, some
-	// for each item that uses it. The worst Write found takes about one second of
-	// CPU time with the default limits, and more in proportion to
-	// MaxItemsPerRequest and MaxRequestBodyBytes. What a subscription keeps
-	// of its request can reach MaxRequestBodyBytes for each of
-	// MaxConcurrentSubscriptions.
+	// towards MaxResponseBytes and MaxBufferedBytes. Time is not bounded by
+	// a setting, but this server reads such a string a few times and not
+	// once for each use: of the Writes of 4 MiB that were tried, with 900
+	// items or an array of 20,000 values of a type whose namespace fills the
+	// rest, each took 0.5 to 0.9 seconds. What the backend does with it is
+	// another matter. What a subscription keeps of its request can reach
+	// MaxRequestBodyBytes for each of MaxConcurrentSubscriptions.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
 	// while it is being encoded into memory: a reply that would exceed it

@@ -3,7 +3,6 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -11,17 +10,24 @@ import (
 )
 
 // BenchmarkNoIdentifierLimit_LongTypeName is about time, which
-// MaxIdentifierLength < 0 leaves unbounded: the type name of every item is
-// looked up, and its namespace fills the rest of a body of the maximum size.
+// MaxIdentifierLength < 0 leaves unbounded: every value has a type in one
+// namespace, whose name fills the rest of a body of the maximum size.
 // Requests with more than Config.MaxItemsPerRequest items are refused while
-// they are parsed, so 900 is about the worst case. Config.MaxIdentifierLength
-// states its result.
+// they are parsed, but the elements of an array are not limited.
+// Config.MaxIdentifierLength states the result;
+// xmlda.TestLongNamespace_IsNotReadForEveryValue is what guards it.
 func BenchmarkNoIdentifierLimit_LongTypeName(b *testing.B) {
-	const item = `<Items><Value xsi:type="q:-"/></Items>`
-	for _, items := range []int{900, 2000, 20_000} {
-		body := opElement("Write", `ReturnValuesOnReply="false" xmlns:q="`+strings.Repeat("n", 4<<20-items*len(item)-2000)+`"`,
-			`<ItemList>`+strings.Repeat(item, items)+`</ItemList>`)
-		b.Run(strconv.Itoa(items), func(b *testing.B) {
+	const elem = `<anyType xsi:type="q:t">1</anyType>`
+	for name, items := range map[string]string{
+		"900 items, no name": strings.Repeat(`<Items><Value xsi:type="q:-"/></Items>`, 900),
+		"900 items":          strings.Repeat(`<Items ItemName="a"><Value xsi:type="q:t">1</Value></Items>`, 900),
+		"2000 items":         strings.Repeat(`<Items ItemName="a"><Value xsi:type="q:t">1</Value></Items>`, 2000),
+		"20000 items":        strings.Repeat(`<Items ItemName="a"><Value xsi:type="q:t">1</Value></Items>`, 20_000),
+		"20000 elements":     `<Items ItemName="a"><Value xsi:type="ArrayOfAnyType">` + strings.Repeat(elem, 20_000) + `</Value></Items>`,
+	} {
+		body := opElement("Write", `ReturnValuesOnReply="false" xmlns:q="`+strings.Repeat("n", 4<<20-len(items)-2000)+`"`,
+			`<ItemList>`+items+`</ItemList>`)
+		b.Run(name, func(b *testing.B) {
 			h, err := New(Deps{Backend: amplifyingBackend()}, Config{MaxIdentifierLength: -1})
 			if err != nil {
 				b.Fatal(err)
