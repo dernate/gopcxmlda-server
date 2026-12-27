@@ -39,7 +39,7 @@ import (
 //     rather than something quietly skipped. It decodes into a typed sum
 //     type, so an ArrayOfDouble either arrives as a vector of doubles or
 //     not at all, and it parses SOAP faults in both the 1.1 and 1.2
-//     shapes.
+//     shapes, though of a 1.2 one not the Subcode, where the OPC code is.
 //   - zeep — NOT an OPC client but a generic SOAP/XSD stack, generating
 //     its proxy from testdata/schema/opcxmlda.wsdl and validating every
 //     response against the schema strictly. It checks schema conformance
@@ -49,7 +49,8 @@ import (
 //
 // Each client prints one "CHECK <name> <ok|fail> <detail>" line per
 // assertion, so a failure is attributed to the assertion that failed
-// rather than to an opaque non-zero exit.
+// rather than to an opaque non-zero exit. A "NOTE" line says what a client
+// is unable to check; it is logged.
 //
 // The clients run sequentially against one shared server, deliberately
 // not in parallel: two of them write the same items and assert the
@@ -264,6 +265,11 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 	checks, failed := parseForeignChecks(out)
 	for _, f := range failed {
 		t.Errorf("%s check %q failed: %s", spec.name, f.name, f.detail)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if i := strings.Index(line, "NOTE "); i >= 0 {
+			t.Logf("%s: %s", spec.name, line[i:])
+		}
 	}
 	if checks == 0 {
 		t.Fatalf("the %s client produced no CHECK lines at all — it did not get far enough "+

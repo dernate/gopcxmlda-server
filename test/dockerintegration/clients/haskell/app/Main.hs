@@ -12,6 +12,9 @@
 -- decodes typed values into a sum type, so ArrayOfDouble either comes
 -- back as a vector of doubles or fails; and it parses SOAP faults,
 -- including both the 1.1 and 1.2 shapes.
+--
+-- What it does not read is the Subcode of a SOAP 1.2 fault, which is where
+-- the OPC code is. A line that starts with "NOTE" says so where it matters.
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedLabels #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -614,19 +617,27 @@ main = do
 
         -- Polling a dead handle is where the specification does put the
         -- fault (§3.6, E_NOSUBSCRIPTION): every handle was invalid, so
-        -- there is no per-item list to carry the condition. This client
-        -- parses faults, so unlike the Python drivers it can assert the
-        -- fault code itself.
+        -- there is no per-item list to carry the condition.
+        --
+        -- CLIENT LIMITATION: this client speaks SOAP 1.2, where the OPC
+        -- code is the Code/Subcode/Value of the fault, and Code/Value one of
+        -- SOAP's own codes (SOAP 1.2 Part 1, §5.4.1). Its library parses
+        -- Code/Value only, and its SoapFault has no field for the rest. What
+        -- can be asserted here is that the call ends in a fault and that its
+        -- code is Sender; E_BUSY, E_TIMEDOUT and E_FAIL come with Receiver.
+        -- That the Subcode is E_NOSUBSCRIPTION is asserted by
+        -- TestFault12_OnTheWire in package server.
         staleRes <- refresh Nothing 0
         check
           "polled-refresh-of-cancelled-handle-faults"
           (case staleRes of
-             Left (Opc.SoapError f) -> case #code f of
-               Opc.CustomSoapFaultCode (Opc.NamespacedQName ns local) ->
-                 ns == opcNs && local == "E_NOSUBSCRIPTION"
-               other -> False
+             Left (Opc.SoapError f) ->
+               #code f == Opc.StdSoapFaultCode Opc.SenderStdSoapFaultCode
              _ -> False)
           (either show (const "unexpectedly succeeded") staleRes)
+        putStrLn
+          "NOTE polled-refresh-of-cancelled-handle-faults: this client does not read the Subcode of a \
+          \SOAP 1.2 fault, so the OPC code (E_NOSUBSCRIPTION) is not visible to it and was not checked"
 
   -- A fault that is not about subscriptions at all: an empty request
   -- body is a sender-side fault, and the client must surface it as one
