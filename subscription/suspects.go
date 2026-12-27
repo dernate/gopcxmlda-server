@@ -26,7 +26,8 @@ import (
 //
 // And if no call is stuck, the backend honours its context, and a test that
 // hangs costs nothing but its time. Several items are then read at once as
-// soon as reading them singly has taken longer than that.
+// soon as reading them singly has taken longer than that. A size that was
+// too much is not tried again, unless a dead item turns out to be why.
 //
 // What holds, with T the call timeout and "stuck" for a call that was given
 // up and has not returned:
@@ -51,23 +52,62 @@ import (
 //	    search. After that, only the return of a call helps.
 //	(f) At most maxCallsPerSubscription calls are inside the backend.
 //
-// What this does not give:
+// What this does not give, with times as measured. For every backend:
 //
-//   - Until an item has had its turn it reports E_TIMEDOUT, healthy or not.
-//     That is about one read per item, one after the other, and T for each
-//     dead one: 1000 items take 100 T if a read takes 0.1 T. If no call is
-//     stuck, reading several at once shortens it to about 15 T.
-//   - An item that comes and goes does that to the items read together with
-//     it every time.
-//   - Calls that never return are used up over the whole life of the
-//     subscription, not per outage. An item that hangs now and then costs
-//     two to four each time, so that after about six times nothing can be
-//     tested any more: the next read that hangs leaves all its items
-//     E_TIMEDOUT, though every device is well, until a call returns or the
-//     client subscribes again. The same goes for (c): it assumes that
-//     none have been used before.
-//   - All subscriptions share Manager.pollGate. When as many calls are stuck
-//     as that allows, nothing is polled any more until some return.
+//  1. When a read hangs, ALL its items report E_TIMEDOUT until each has been
+//     read again: about 8 T, plus one T for each dead item, plus the number
+//     of items times the duration of a one-item read. If the backend honours
+//     its context, items are read in groups: 1000 then take about 25 T if a
+//     read takes up to 0.1 T, and 35 T at 0.4 T. If more subscriptions than
+//     MaxConcurrentPolls are affected at once, they take turns.
+//  2. An item that comes and goes does that to its neighbours every time.
+//     Unreliable devices belong into subscriptions of their own.
+//  3. When n subscriptions die at once, others may report E_TIMEDOUT for
+//     about n/(2*MaxConcurrentPolls) T, measured up to 1.5 times that, and
+//     longer if sampling rates are longer than 3 T: who gets no turn waits
+//     for the next sample.
+//  4. If only some of the dead devices come back, their items are found one
+//     by one among those still dead: about one T for each dead item of the
+//     same subscription, and one round of all subscriptions with dead items
+//     takes their number divided by MaxConcurrentPolls/2. 50 subscriptions
+//     with 20 dead items each, half of them back, take 50 T.
+//  5. MaxConcurrentPolls is about polls only: up to three times as many
+//     while something hangs, and at least 1. No setting limits all calls to
+//     a device. One that takes a single request at a time must be protected
+//     inside the backend.
+//  6. A read of healthy items that takes longer than T can alternate between
+//     good and E_TIMEDOUT.
+//
+// Only for calls that ignore their context and never return:
+//
+//  7. A subscription can bear 18 of them in its LIFE, not per outage. An item
+//     that hangs now and then uses them up in about six times. After that,
+//     items that hang, and all read together with them, stay E_TIMEDOUT
+//     until a call returns or the client subscribes again, even if every
+//     device is well.
+//  8. Many dead items in one subscription: up to 14 of 1000 were told apart
+//     (in 85 T). With 16, 26 healthy ones stayed E_TIMEDOUT, with 50 about
+//     660 to 690. (c) assumes that no call has been used up before.
+//  9. Recovery takes up to as long as the outage has lasted, and with 10 or
+//     more dead items in the subscription there is none after 200 T.
+//  10. All subscriptions share the calls for retries: half of
+//     Manager.pollGate, which is 2048 or 64*MaxConcurrentPolls if that is
+//     more. 200 to 300 subscriptions with ONE dead item each use them up
+//     within 400 to 1000 T. From then on dead items are retried one at a
+//     time or not at all, in every subscription, also after the device is
+//     back. Healthy items are not affected, and a new Subscribe helps.
+//  11. At twice that many nothing is polled any more, and every item of every
+//     polled subscription reports E_TIMEDOUT, until calls return or the
+//     process is restarted. What counts is calls: two or three for each
+//     subscription in which something dies for the first time, up to 18 over
+//     its life. So it takes some 2000 subscriptions at once, or about 230
+//     that have used up theirs. This is logged (callGate).
+//
+// And for Subscribe:
+//
+//  12. 1024 stuck reads block every Subscribe, also of healthy items. One
+//     client can cause that with a dead item and a backend that ignores its
+//     context. There is no minimum sampling rate.
 const (
 	// searchCalls is how many calls may be stuck before the first test of an
 	// item has to wait as well. The rest up to callGate.repeatLimit is then
