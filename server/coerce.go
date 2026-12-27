@@ -40,6 +40,17 @@ func convertToType(v xmlda.Value, t xmlda.QName) (xmlda.Value, error) {
 	return v.ConvertTo(xmlda.ScalarType(t.Local))
 }
 
+// undefinedType reports whether reqType names a type in the namespace of XML
+// Schema or of OPC XML-DA that OPC XML-DA does not have for values, so that no
+// value can ever be converted to it. "anyType" is none, as in coerceToReqType.
+// Of a vendor's type only the backend knows whether it exists.
+func undefinedType(reqType *xmlda.QName) bool {
+	if reqType == nil || reqType.Local == "anyType" || reqType.Space != xmlda.XSDNamespace && reqType.Space != xmlda.Namespace {
+		return false
+	}
+	return xmlda.NewNil(*reqType).CheckEncodable() != nil
+}
+
 // coercionError returns the result code for an item whose value v
 // coerceToReqType could not convert to reqType: E_RANGE ("The value was out
 // of range", §3.1.9 p.38) if the types convert but this value does not fit,
@@ -66,6 +77,9 @@ func coercionError(v xmlda.Value, reqType xmlda.QName) xmlda.ErrorCode {
 func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, reqType *xmlda.QName) (backend.ItemSample, bool, xmlda.ErrorCode) {
 	if !haveSample || reqType == nil {
 		return sample, haveSample, resultID
+	}
+	if undefinedType(reqType) {
+		return backend.ItemSample{}, false, xmlda.ErrBadType
 	}
 	// A Bad-quality item with no last-known value carries no value to
 	// coerce — xmlda.NewNil(typ) by contract, or an unconstructed Value

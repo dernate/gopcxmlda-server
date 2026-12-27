@@ -41,6 +41,9 @@ func msInt32(d time.Duration) int32 {
 // inconvertible: the item stays subscribed, reports the condition for that
 // value, and delivers the next one that fits.
 func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
+	if undefinedType(reqType) {
+		return false
+	}
 	if !v.IsValid() || v.IsNil() && v.TypeName().Local == "anyType" {
 		// The backend declared no data type to judge by. §3.5.2 (p. 60) has
 		// an item rejected for "error conditions" that were detected; not
