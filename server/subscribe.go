@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -222,7 +223,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		if err != nil {
 			if errors.Is(err, subscription.ErrTooManySubscriptions) || errors.Is(err, subscription.ErrTooManyItems) {
 				h.metrics.IncRequestError("Subscribe", "limit_exceeded")
-				writeFault(w, soapVersion(doc), limitExceededFault(err.Error()))
+				writeFault(w, soapVersion(doc), limitExceededFault(strings.TrimPrefix(err.Error(), "subscription: ")))
 				return
 			}
 			if errors.Is(err, subscription.ErrShuttingDown) {

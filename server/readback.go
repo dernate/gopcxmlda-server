@@ -128,20 +128,20 @@ func (h *Handler) readRecovered(ctx context.Context, reqs []backend.ReadRequestI
 // finishWrittenValue brings the value into the form the reply needs, or
 // removes it if no reply can carry it.
 func (h *Handler) finishWrittenValue(v *writtenValue, ref backend.ItemRef, written *xmlda.Value) {
-	if !v.have || !valueIsSent(v.sample) {
+	if !v.have {
 		return
 	}
-	if err := checkEncodable(v.sample.Value); err != nil {
-		h.logItemProblem(h.log.Error, "written value", "the backend's value for a written item cannot be encoded; replying without it",
+	if what, err := unencodable(v.sample); err != nil {
+		h.logItemProblem(h.log.Error, "written "+what, "the backend's "+what+" for a written item cannot be encoded; replying without it",
 			"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
-		*v = writtenValue{problem: "the item was written, but its value cannot be represented: " + err.Error()}
+		*v = writtenValue{problem: "the item was written, but its " + what + " cannot be represented: " + xmlda.ClientErrorText(err)}
 		return
 	}
 	// "The data type of the returned value(s) shall match the data type of
 	// the value(s) being supplied in the Write request" (§3.4.2, p.54). A
 	// value that does not fit that type goes out as the backend has it: it
 	// carries its own type, and the write it reports did succeed.
-	if written != nil && !v.sample.Value.IsNil() {
+	if written != nil && valueIsSent(v.sample) && !v.sample.Value.IsNil() {
 		typ := written.TypeName()
 		if converted, ok := coerceToReqType(v.sample.Value, &typ); ok {
 			v.sample.Value = converted

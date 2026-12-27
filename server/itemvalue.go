@@ -47,21 +47,36 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 	// A Value that was never constructed is not an error here:
 	// buildItemValue reports such an item without a value.
 	if haveSample {
-		what, err := "quality", sample.Quality.CheckEncodable()
-		if err == nil && valueIsSent(sample) {
-			what, err = "value", checkEncodable(sample.Value)
-		}
-		if err != nil {
+		if what, err := unencodable(sample); err != nil {
 			h.logItemProblem(h.log.Error, "item "+what, "the backend's "+what+" for an item cannot be encoded; reporting E_FAIL for the item",
 				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrFail
-			reason := "the server's " + what + " cannot be represented: " + err.Error()
+			reason := "the server's " + what + " cannot be represented: " + xmlda.ClientErrorText(err)
 			if diagnosticInfo != "" {
 				reason = diagnosticInfo + "; " + reason
 			}
 			diagnosticInfo = reason
 		}
 	}
+	return h.sendableItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
+}
+
+// unencodable reports which part of sample no response can carry, and why;
+// err is nil if there is none.
+func unencodable(sample backend.ItemSample) (what string, err error) {
+	if err := sample.Quality.CheckEncodable(); err != nil {
+		return "quality", err
+	}
+	if valueIsSent(sample) {
+		return "value", checkEncodable(sample.Value)
+	}
+	return "", nil
+}
+
+// sendableItemValue is buildItemValue for a sample without anything
+// unencodable. It tells the operator what a client does not get as the
+// backend supplied it.
+func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
 	if haveSample && sample.Value.IsValid() && !sample.Value.IsNil() && !valueIsSent(sample) {
 		h.droppedValueWarnOnce.Do(func() {
 			h.log.Warn("an item has a value, but a bad quality with which no value is sent; if it is the last known one, "+

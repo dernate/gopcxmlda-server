@@ -266,7 +266,7 @@ func (r writeReply) response() xmlda.WriteResponse {
 		if resultID.IsZero() || v.code == xmlda.ErrWriteOnly {
 			resultID = v.code
 		}
-		iv := buildItemValue(r.refs[i], r.req.ItemList.Items[i].ClientItemHandle, v.sample, v.have, resultID,
+		iv := r.h.sendableItemValue(r.refs[i], r.req.ItemList.Items[i].ClientItemHandle, v.sample, v.have, resultID,
 			diagnostic, r.req.Options)
 		if r.values == nil {
 			// "The Value element is only present if ReturnValuesOnReply
