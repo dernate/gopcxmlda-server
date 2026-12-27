@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -30,14 +31,33 @@ type opContext struct {
 // at call time — immediately before the response is encoded — so it
 // genuinely differs from rcvTime by the request's processing duration,
 // which is the only reason the specification carries both.
-func (h *Handler) replyBase(oc opContext, clientRequestHandle, requestedLocale string) xmlda.ReplyBase {
+func (h *Handler) replyBase(oc opContext, clientRequestHandle string, req localized) xmlda.ReplyBase {
 	return xmlda.ReplyBase{
 		RcvTime:             oc.rcvTime,
 		ReplyTime:           h.clk.Now(),
 		ClientRequestHandle: clientRequestHandle,
-		RevisedLocaleID:     reviseLocale(requestedLocale, oc.status.SupportedLocaleIDs),
+		RevisedLocaleID:     localeFor(req, oc.status.SupportedLocaleIDs),
 		ServerState:         oc.status.State,
 	}
+}
+
+// localized is a request that can name a locale. ok tells LocaleID="" from no
+// LocaleID.
+type localized interface {
+	RequestedLocaleID() (id string, ok bool)
+}
+
+// localeFor is reviseLocale for a request that may ask for the invariant
+// locale, whose ID is the empty string (§2.4, p.11): "Clients that specify the
+// invariant locale (i.e. an empty string) are requesting a culture insensitive
+// format". A server that does not list it answers in its default locale, as
+// for every other one it does not support.
+func localeFor(req localized, supported []string) string {
+	id, ok := req.RequestedLocaleID()
+	if ok && id == "" && slices.Contains(supported, "") {
+		return ""
+	}
+	return reviseLocale(id, supported)
 }
 
 // reviseLocale resolves the locale the server will actually report having
@@ -58,9 +78,7 @@ func reviseLocale(requested string, supported []string) string {
 		return ""
 	}
 	// Without a LocaleID the server "must return its default locale" (§2.4,
-	// p.11), also if it supports the invariant locale "". A request that
-	// names that one, LocaleID="", cannot be told from one that names none
-	// as long as the decoded LocaleID is a plain string.
+	// p.11), also if it supports the invariant locale "", see localeFor.
 	if requested == "" {
 		return supported[0]
 	}

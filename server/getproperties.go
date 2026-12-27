@@ -177,7 +177,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		ReturnErrorText: boolPtr(req.ReturnErrorTextOrDefault()),
 	}
 	resp := xmlda.GetPropertiesResponse{
-		Result:        h.replyBase(oc, req.ClientRequestHandle, req.LocaleID),
+		Result:        h.replyBase(oc, req.ClientRequestHandle, req),
 		PropertyLists: lists,
 		Errors:        buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}

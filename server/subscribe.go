@@ -347,7 +347,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 
 	resp := xmlda.SubscribeResponse{
 		ServerSubHandle: string(res.Handle),
-		Result:          h.replyBase(oc, req.Options.ClientRequestHandle, req.Options.LocaleID),
+		Result:          h.replyBase(oc, req.Options.ClientRequestHandle, req.Options),
 		RItemList: xmlda.SubscribeReplyItemList{
 			RevisedSamplingRate: msInt32(listRate),
 			Items:               listItems,

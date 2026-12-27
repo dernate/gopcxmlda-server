@@ -36,7 +36,7 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 	// always a live one, since ServeHTTP bypasses Config.StatusCacheTTL
 	// for GetStatus specifically (see statusFor).
 	status := oc.status
-	revised := reviseLocale(req.LocaleID, status.SupportedLocaleIDs)
+	revised := localeFor(req, status.SupportedLocaleIDs)
 	if revised != "" && req.LocaleID != "" {
 		localized, err := observeBackend(ctx, h, "GetStatus", h.cfg.BackendTimeout, func() (backend.ServerStatus, error) {
 			return h.backend.Status.GetStatus(ctx, revised)
@@ -60,7 +60,7 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 			RcvTime:             oc.rcvTime,
 			ReplyTime:           h.clk.Now(),
 			ClientRequestHandle: req.ClientRequestHandle,
-			RevisedLocaleID:     reviseLocale(req.LocaleID, status.SupportedLocaleIDs),
+			RevisedLocaleID:     localeFor(req, status.SupportedLocaleIDs),
 			// The freshly-fetched status is authoritative for the state
 			// reported here, not the pre-decode one.
 			ServerState: status.State,

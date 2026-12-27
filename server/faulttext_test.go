@@ -230,10 +230,11 @@ func TestCodeWithoutNamespace_IsLoggedOnce(t *testing.T) {
 func TestRevisedLocaleID_IsTheNegotiatedLocale(t *testing.T) {
 	german := func(xmlda.ErrorCode, string) string { return "Fehler" }
 	both := []string{"de-DE", "en-US"}
+	const none = "none"
 	for name, tc := range map[string]struct {
 		hook      func(xmlda.ErrorCode, string) string
 		supported []string
-		requested string
+		requested string // or none
 		want      string
 	}{
 		"text in German":         {german, both, "de-DE", "de-DE"},
@@ -242,8 +243,10 @@ func TestRevisedLocaleID_IsTheNegotiatedLocale(t *testing.T) {
 		"English not listed":     {nil, []string{"de-DE"}, "de-DE", "de-DE"},
 		"not supported":          {nil, both, "fr-FR", "de-DE"},
 		"no locales":             {nil, nil, "de-DE", ""},
-		"none requested":         {nil, both, "", "de-DE"}, // "must return its default locale"
-		"invariant locale first": {nil, []string{"en-US", ""}, "", "en-US"},
+		"none requested":         {nil, both, none, "de-DE"}, // "must return its default locale"
+		"none, invariant listed": {nil, []string{"en-US", ""}, none, "en-US"},
+		"invariant":              {nil, []string{"en-US", ""}, "", ""},
+		"invariant, unsupported": {nil, both, "", "de-DE"},
 	} {
 		for _, items := range [][]string{{"fine"}, {"fine", "unknown"}, {"vendor error"}} {
 			for _, errorText := range []string{"true", "false"} {
@@ -264,7 +267,10 @@ func TestRevisedLocaleID_IsTheNegotiatedLocale(t *testing.T) {
 						list.WriteString(writeItem(n, intValue))
 						ids.WriteString(`<ItemIDs ItemName="` + n + `"/>`)
 					}
-					attrs := `LocaleID="` + tc.requested + `" ReturnErrorText="` + errorText + `"`
+					attrs := `ReturnErrorText="` + errorText + `"`
+					if tc.requested != none {
+						attrs += ` LocaleID="` + tc.requested + `"`
+					}
 					body := `<Options ` + attrs + `/><ItemList>` + list.String() + `</ItemList>`
 					check := func(op, got string) {
 						t.Helper()
@@ -283,6 +289,32 @@ func TestRevisedLocaleID_IsTheNegotiatedLocale(t *testing.T) {
 					check("Browse", decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, opElement("Browse", attrs, ""))).Result.RevisedLocaleID)
 					check("GetProperties", decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", attrs, ids.String()))).Result.RevisedLocaleID)
 				})
+			}
+		}
+	}
+}
+
+// TestErrorText_InvariantLocale: LocaleID="" is not the same request as no
+// LocaleID (§2.4, p.11), for the texts of results and of all kinds of faults.
+func TestErrorText_InvariantLocale(t *testing.T) {
+	st := newTestStatus()
+	st.SetLocales([]string{"de-DE", ""})
+	h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()},
+		Config{ErrorText: func(_ xmlda.ErrorCode, locale string) string { return "locale<" + locale + ">" }, MaxItemsPerRequest: 1, MaxIdentifierLength: 100}, nil)
+	postSOAP(t, h, opElement("GetStatus", "", "")) // makes the locales known
+	const items = `<ItemList><Items ItemName="unknown"/></ItemList>`
+	for name, body := range map[string]func(locale string) string{
+		"result":             func(l string) string { return opElement("Read", "", `<Options `+l+`/>`+items) },
+		"fault for a limit":  func(l string) string { return opElement("Read", "", `<Options `+l+`/>`+items+items) },
+		"fault for a Browse": func(l string) string { return opElement("Browse", l, "") },
+		"refused document": func(l string) string {
+			return opElement("Read", "", `<Options `+l+`/>`+strings.Replace(items, "<Items ", `<Items xmlns:q="`+strings.Repeat("n", 101)+`" `, 1))
+		},
+	} {
+		for attr, want := range map[string]string{"": "de-DE", `LocaleID=""`: "", `LocaleID="de-DE"`: "de-DE"} {
+			raw := string(readBody(t, postSOAP(t, h, body(attr))))
+			if !strings.Contains(raw, "locale&lt;"+want+"&gt;") {
+				t.Errorf("%s, %q: want the text for locale %q in %s", name, attr, want, raw)
 			}
 		}
 	}

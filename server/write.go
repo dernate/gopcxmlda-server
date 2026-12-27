@@ -325,7 +325,7 @@ func (r writeReply) response() xmlda.WriteResponse {
 		}
 	}
 	resp := xmlda.WriteResponse{
-		Result:    r.h.replyBase(r.oc, r.req.Options.ClientRequestHandle, r.req.Options.LocaleID),
+		Result:    r.h.replyBase(r.oc, r.req.Options.ClientRequestHandle, r.req.Options),
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, textOf),
 	}
@@ -447,7 +447,7 @@ func (r writeReply) resultsFit(w http.ResponseWriter, version soap.Version) bool
 	// Encoding costs time, so not for a request that is far from the limit.
 	// Escaping makes at most six bytes of one.
 	const perItem, envelope, escaped = 512, 4096, 6
-	size := int64(envelope + escaped*(len(r.req.Options.ClientRequestHandle)+len(reviseLocale(r.req.Options.LocaleID, r.oc.status.SupportedLocaleIDs))))
+	size := int64(envelope + escaped*(len(r.req.Options.ClientRequestHandle)+len(localeFor(r.req.Options, r.oc.status.SupportedLocaleIDs))))
 	for i, it := range r.req.ItemList.Items {
 		size += int64(perItem + escaped*(len(it.ClientItemHandle)+len(r.refs[i].ItemName)+len(r.refs[i].ItemPath)))
 	}

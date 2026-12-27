@@ -145,7 +145,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 	}
 
 	resp := xmlda.ReadResponse{
-		Result:    h.replyBase(oc, req.Options.ClientRequestHandle, req.Options.LocaleID),
+		Result:    h.replyBase(oc, req.Options.ClientRequestHandle, req.Options),
 		RItemList: xmlda.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}

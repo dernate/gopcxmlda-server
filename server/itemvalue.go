@@ -230,7 +230,7 @@ func (h *Handler) errorTextFunc(opts xmlda.RequestOptions, oc opContext) func(xm
 		// text. buildErrors turns a nil textOf into an empty list.
 		return nil
 	}
-	locale := reviseLocale(opts.LocaleID, oc.status.SupportedLocaleIDs)
+	locale := localeFor(opts, oc.status.SupportedLocaleIDs)
 	return func(c xmlda.ErrorCode) string { return h.errorText(c, locale) }
 }
 

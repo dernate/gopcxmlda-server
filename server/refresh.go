@@ -231,7 +231,7 @@ func (h *Handler) refreshResponse(res *subscription.RefreshResult, opts xmlda.Re
 
 	return xmlda.SubscriptionPolledRefreshResponse{
 		DataBufferOverflow:      res.DataBufferOverflow,
-		Result:                  h.replyBase(oc, opts.ClientRequestHandle, opts.LocaleID),
+		Result:                  h.replyBase(oc, opts.ClientRequestHandle, opts),
 		InvalidServerSubHandles: invalidHandles,
 		RItemList:               rItemLists,
 		Errors:                  buildErrors(codes, h.errorTextFunc(opts, oc)),

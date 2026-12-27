@@ -151,6 +151,11 @@ func (w *faultWriter) localize(f *soap.Fault) *soap.Fault {
 	return &out
 }
 
+// localeID is a LocaleID that is there, if only blank.
+type localeID string
+
+func (id localeID) RequestedLocaleID() (string, bool) { return string(id), true }
+
 // locale is the one to answer the request in, the server's default if the
 // request names none or cannot be read, and "" if the server's locales are
 // not known yet.
@@ -160,8 +165,7 @@ func (w *faultWriter) locale() string {
 		supported = known.SupportedLocaleIDs
 	}
 	if w.refused != nil {
-		id, _ := w.refused.RequestedLocaleID()
-		return reviseLocale(id, supported)
+		return localeFor(w.refused, supported)
 	}
 	if w.h.cfg.ErrorText == nil || w.doc == nil {
 		return reviseLocale("", supported)
@@ -172,14 +176,19 @@ func (w *faultWriter) locale() string {
 	var env struct {
 		Body struct {
 			Operation struct {
-				LocaleID string `xml:"LocaleID,attr"`
+				LocaleID *string `xml:"LocaleID,attr"`
 				Options  struct {
-					LocaleID string `xml:"LocaleID,attr"`
+					LocaleID *string `xml:"LocaleID,attr"`
 				}
 			} `xml:",any"`
 		}
 	}
 	_ = w.doc.Decode(&env)
 	op := env.Body.Operation
-	return reviseLocale(op.LocaleID+op.Options.LocaleID, supported)
+	for _, id := range []*string{op.LocaleID, op.Options.LocaleID} {
+		if id != nil {
+			return localeFor(localeID(*id), supported)
+		}
+	}
+	return reviseLocale("", supported)
 }

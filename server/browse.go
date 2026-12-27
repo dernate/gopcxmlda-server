@@ -184,7 +184,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	resp := xmlda.BrowseResponse{
 		MoreElements:      moreElements,
 		ContinuationPoint: h.buildContinuationToken(*req, cursor),
-		Result:            h.replyBase(oc, req.ClientRequestHandle, req.LocaleID),
+		Result:            h.replyBase(oc, req.ClientRequestHandle, req),
 		Elements:          elements,
 		Errors:            buildErrors(codes, h.errorTextFunc(opts, oc)),
 	}

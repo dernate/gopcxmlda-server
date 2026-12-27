@@ -88,6 +88,9 @@ type ServerStatus struct {
 
 // StatusProvider reports the server's status. Required — every Backend
 // must supply one.
+//
+// locale is one of the SupportedLocaleIDs, or "": the client named none, or
+// the invariant locale if that is one of them.
 type StatusProvider interface {
 	GetStatus(ctx context.Context, locale string) (ServerStatus, error)
 }
