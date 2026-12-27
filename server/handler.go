@@ -734,6 +734,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
 		return
 	}
+	if !ok && version == soap.Version12 {
+		// The header comes first (Part 1, §2.6). A known operation finds that
+		// out as it decodes its request; SOAP 1.1 prescribes no order.
+		var env soap.Envelope[struct{}]
+		var mu *soap.MustUnderstandError
+		if errors.As(doc.Decode(&env), &mu) {
+			h.metrics.IncRequestError(opName, "parse")
+			writeFault(w, version, h.requestDecodeFault(opName, mu))
+			return
+		}
+	}
 	if !ok && !doc.HasOperation() {
 		// Bucket 1 as well: the document is an envelope, but no request.
 		h.metrics.IncParseError()

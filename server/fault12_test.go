@@ -526,3 +526,55 @@ func faultBytes11(code soap.QName, text string) string {
 		`<faultcode xmlns:q0="` + code.Space + `">q0:` + code.Local + `</faultcode><faultstring>` + text + `</faultstring><detail></detail>` +
 		`</SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>`
 }
+
+// TestFault12_HeaderBeforeBody: whether the header blocks are understood is
+// found out first, and "faults relating to the contents of the SOAP body MUST
+// NOT be generated in this step" (Part 1, §2.6). SOAP 1.1 has no such order,
+// and its answers are what they were.
+//
+// Not covered, because not so: a known operation whose RequestDeadline has
+// passed, or which the server's state or a limit forbids, is refused for that.
+func TestFault12_HeaderBeforeBody(t *testing.T) {
+	const header = `<SOAP-ENV:Header><x:h xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1"/></SOAP-ENV:Header>`
+	for name, tc := range map[string]struct {
+		body   string
+		code11 string
+		metric string
+	}{
+		"unknown operation": {opElement("Reed", "", ""), "E_NOTSUPPORTED", "unknown:parse"},
+		"no operation":      {soapBody(""), "Client", "unknown:parse"},
+		"no items":          {opElement("Read", "", ""), "MustUnderstand", "Read:parse"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := strings.Replace(tc.body, "<SOAP-ENV:Body>", header+"<SOAP-ENV:Body>", 1)
+			metrics := newCauseMetrics()
+			h, err := New(Deps{Backend: amplifyingBackend(), Metrics: metrics}, Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(h.BeginShutdown)
+			got := parseFault12(t, readBody(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12))))
+			if got.value != "MustUnderstand" || got.subcode != (soap.QName{}) || !strings.Contains(got.text, "{urn:x}h") {
+				t.Errorf("%+v, want MustUnderstand", got)
+			}
+			if causes := strings.Join(metrics.causes, " "); causes != tc.metric {
+				t.Errorf("counted %s, want %s", causes, tc.metric)
+			}
+			if f := decodeFault(t, postSOAP(t, h, body)); f == nil || !strings.HasSuffix(f.Code.Local, tc.code11) {
+				t.Errorf("SOAP 1.1: %v, want %s", f, tc.code11)
+			}
+		})
+	}
+	t.Run("understood", func(t *testing.T) {
+		for _, header := range []string{
+			`<SOAP-ENV:Header><x:h xmlns:x="urn:x"/></SOAP-ENV:Header>`,
+			`<SOAP-ENV:Header><x:h xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1" SOAP-ENV:role="urn:other"/></SOAP-ENV:Header>`,
+		} {
+			h := newTestHandler(t, amplifyingBackend(), Config{}, nil)
+			body := strings.Replace(getStatusRequestBody("c"), "<SOAP-ENV:Body>", header+"<SOAP-ENV:Body>", 1)
+			if f := decodeFault(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12))); f != nil {
+				t.Errorf("%s: %v", header, f)
+			}
+		}
+	})
+}
