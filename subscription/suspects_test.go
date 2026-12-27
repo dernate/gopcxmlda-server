@@ -23,6 +23,7 @@ type search struct {
 	items   []*itemState
 	dead    map[*itemState]bool
 	honours bool
+	work    time.Duration // of a read that is answered
 	now     time.Time
 	tests   int
 }
@@ -48,6 +49,7 @@ func (x *search) read(items []*itemState, repeat bool) *pendingCall {
 	}
 	if !slices.ContainsFunc(items, func(it *itemState) bool { return x.dead[it] }) {
 		x.s.callGate.leave(callKey{}, repeat, false)
+		x.now = x.now.Add(x.work)
 		return nil
 	}
 	x.now = x.now.Add(time.Second)
@@ -81,7 +83,7 @@ func (x *search) step() bool {
 	if c := x.read(items, repeat); c != nil {
 		x.s.testHung(items, c, x.now)
 	} else {
-		x.s.testAnswered(items)
+		x.s.testAnswered(items, x.now.Sub(due))
 	}
 	return true
 }
@@ -354,6 +356,41 @@ func TestSuspects_BackendThatHonoursItsContext(t *testing.T) {
 	}
 	if running, stuck := x.s.callGate.counts(); running != 0 || stuck != 0 {
 		t.Errorf("%d calls are counted, %d of them as stuck", running, stuck)
+	}
+}
+
+// TestSuspects_SlowReads: with reads that take a noticeable part of a
+// timeout, one for every item would take longer than everything else. If
+// the backend honours its context, a hung read costs no more than its
+// timeout, so that reading several at once is worth trying. If not, it is
+// not done, and (c) holds as ever.
+func TestSuspects_SlowReads(t *testing.T) {
+	for _, tc := range []struct {
+		dead    int
+		work    time.Duration
+		honours bool
+		within  int
+	}{
+		{1, 0, true, 3}, {10, 0, true, 15}, // as without groups
+		{1, 20 * time.Millisecond, true, 25}, {1, 100 * time.Millisecond, true, 25}, {1, 200 * time.Millisecond, true, 40},
+		{10, 100 * time.Millisecond, true, 90},
+		{1, 100 * time.Millisecond, false, 110},
+	} {
+		x := newSearch(t, 1000, every(1000, tc.dead))
+		x.honours, x.work = tc.honours, tc.work
+		x.poll(x.items...)
+		for x.left() > 0 {
+			if !x.step() {
+				t.Fatal("no test is left")
+			}
+		}
+		t.Logf("%d dead, %v per read, honours=%v: %d tests, %d timeouts", tc.dead, tc.work, tc.honours, x.tests, x.timeouts())
+		if x.timeouts() > tc.within {
+			t.Errorf("%d dead, %v per read: %d timeouts, want at most %d", tc.dead, tc.work, x.timeouts(), tc.within)
+		}
+		if !tc.honours && x.stuck() != tc.dead+2 {
+			t.Errorf("%d calls are stuck, want %d", x.stuck(), tc.dead+2)
+		}
 	}
 }
 

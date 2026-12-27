@@ -415,7 +415,9 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) (answered bool) 
 	}()
 	defer m.recoverBackgroundPanic("pollOnce")
 
+	start := m.clock.Now()
 	results, hung, err := m.readForPoll(s, items, repeat, retry)
+	took := m.clock.Now().Sub(start)
 	if s.ctx.Err() != nil {
 		return false
 	}
@@ -433,7 +435,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) (answered bool) 
 		// subscriptions has room again is cheap to ask.
 		s.suspects.notBefore = now.Add(m.cfg.callTimeout())
 	default:
-		s.testAnswered(items)
+		s.testAnswered(items, took)
 		return true
 	}
 	return false
