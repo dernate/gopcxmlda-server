@@ -1,11 +1,17 @@
 package subscription
 
 import (
+	"context"
 	"fmt"
+	"math/rand"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -111,5 +117,75 @@ func TestReduce_MarksOnce(t *testing.T) {
 	got := res.Subscriptions[0].Items
 	if len(got) != 3 || got[0].ResultID != xmlda.ErrTimedOut || got[1].ResultID != xmlda.SuccessDataQueueOverflow || !got[2].ResultID.IsZero() {
 		t.Errorf("got %+v, want the last three as they were", got)
+	}
+}
+
+// TestReduce_FirstValuesAreNeitherLostNorRepeated: of items that the client was
+// subscribed to without a value, it gets every entry, once and in order,
+// however little room there is in each reply and whether replies get lost. The
+// budget has its slots back in the end.
+func TestReduce_FirstValuesAreNeitherLostNorRepeated(t *testing.T) {
+	for seed := range int64(300) {
+		rng := rand.New(rand.NewSource(seed))
+		r, clk := newFakeReader(), clocktest.New(testEpoch)
+		m := newTestManager(r, clk, Config{ReapInterval: time.Hour})
+		const items = 6
+		value, want, got := [items]int32{}, [items][]int32{}, [items][]int32{}
+		var reqs []CreateItemRequest
+		change := func(i int) {
+			value[i]++
+			r.Set(backend.ItemRef{ItemName: fmt.Sprint(i)}, xmlda.NewInt32(value[i]))
+			want[i] = append(want[i], value[i])
+		}
+		for i := range items {
+			change(i)
+			reqs = append(reqs, CreateItemRequest{Ref: backend.ItemRef{ItemName: fmt.Sprint(i)}, RequestedSamplingRate: time.Second, EnableBuffering: true})
+		}
+		res, err := m.Create(context.Background(), CreateRequest{Items: reqs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refresh := func(room int64) {
+			lost := rng.Intn(4) == 0
+			_ = m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}}, func(res *RefreshResult) error {
+				res.Reduce(room, func(RefreshItemResult) int64 { return 1 })
+				if res.DataBufferOverflow {
+					t.Errorf("seed %d: an overflow, although every item is still owed its first value", seed)
+				}
+				if lost {
+					return errLost
+				}
+				for _, s := range res.Subscriptions {
+					for _, e := range s.Items {
+						v, _ := e.Sample.Value.Int32()
+						i, _ := strconv.Atoi(e.Ref.ItemName)
+						got[i] = append(got[i], v)
+					}
+				}
+				return nil
+			})
+		}
+		// Up to here an item can have entries, but none is delivered in full.
+		for range 3 {
+			for i := range items {
+				if rng.Intn(2) == 0 {
+					change(i)
+				}
+			}
+			clk.Advance(time.Second)
+		}
+		for range 100 {
+			refresh(1 + rng.Int63n(5))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("seed %d: got %v, want %v", seed, got, want)
+		}
+		if n := m.budget.count(); n != 0 {
+			t.Errorf("seed %d: %d budget slots are still taken", seed, n)
+		}
+		shutdownManager(t, m)
+		if t.Failed() {
+			return
+		}
 	}
 }

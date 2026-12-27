@@ -111,7 +111,9 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // waits for pile up; DataBufferOverflow is the specification's way to say
 // that there were more than the server's resources allow (§3.6.2 p. 65),
 // and it obliges the server to "provide at least the most recent change for
-// each item". Only if not even that fits is there a fault, and the changes
+// each item". The values that a Subscribe with ReturnValuesOnReply="false" did
+// not return are no changes, and those without room wait for the next refresh
+// (subscription.RefreshResult.Reduce). Only if not even that fits is there a fault, and the changes
 // stay available to a refresh that asks for less. The same goes for all the
 // changes if it is other requests that leave no memory: that is over soon,
 // and no reason to give up any.
@@ -134,7 +136,8 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 			}
 			resp = h.refreshResponse(res, opts, oc)
 			if out, err = encodeResponse(h, w, version, resp); err == nil {
-				h.log.Warn("reply reduced by a configured limit, the oldest changes are left out", "operation", opName,
+				h.log.Warn("reply reduced by a configured limit; the oldest changes are left out, "+
+					"but values the client has not had since it subscribed wait for the next refresh", "operation", opName,
 					"limit", limit, "value", value)
 				break
 			}

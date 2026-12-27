@@ -10,8 +10,8 @@ import (
 // Reduce makes r smaller for a reply that has no room for all of it: the
 // entries it keeps take at most room, as measured by size, or are the last
 // one of each item, which is never left out. It reports false, leaving r as
-// it is, if there is nothing to leave out. It is for use by the function
-// passed to PolledRefreshFunc only.
+// it is, if there is nothing to leave out, or if nothing would be left. It is
+// for use by the function passed to PolledRefreshFunc only.
 //
 // This is what the specification provides for changes that cannot all be
 // kept "due to resource limitations" (§3.6.2 p. 65): the most recent change
@@ -23,9 +23,17 @@ import (
 // then among the items of each. What one does not need is left to the
 // others, so whatever fits into its part loses nothing, however large the
 // rest is.
+//
+// Items whose value the client was not given when it subscribed, and has not
+// got since, are different. All of them have something to report at once, and
+// no client asked for that much in one reply. They get what room the others
+// leave, and what does not fit waits for the next refresh. It is not lost, and
+// is no overflow.
 func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) bool {
 	items := make([][]*portion, len(r.Subscriptions)) // in their order
 	var subs portions
+	var owed []*portion
+	others := false // there is something besides them
 	for i, s := range r.Subscriptions {
 		sub := &portion{}
 		for first := 0; first < len(s.Items); {
@@ -34,6 +42,14 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 				end++
 			}
 			it := &portion{entries: s.Items[first:end], kept: 1}
+			if s.Items[first].owed {
+				it.kept = 0
+				owed = append(owed, it)
+				items[i] = append(items[i], it)
+				first = end
+				continue
+			}
+			others = true
 			newest := []RefreshItemResult{s.Items[end-1]}
 			if end-first > 1 {
 				markOverflow(newest) // for the room that the mark takes
@@ -76,10 +92,31 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 		heap.Fix(&subs, 0)
 	}
 
+	left := map[*itemState]int{}
+	for _, it := range owed {
+		for it.kept < len(it.entries) {
+			n := size(it.entries[it.kept])
+			if n > room {
+				left[it.entries[0].item] = len(it.entries) - it.kept
+				break
+			}
+			room -= n
+			it.kept++
+			others = true
+		}
+	}
+	if !others {
+		return false
+	}
+
 	purged := 0
 	for i := range items {
 		var kept []RefreshItemResult
 		for _, it := range items[i] {
+			if it.entries[0].owed {
+				kept = append(kept, it.entries[:it.kept]...)
+				continue
+			}
 			from := len(kept)
 			kept = append(kept, it.entries[len(it.entries)-it.kept:]...)
 			if it.kept < len(it.entries) {
@@ -89,12 +126,22 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 		}
 		r.Subscriptions[i].Items = kept
 	}
-	if purged == 0 {
-		return false
+	if len(left) > 0 {
+		r.DataBufferOverflow = r.purged > 0
+		for i := range r.sending {
+			si := &r.sending[i]
+			si.later += left[si.it]
+			if si.later == 0 || si.later < len(si.updates) {
+				r.DataBufferOverflow = r.DataBufferOverflow || si.overflowed
+			}
+		}
+		r.Subscriptions = slices.DeleteFunc(r.Subscriptions, func(s RefreshSubscriptionResult) bool { return len(s.Items) == 0 })
 	}
-	r.purged += purged
-	r.DataBufferOverflow = true
-	return true
+	if purged > 0 {
+		r.purged += purged
+		r.DataBufferOverflow = true
+	}
+	return purged > 0 || len(left) > 0
 }
 
 // markOverflow marks one of an item's entries with S_DATAQUEUEOVERFLOW: the

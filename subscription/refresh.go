@@ -63,6 +63,7 @@ type RefreshItemResult struct {
 	DiagnosticInfo string
 
 	item *itemState // whose entry this is; an item's entries are adjacent
+	owed bool       // Reduce may leave it for the next refresh
 }
 
 // RefreshSubscriptionResult is one polled subscription's changed (or, if
@@ -300,6 +301,9 @@ type sendingItem struct {
 	// current is set for a ReturnAllItems refresh, which reports the item's
 	// present value whether or not that counts as a change.
 	current *backend.ItemSample
+	// later is how many of the updates, counted from the newest, Reduce has
+	// left for the next refresh.
+	later int
 }
 
 // settle ends the delivery of si.
@@ -311,6 +315,18 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 	it := si.it
 	it.mu.Lock()
 	defer it.mu.Unlock()
+	if delivered {
+		if si.later == 0 {
+			it.owed = false
+		} else {
+			sent := len(si.updates) - si.later
+			if it.enableBuffering {
+				m.budget.release(int64(sent))
+			}
+			// What is left is put back like after a loss.
+			si.updates, si.overflowed, delivered = si.updates[sent:], si.overflowed && sent == 0, false
+		}
+	}
 	held := 0 // budget slots of si.updates
 	if it.enableBuffering {
 		held = len(si.updates)
@@ -500,6 +516,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 					ResultID:         u.resultID,
 					DiagnosticInfo:   u.diagnosticInfo,
 					item:             it,
+					owed:             it.owed && !returnAllItems,
 				})
 			}
 			it.buffer = nil

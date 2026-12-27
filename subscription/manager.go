@@ -373,6 +373,9 @@ type itemState struct {
 	lastResultID xmlda.ErrorCode
 	buffer       []update // pending, undelivered changes; oldest first
 	overflowed   bool     // changes have been purged from buffer since the last delivery
+	// owed says that the client was subscribed without the item's value, and
+	// that not everything recorded since then has been delivered.
+	owed bool
 	// released reports that this item's subscription has been terminated
 	// and its buffered samples already returned to the server-wide budget
 	// (releaseBuffers). An applyUpdate whose s.ctx check passed just

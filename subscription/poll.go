@@ -615,7 +615,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 func (it *itemState) owe(maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	it.haveLast = false
+	it.owed, it.haveLast = true, false
 	it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, maxBuffer, budget, metrics)
 }
 
