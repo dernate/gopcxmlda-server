@@ -67,6 +67,23 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 	}
 }
 
+// TestSuspects_RetriesKeepTheSamplingRate: a dead item is not read more often
+// than the client asked for, even if nothing else limits its retries.
+func TestSuspects_RetriesKeepTheSamplingRate(t *testing.T) {
+	const timeout, rate = 20 * time.Millisecond, 400 * time.Millisecond
+	r := newSlowDevice(false)
+	r.honours = true
+	m := newSlowManager(t, r, timeout, 4)
+	subscribe(t, m, item("dead", rate))
+	r.set(0, "dead")
+	start := time.Now()
+	time.Sleep(4 * rate)
+	_, _, hung := r.stats()
+	if most := int(time.Since(start)/rate) + 1; hung < 2 || hung > most {
+		t.Errorf("%d reads of the dead item in %v, want one every %v", hung, time.Since(start), rate)
+	}
+}
+
 // TestTestSlots: retries of dead items leave half of the slots to other
 // tests, and neither takes one that polls need.
 func TestTestSlots(t *testing.T) {
