@@ -2,6 +2,7 @@ package clientintegration
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -362,7 +363,8 @@ func TestIntegration_ContinuationPointIsAuthenticated(t *testing.T) {
 	if first.ContinuationPoint == "" {
 		t.Fatal("the paging backend issued no continuation point; nothing to authenticate")
 	}
-	if !strings.HasSuffix(first.ContinuationPoint, ":offset-1") {
+	encode := base64.RawURLEncoding.EncodeToString
+	if !strings.HasSuffix(first.ContinuationPoint, ":"+encode([]byte("offset-1"))) {
 		t.Fatalf("the token does not end in the backend's own cursor: %q", first.ContinuationPoint)
 	}
 
@@ -381,7 +383,7 @@ func TestIntegration_ContinuationPointIsAuthenticated(t *testing.T) {
 	// client controls every input the filter digest is built from and can
 	// therefore recompute the digest itself.
 	idx := strings.LastIndex(first.ContinuationPoint, ":")
-	forged := first.ContinuationPoint[:idx+1] + "forged-cursor"
+	forged := first.ContinuationPoint[:idx+1] + encode([]byte("forged-cursor"))
 	status, data = browse(`MaxElementsReturned="1" ContinuationPoint="` + forged + `"`)
 	if status == http.StatusOK {
 		t.Fatalf("a forged cursor was accepted: %s", data)

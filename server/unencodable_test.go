@@ -382,23 +382,27 @@ func (r failingReader) Read(_ context.Context, items []backend.ReadRequestItem) 
 	return out, nil
 }
 
-// TestUnsendableContinuationPoint: a client could not send such a cursor back
-// as it was issued, so its next Browse would fail with
-// E_INVALIDCONTINUATIONPOINT and nothing would say why.
-func TestUnsendableContinuationPoint(t *testing.T) {
-	for _, cursor := range []string{"page\x00two", "page \xF6"} {
+// TestContinuationPoint_MayHoldAnyBytes: "The Continuation Point will allow the
+// Client to resume the Browse request from the previous completion point"
+// (§3.8.1, p.70), and that is up to the server, whatever the backend's cursor
+// consists of. XML can carry neither the first two nor, in an attribute, a
+// line break as such.
+func TestContinuationPoint_MayHoldAnyBytes(t *testing.T) {
+	for _, cursor := range []string{"page\x00two", "page \xF6", " a\r\n\tb ", `<"&:>`, "\uFFFD\uFFFE"} {
+		br := &pagingBrowser{nextCurs: cursor}
 		be, _, _ := newMinimalBackend()
-		be.Browser = &testBrowser{result: backend.BrowseResult{
-			Elements: []backend.BrowseElement{{Name: "a"}}, ContinuationPoint: cursor}}
-		log := &recordingLogger{}
-		h := newTestHandler(t, be, Config{}, clock.Real{})
-		h.log = log
-		raw := readBody(t, postSOAP(t, h, browseRequestBody()))
-		if !strings.Contains(raw, ":E_FAIL<") {
-			t.Errorf("%q: want the fault E_FAIL, got %s", cursor, raw)
+		be.Browser = br
+		h, log := newLoggedHandler(t, be)
+		first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
+		if strings.Contains(first.ContinuationPoint, "page") {
+			t.Errorf("%q is sent as it is: %q", cursor, first.ContinuationPoint)
 		}
-		if logged := strings.Join(log.Lines(), "\n"); !strings.Contains(logged, "ContinuationPoint") || strings.Contains(logged, "page") {
-			t.Errorf("%q: want an entry about the ContinuationPoint without its content:\n%s", cursor, logged)
+		postSOAP(t, h, opElement("Browse", `ContinuationPoint="`+first.ContinuationPoint+`"`, ""))
+		if got := br.Cursors(); len(got) != 2 || got[1] != cursor {
+			t.Errorf("the backend got the cursors %q, want %q the second time", got, cursor)
+		}
+		if lines := log.Lines(); len(lines) != 0 {
+			t.Errorf("%q: logged %q", cursor, lines)
 		}
 	}
 }

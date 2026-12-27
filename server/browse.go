@@ -110,15 +110,6 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	// backend's own flag says.
 	cursor := bres.ContinuationPoint
 	moreElements := bres.MoreElements || cursor != ""
-	if !xmlda.ValidText(cursor) {
-		// The client would get another cursor than the backend issued, and
-		// its next request would be refused for a reason that lies here.
-		h.log.Error("the backend's ContinuationPoint is not valid in XML, so no client could send it back; "+
-			"replying with a fault (see xmlda.ValidText)", "of", quotedName(ref.ItemName), "bytes", len(cursor))
-		h.metrics.IncRequestError("Browse", "backend_error")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
-		return
-	}
 
 	// A backend that returned more than it was asked for is truncated here
 	// rather than trusted ("Server must not return any more elements than

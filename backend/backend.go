@@ -235,7 +235,8 @@ type BrowseElement struct {
 type BrowseResult struct {
 	Elements []BrowseElement
 	// ContinuationPoint is the backend's own opaque cursor for the next
-	// page, "" if none.
+	// page, "" if none. It may consist of any bytes. The client cannot change
+	// it, but it can read it.
 	ContinuationPoint string
 	MoreElements      bool
 }

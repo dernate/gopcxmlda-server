@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"strings"
 	"sync"
@@ -138,12 +139,13 @@ func TestContinuationToken_ForgedCursorIsRejected(t *testing.T) {
 	if token == "" {
 		t.Fatal("no continuation point was issued")
 	}
-	if !strings.HasSuffix(token, ":page-2") {
+	encode := base64.RawURLEncoding.EncodeToString
+	if !strings.HasSuffix(token, ":"+encode([]byte("page-2"))) {
 		t.Fatalf("the token does not end in the backend's own cursor: %q", token)
 	}
 
 	// Now forge one: keep the authenticated prefix, swap the cursor.
-	forged := strings.TrimSuffix(token, "page-2") + "../../etc/passwd"
+	forged := strings.TrimSuffix(token, encode([]byte("page-2"))) + encode([]byte("../../etc/passwd"))
 	resp := postSOAP(t, h, browseBody(`MaxElementsReturned="10" ContinuationPoint="`+forged+`"`))
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("a forged cursor was accepted (status %d)", resp.StatusCode)
