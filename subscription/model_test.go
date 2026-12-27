@@ -180,20 +180,21 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 
 	var items []*modelItem
 	var handles []Handle
-	byName := map[string]*modelItem{}
 	for s := range 3 {
 		var reqs []CreateItemRequest
 		for k := range 2 {
 			it := &modelItem{name: fmt.Sprintf("%d%d", s, k), buffered: rng.Intn(3) > 0, deadband: []float64{0, 10, 30}[rng.Intn(3)],
 				state: modelState{val: 100}, ref: modelState{val: 100}}
-			items, byName[it.name], r.items[it.name] = append(items, it), it, it.state
+			items = append(items, it)
+			r.mu.Lock() // the subscriptions before this one are polling
+			r.items[it.name] = it.state
+			r.mu.Unlock()
 			reqs = append(reqs, CreateItemRequest{Ref: backend.ItemRef{ItemName: it.name}, RequestedSamplingRate: time.Second,
 				Deadband: it.deadband, EnableBuffering: it.buffered})
 		}
-		handles = append(handles, subscribe(t, m, reqs...))
-	}
-	if push {
-		for _, h := range handles {
+		h := subscribe(t, m, reqs...)
+		handles = append(handles, h)
+		if push { // one after the other, so that pusher.events has their order
 			s := m.subs[h]
 			eventually(t, 10*time.Second, "the re-read after the watch began", func() bool { return s.rereads.Load() == 1 })
 		}
@@ -336,7 +337,7 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 		all := rng.Intn(3) == 0
 		sent := map[*modelItem]*modelState{}
 		defer func() {
-			if p := recover(); p != nil && p != errModelPanic {
+			if p := recover(); p != nil && p != any(errModelPanic) {
 				panic(p)
 			}
 			for i, it := range items {
