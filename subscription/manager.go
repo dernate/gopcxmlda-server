@@ -204,9 +204,10 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	// pollSem holds the MaxConcurrentPolls slots, testSem those for reads
-	// of suspects (suspects.go), and lentSem those that slow reads have
-	// given back early (pollSlot).
-	pollSem, testSem, lentSem chan struct{}
+	// of suspects (suspects.go), of which retrySem limits those for retries
+	// of dead ones (testSlot), and lentSem those that slow reads have given
+	// back early (pollSlot).
+	pollSem, testSem, retrySem, lentSem chan struct{}
 	// pollGate, createGate and optionalGate are the hard limits on calls
 	// inside the backend: for polls, for Subscribe's reads, and for
 	// ReviseSamplingRates and WatchItems.
@@ -249,6 +250,7 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 		rootCancel: cancel,
 		pollSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		testSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
+		retrySem:   make(chan struct{}, max(1, cfg.MaxConcurrentPolls/2)),
 		lentSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		budget:     &sampleBudget{max: int64(cfg.MaxTotalBufferedSamples)},
 	}

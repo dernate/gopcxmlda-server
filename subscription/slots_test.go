@@ -15,9 +15,11 @@ import (
 
 // slowDevice takes work for every read. If serial, it does one at a time
 // and the others wait inside it. Reads that include a dead item ignore
-// their context and never return until release is closed.
+// their context and never return until release is closed, or, if honours,
+// return when their context ends.
 type slowDevice struct {
 	serial  bool
+	honours bool
 	line    sync.Mutex
 	release chan struct{}
 
@@ -77,6 +79,9 @@ func (r *slowDevice) Read(ctx context.Context, items []backend.ReadRequestItem) 
 	if hang {
 		<-ctx.Done()
 		leave()
+		if r.honours {
+			return nil, ctx.Err()
+		}
 		<-r.release
 		return nil, errors.New("too late")
 	}
