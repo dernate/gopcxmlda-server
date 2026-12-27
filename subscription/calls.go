@@ -24,6 +24,10 @@ import (
 // every one of them passes a callGate, which counts it until the backend
 // has really returned.
 
+// maxRangeWait is the longest that a Subscribe waits for engineering unit
+// ranges.
+const maxRangeWait = 2 * time.Second
+
 // Operation names for telemetry.
 const (
 	opSubscribe = "Subscribe"
@@ -45,10 +49,12 @@ const (
 	// MiB, not counting what the backend itself keeps for each.
 	minPollCalls = 4096
 	// maxCreateCalls is the limit on Subscribe's own reads, and once more on
-	// the optional calls it can do without (ReviseSamplingRates, GetProperties,
-	// WatchItems). They are separate so that none of these uses up what
-	// another one needs.
+	// the optional calls it can do without (ReviseSamplingRates, WatchItems).
+	// They are separate so that none of these uses up what another one needs.
 	maxCreateCalls = 1024
+	// maxRangeCalls is the limit on the calls for engineering unit ranges
+	// (Manager.deadbands). Low, because a Subscribe loses least without one.
+	maxRangeCalls = 128
 	// lastRepeats is how many of the calls callGate leaves for repeating
 	// stuck ones are handed out one at a time.
 	lastRepeats = 16

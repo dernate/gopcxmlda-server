@@ -243,8 +243,11 @@ type Manager struct {
 	pollSem, testSem, retrySem, lentSem chan struct{}
 	// pollGate, createGate and optionalGate are the hard limits on calls
 	// inside the backend: for polls, for Subscribe's reads, and for
-	// ReviseSamplingRates, GetProperties and WatchItems.
-	pollGate, createGate, optionalGate *callGate
+	// ReviseSamplingRates and WatchItems. rangeGate is that for the
+	// GetProperties of Manager.deadbands. It has its own, because a
+	// subscription whose WatchItems is refused is polled for all its life, and
+	// that is too much to pay for a range.
+	pollGate, createGate, optionalGate, rangeGate *callGate
 
 	// budget bounds buffered samples across every subscription
 	// (Config.MaxTotalBufferedSamples).
@@ -294,7 +297,8 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 	}
 	m.pollGate = gate("polls", max(minPollCalls, callsPerPollSlot*cfg.MaxConcurrentPolls))
 	m.createGate = gate("Subscribe reads", maxCreateCalls)
-	m.optionalGate = gate("Subscribe rates, ranges and watches", maxCreateCalls)
+	m.optionalGate = gate("Subscribe rates and watches", maxCreateCalls)
+	m.rangeGate = gate("Subscribe ranges", maxRangeCalls)
 	m.startReaper()
 	return m
 }

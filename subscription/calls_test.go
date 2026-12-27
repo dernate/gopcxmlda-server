@@ -246,6 +246,7 @@ func testGateLimits(t *testing.T, polls, allPolls int) {
 		{"all polls", m.pollGate, allPolls / 2, allPolls},
 		{"Subscribe reads", m.createGate, 512, 1024},
 		{"Subscribe rates and watches", m.optionalGate, 512, 1024},
+		{"Subscribe ranges", m.rangeGate, 64, 128},
 	} {
 		// Subscribe's own call counts until its goroutine is gone, which can
 		// be a moment after Create has returned.

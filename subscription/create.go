@@ -396,6 +396,10 @@ func (m *Manager) reviseSamplingRates(ctx context.Context, items []CreateItemReq
 //
 // The range is that of the properties highEU and lowEU (§3.1.10, p.41). They
 // are asked for once, so a later change of the range does not count.
+//
+// A Subscribe does not wait long for them, and leaves time for the calls that
+// come after this one: without a range it only reports more, but if its request
+// ends before WatchItems has answered, the subscription is never pushed.
 func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read []backend.Result[backend.ItemSample]) []float64 {
 	bands := make([]float64, len(items))
 	if m.backend.Properties == nil {
@@ -414,17 +418,31 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read
 	if len(asked) == 0 {
 		return bands
 	}
-	results, err := createCall(ctx, m, newCallKey("GetProperties", askedItems), m.optionalGate,
+	wait := maxRangeWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/4)
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	results, err := createCall(ctx, m, newCallKey("GetProperties", askedItems), m.rangeGate,
 		func(ctx context.Context) ([]backend.Result[[]backend.Property], error) {
 			return m.backend.Properties.GetProperties(ctx, reqs)
 		})
+	// Any client can cause these with every Subscribe.
+	problem := func(kind, msg string, args ...any) {
+		m.problems.Log(m.clock.Now(), m.log.Warn, kind, "GetProperties", msg, args...)
+	}
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		problem("range timeout", "subscription: GetProperties did not return the engineering unit ranges in time, ignoring the deadbands",
+			"error", err.Error())
+		return bands
 	case err != nil:
-		m.log.Warn("subscription: GetProperties for the engineering unit ranges failed, ignoring the deadbands",
+		problem("range error", "subscription: GetProperties for the engineering unit ranges failed, ignoring the deadbands",
 			"error", err.Error())
 		return bands
 	case len(results) != len(reqs):
-		m.log.Warn("subscription: GetProperties returned the wrong number of results, ignoring the deadbands",
+		problem("range count", "subscription: GetProperties returned the wrong number of results, ignoring the deadbands",
 			"requested", len(reqs), "returned", len(results))
 		return bands
 	}

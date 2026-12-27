@@ -3,8 +3,11 @@ package subscription
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,5 +142,86 @@ func TestDeadband_AsksForRangesOnlyWhereNeeded(t *testing.T) {
 	}
 	if !slices.Equal(changed, []string{"a", "b"}) {
 		t.Errorf("changes of %v, want a and b", changed)
+	}
+}
+
+// stuckRanges pushes, but never answers a question for a range.
+type stuckRanges struct {
+	*fakeReader
+	asked   atomic.Int64
+	release chan struct{}
+}
+
+func (r *stuckRanges) GetProperties(context.Context, []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+	r.asked.Add(1)
+	<-r.release
+	return nil, nil
+}
+
+func (r *stuckRanges) WatchItems(ctx context.Context, _ []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	ch := make(chan backend.ChangeEvent)
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch, nil
+}
+
+// TestDeadband_StuckRangeQueryCostsOnlyTheDeadband: a subscription can do
+// without a range, but not without WatchItems, or it is polled for all its
+// life. The question for the range used to take the whole time of the request,
+// so that none was left for WatchItems, and to use up the limit on calls that
+// the WatchItems of every other client shared with it.
+func TestDeadband_StuckRangeQueryCostsOnlyTheDeadband(t *testing.T) {
+	r := &stuckRanges{fakeReader: newFakeReader(), release: make(chan struct{})}
+	log := newLogCounter()
+	m := NewManager(backend.Backend{Reader: r, Properties: r}, clocktest.New(testEpoch), log, nil, Config{ReapInterval: time.Hour, BackendTimeout: time.Hour})
+	defer shutdownManager(t, m)
+	defer close(r.release)
+
+	const clients = maxCreateCalls + 100
+	create := func(ctx context.Context, name string, deadband float64) {
+		ref := backend.ItemRef{ItemName: name}
+		r.Set(ref, xmlda.NewInt32(1))
+		res, err := m.Create(ctx, CreateRequest{Items: []CreateItemRequest{{Ref: ref, RequestedSamplingRate: time.Second, Deadband: deadband}}})
+		if err != nil || res.Handle == "" {
+			t.Errorf("%s: %+v, %v", name, res, err)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := range clients {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			create(ctx, fmt.Sprint("item", i), 1)
+			if ctx.Err() != nil {
+				t.Error("the query took all of the request's time")
+			}
+		})
+	}
+	wg.Wait()
+	if n := log.count("ranges in time"); n != 1 {
+		t.Errorf("%d log entries for %d queries without an answer, want 1", n, clients)
+	}
+	if running, _ := m.rangeGate.counts(); running != maxRangeCalls || r.asked.Load() != maxRangeCalls {
+		t.Errorf("%d queries are stuck and %d were made, want %d", running, r.asked.Load(), maxRangeCalls)
+	}
+
+	start := time.Now()
+	create(context.Background(), "no time limit", 1)
+	if d := time.Since(start); d > maxRangeWait+20*time.Second {
+		t.Errorf("a Subscribe without a time limit took %v", d)
+	}
+	create(context.Background(), "healthy", 0)
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	polled := 0
+	for _, s := range m.subs {
+		s.mu.Lock()
+		if !s.pushed {
+			polled++
+		}
+		s.mu.Unlock()
+	}
+	if polled != 0 || len(m.subs) != clients+2 {
+		t.Errorf("%d of %d subscriptions are polled although the backend pushes", polled, len(m.subs))
 	}
 }
