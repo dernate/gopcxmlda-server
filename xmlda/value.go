@@ -2109,8 +2109,8 @@ const maxAnyTypeArrayDepth = 64
 
 // UnmarshalXML implements xml.Unmarshaler. It does not fail on the xsi:type
 // of a vendor — see ADR-003 — but on one in the namespace of XML Schema or of
-// OPC XML-DA that is no type of a value there (see CheckEncodable). It never
-// panics on malformed input; all failures are returned as errors.
+// OPC XML-DA that is not defined there (see CheckEncodable). It never panics on
+// malformed input; all failures are returned as errors.
 //
 // Whatever it returns, it leaves the decoder positioned immediately after
 // start's matching end tag. That invariant is what lets a caller treat a

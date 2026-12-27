@@ -8,6 +8,24 @@ import (
 	"unicode/utf8"
 )
 
+// otherBuiltInTypes are the types that every schema has without defining them,
+// except those that scalarTypesByQName has: the built-in datatypes of XML
+// Schema Part 2: Datatypes (version 1.0), section 3, which are first the
+// primitive and then the derived ones here, and the two they all come from. The
+// protocol does not ask for them, but "Servers may support values of a type
+// other than those specified above" (§2.7.1, p.24): they are passed through as
+// they are, like those of a vendor (KindUnknown, ADR-003).
+var otherBuiltInTypes = map[string]bool{
+	"anyType": true, "anySimpleType": true,
+
+	"gYearMonth": true, "gYear": true, "gMonthDay": true, "gDay": true, "gMonth": true,
+	"hexBinary": true, "anyURI": true, "NOTATION": true,
+
+	"normalizedString": true, "token": true, "language": true, "NMTOKEN": true, "NMTOKENS": true,
+	"Name": true, "NCName": true, "ID": true, "IDREF": true, "IDREFS": true, "ENTITY": true, "ENTITIES": true,
+	"integer": true, "nonPositiveInteger": true, "negativeInteger": true, "nonNegativeInteger": true, "positiveInteger": true,
+}
+
 // CheckEncodable reports whether v can be put on the wire, and if not,
 // why. A Value that passes is guaranteed to marshal, into content that is
 // valid for the type it declares.
@@ -29,12 +47,17 @@ func (v Value) CheckEncodable() error {
 	if !isNCName(v.typeName.Local) || !v.possibleNamespace(v.typeName.Space) {
 		return fmt.Errorf("xmlda: %s is not a possible name of a type", v.typeName)
 	}
-	if v.kind == KindUnknown && v.typeName != anyTypeName && (v.typeName.Space == Namespace || v.typeName.Space == XSDNamespace) {
-		// A type of a vendor has a namespace of the vendor. In these two, only
-		// the types of the tables in §2.7.1 (pp. 23-24) and §2.7.3 (pp. 24-25)
-		// and OPCQuality are types of a value: "a subset of those defined in
-		// XML Schema". Servers "may support" others (p.24); this one does not.
-		return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", v.typeName)
+	if v.kind == KindUnknown {
+		// A type of a vendor has a namespace of the vendor. With a name that
+		// these two do not define, no document is valid.
+		switch v.typeName.Space {
+		case Namespace:
+			return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", v.typeName.Local)
+		case XSDNamespace:
+			if !otherBuiltInTypes[v.typeName.Local] {
+				return fmt.Errorf("xmlda: XML Schema has no type %s", v.typeName.Local)
+			}
+		}
 	}
 	if v.isNil {
 		return nil

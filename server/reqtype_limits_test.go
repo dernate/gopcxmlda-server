@@ -170,12 +170,15 @@ func TestUndefinedTypeOfTheProtocol(t *testing.T) {
 
 // TestTypesOfValues has the types a client can name for a value: those of the
 // tables in §2.7.1 (pp. 23-24) and §2.7.3 (pp. 24-25), OPCQuality, which the
-// quality property has (§3.1.10), and those of a vendor. Any other name in the
-// namespace of XML Schema or of OPC XML-DA is an E_BADTYPE, as the type of a
-// Value and as a ReqType, whether the item has a value to convert or not.
+// quality property has (§3.1.10), those of a vendor, and the other built-in
+// types of XML Schema: "Servers may support values of a type other than those
+// specified above" (p.24). Like a vendor's, they come back as they were
+// written. Any other name in the namespace of XML Schema or of OPC XML-DA is an
+// E_BADTYPE, as the type of a Value and as a ReqType, whether the item has a
+// value to convert or not.
 func TestTypesOfValues(t *testing.T) {
 	const xsd, opc = xmlda.XSDNamespace, xmlda.Namespace
-	type names map[string]string // name, literal
+	type names = map[string]string // name, literal
 	array := func(elem, literal string) string {
 		return `<` + elem + ` xmlns="` + opc + `">` + literal + `</` + elem + `>`
 	}
@@ -195,11 +198,10 @@ func TestTypesOfValues(t *testing.T) {
 			"ArrayOfDouble": array("double", "1"), "ArrayOfBoolean": array("boolean", "true"), "ArrayOfString": array("string", "a"),
 			"ArrayOfDateTime": array("dateTime", "2026-01-01T00:00:00Z"), "ArrayOfAnyType": xsiInt, "OPCQuality": ""}},
 		{"urn:vendor", true, names{"nosuch": "1", "int": "1", "hexBinary": "01", "ArrayOfNothing": ""}},
-		// The second to fourth line are types of XML Schema, but not of this protocol.
-		{xsd, false, names{"nosuch": "1", "Int": "1", "ArrayOfInt": "", "OPCQuality": "",
-			"hexBinary": "01", "integer": "1", "nonNegativeInteger": "1", "positiveInteger": "1", "anyURI": "urn:a", "anySimpleType": "1",
-			"normalizedString": "a", "token": "a", "language": "de", "Name": "a", "NCName": "a", "ID": "a", "NOTATION": "t:a", "NMTOKEN": "a",
-			"gYear": "2026", "gYearMonth": "2026-01", "gMonth": "--01", "gMonthDay": "--01-01", "gDay": "---01"}},
+		{xsd, true, otherBuiltInTypes},
+		// The last ones are of XML Schema 1.1, which came after the protocol.
+		{xsd, false, names{"nosuch": "1", "Int": "1", "ArrayOfInt": "", "OPCQuality": "", "Integer": "1", "hexbinary": "01",
+			"dateTimeStamp": "2026-01-01T00:00:00Z", "dayTimeDuration": "PT1S", "yearMonthDuration": "P1Y", "anyAtomicType": "1"}},
 		{opc, false, names{"nosuch": "1", "int": "1", "ArrayOfUnsignedByte": array("unsignedByte", "1"), "ArrayOfDuration": "", "ItemValue": ""}},
 	} {
 		want := xmlda.ErrBadType
@@ -224,9 +226,23 @@ func TestTypesOfValues(t *testing.T) {
 					if got != want || (w.items != 0) != tc.defined {
 						t.Errorf("Write of a %s: ResultID %v and %d items written, want %v", form, got, w.items, want)
 					}
+					if otherBuiltInTypes[local] == "" || tc.space != xsd || form != "value" {
+						continue
+					}
+					sent := `<Value xsi:type="xsd:` + local + `">` + literal + `</Value>`
+					if read := readBody(t, postSOAP(t, h, readRequestBody([]string{"A"}))); !strings.Contains(raw, sent) || !strings.Contains(read, sent) {
+						t.Errorf("want %s in the reply to the Write and the Read: %s\n%s", sent, raw, read)
+					}
 				}
 				if tc.defined {
 					return // what converts to what is tested elsewhere
+				}
+				// Only in an array: a nil value by itself is not sent, nor is its type.
+				own := backend.ItemSample{Quality: xmlda.NewGoodQuality(),
+					Value: xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewNil(xmlda.QName{Space: tc.space, Local: local})}))}
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: sampleReader{own}}, Config{}, nil)
+				if raw := readBody(t, postSOAP(t, h, readRequestBody([]string{"A"}))); !strings.Contains(raw, `ResultID="opc:E_FAIL"`) {
+					t.Errorf("Read of a backend's value of that type: %s", raw)
 				}
 				bad := xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)
 				for state, sample := range map[string]backend.ItemSample{
@@ -247,4 +263,13 @@ func TestTypesOfValues(t *testing.T) {
 			})
 		}
 	}
+}
+
+// otherBuiltInTypes are the built-in types of XML Schema that the table in
+// §2.7.1 does not have, each with a literal of it.
+var otherBuiltInTypes = map[string]string{
+	"anySimpleType": "1", "gYearMonth": "2026-01", "gYear": "2026", "gMonthDay": "--01-01", "gDay": "---01", "gMonth": "--01",
+	"hexBinary": "01", "anyURI": "urn:a", "NOTATION": "t:a", "normalizedString": " a  b ", "token": "a", "language": "de",
+	"NMTOKEN": "a", "NMTOKENS": "a b", "Name": "a", "NCName": "a", "ID": "a", "IDREF": "a", "IDREFS": "a b", "ENTITY": "a", "ENTITIES": "a b",
+	"integer": "123456789012345678901234567890", "nonPositiveInteger": "-1", "negativeInteger": "-1", "nonNegativeInteger": "1", "positiveInteger": "+01",
 }

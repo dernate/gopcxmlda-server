@@ -41,9 +41,10 @@ func convertToType(v xmlda.Value, t xmlda.QName) (xmlda.Value, error) {
 }
 
 // undefinedType reports whether reqType names a type in the namespace of XML
-// Schema or of OPC XML-DA that OPC XML-DA does not have for values, so that no
-// value can ever be converted to it. "anyType" is none, as in coerceToReqType.
-// Of a vendor's type only the backend knows whether it exists.
+// Schema or of OPC XML-DA that is not defined there, so that no value can ever
+// be converted to it. "anyType" is none, as in coerceToReqType. A vendor's type
+// and the types of XML Schema that the protocol does not list may be the item's
+// own, which is a matter of its value.
 func undefinedType(reqType *xmlda.QName) bool {
 	if reqType == nil || reqType.Local == "anyType" || reqType.Space != xmlda.XSDNamespace && reqType.Space != xmlda.Namespace {
 		return false
