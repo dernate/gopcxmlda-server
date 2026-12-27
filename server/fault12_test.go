@@ -529,11 +529,12 @@ func faultBytes11(code soap.QName, text string) string {
 
 // TestFault12_HeaderBeforeBody: whether the header blocks are understood is
 // found out first, and "faults relating to the contents of the SOAP body MUST
-// NOT be generated in this step" (Part 1, §2.6). SOAP 1.1 has no such order,
-// and its answers are what they were.
+// NOT be generated in this step" (Part 1, §2.6). SOAP 1.1 has an order too (§2),
+// but its answers are left as they were, to keep them unchanged.
 //
 // Not covered, because not so: a known operation whose RequestDeadline has
 // passed, or which the server's state or a limit forbids, is refused for that.
+// §2.6 permits it: "any single fault from the set of possible faults".
 func TestFault12_HeaderBeforeBody(t *testing.T) {
 	const header = `<SOAP-ENV:Header><x:h xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1"/></SOAP-ENV:Header>`
 	for name, tc := range map[string]struct {

@@ -736,7 +736,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok && version == soap.Version12 {
 		// The header comes first (Part 1, §2.6). A known operation finds that
-		// out as it decodes its request; SOAP 1.1 prescribes no order.
+		// out as it decodes its request; the server may still report another
+		// fault before (deadline, limits, its state), as §2.6 permits: "any
+		// single fault from the set of possible faults". SOAP 1.1 has an order
+		// too (§2), but its answers are left as they were.
 		var env soap.Envelope[struct{}]
 		var mu *soap.MustUnderstandError
 		if errors.As(doc.Decode(&env), &mu) {
