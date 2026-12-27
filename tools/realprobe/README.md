@@ -119,7 +119,7 @@ is a result), 4 a name was found in the result (no zip was made).
 
 - `summary.md`: one line per case,
 - `cases/<id>.request.xml` and `cases/<id>.response.txt`,
-- `run.json`: version, options, order and duration of the cases,
+- `run.json`: version (with a fingerprint of the source), options, order and duration of the cases,
 - a zip of all this, the one file to hand back.
 
 Nothing is uploaded. The case numbers never change their meaning, so results of

@@ -2,6 +2,9 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,6 +36,23 @@ func (r *report) ordered() []*outcome {
 		}
 	}
 	return append(out, r.engine.cleanups...)
+}
+
+// The program's own source, to tell which one made a result: a commit is not
+// known under "go run", and in a git worktree Go names the wrong one.
+//
+//go:embed *.go go.mod
+var source embed.FS
+
+func sourceID() string {
+	h := sha256.New()
+	names, _ := source.ReadDir(".") // sorted; an embedded file can be read
+	for _, n := range names {
+		b, _ := source.ReadFile(n.Name())
+		// Git may have changed the line ends on Windows.
+		_, _ = fmt.Fprintf(h, "%s\n%s\n", n.Name(), strings.ReplaceAll(string(b), "\r\n", "\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func commit() string {
@@ -182,8 +202,8 @@ func (r *report) write(dir string) error {
 	var s strings.Builder
 	s.WriteString("# Result of realprobe\n\n")
 	s.WriteString("Names, addresses and vendor strings are replaced by placeholders. Read all files before you pass them on.\n\n")
-	fmt.Fprintf(&s, "- probe version %s, commit %s\n- started %s\n- requests sent: %d, clean-up included; planned at most %d\n- cases that ran: %d of %d\n",
-		probeVersion, commit(), r.started.UTC().Format(time.RFC3339), e.sent, r.planned, ran, len(cases))
+	fmt.Fprintf(&s, "- probe version %s, source %s, commit %s\n- started %s\n- requests sent: %d, clean-up included; planned at most %d\n- cases that ran: %d of %d\n",
+		probeVersion, sourceID(), commit(), r.started.UTC().Format(time.RFC3339), e.sent, r.planned, ran, len(cases))
 	if e.stopped != "" {
 		fmt.Fprintf(&s, "- **The probe stopped early:** %s\n", cell(e.stopped))
 	}
@@ -202,6 +222,7 @@ func (r *report) write(dir string) error {
 
 	run, err := json.MarshalIndent(map[string]any{
 		"probeVersion": probeVersion,
+		"source":       sourceID(),
 		"commit":       commit(),
 		"startedUTC":   r.started.UTC().Format(time.RFC3339),
 		"url":          e.cfg.url.Scheme + "://HOST/[withheld]",
