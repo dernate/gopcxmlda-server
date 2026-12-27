@@ -277,6 +277,15 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	}
 
 	// --- children ---
+	// once refuses a second <Value> or <Quality>: the last one would be
+	// written, and nothing would say so.
+	once := func(seen *bool, name string) {
+		if *seen {
+			record(name, ErrBadType, fmt.Errorf("more than one <%s>", name))
+		}
+		*seen = true
+	}
+	var valueSeen, qualitySeen bool
 	for done := false; !done; {
 		tok, err := d.Token()
 		if err != nil {
@@ -297,6 +306,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				// specification's own "blank string" answer, not an absence.
 				iv.DiagnosticInfo = &text
 			case "Value":
+				once(&valueSeen, "Value")
 				vt := t
 				if hasQualifier && qualifierErr == nil {
 					vt.Attr = valueTypeFromQualifier(qualifier, qualifierRaw, vt.Attr)
@@ -316,6 +326,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				}
 				iv.Value = &v
 			case "Quality":
+				once(&qualitySeen, "Quality")
 				var q OPCQuality
 				if err := q.UnmarshalXML(d, t); err != nil {
 					// The same distinction as for a value: "BAD" is no

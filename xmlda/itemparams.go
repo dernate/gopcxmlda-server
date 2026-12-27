@@ -191,6 +191,23 @@ type xmlUnmarshalerPtr[T any] interface {
 	UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 }
 
+// atMostOne is a child element that the schema allows once. encoding/xml keeps
+// the last one of several, so the items of any other <ItemList> would be
+// dropped without a word, and a Write would report success.
+type atMostOne[T any] struct {
+	v    T
+	seen bool
+}
+
+// UnmarshalXML implements xml.Unmarshaler.
+func (o *atMostOne[T]) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if o.seen {
+		return fmt.Errorf("xmlda: more than one <%s>", start.Name.Local)
+	}
+	o.seen = true
+	return d.DecodeElement(&o.v, &start)
+}
+
 // decodeRepeatedElements reads start's children, decoding each one named
 // elemName via its own UnmarshalXML and skipping everything else, until
 // start's matching EndElement. It is the shared decode loop behind

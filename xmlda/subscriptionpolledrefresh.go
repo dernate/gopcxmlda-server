@@ -65,9 +65,9 @@ func (r SubscriptionPolledRefreshRequest) MarshalXML(e *xml.Encoder, start xml.S
 // UnmarshalXML implements xml.Unmarshaler.
 func (r *SubscriptionPolledRefreshRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var shadow struct {
-		HoldTime         *wireTime      `xml:"HoldTime,attr"`
-		Options          RequestOptions `xml:"Options"`
-		ServerSubHandles []string       `xml:"ServerSubHandles"`
+		HoldTime         *wireTime                 `xml:"HoldTime,attr"`
+		Options          atMostOne[RequestOptions] `xml:"Options"`
+		ServerSubHandles []string                  `xml:"ServerSubHandles"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding SubscriptionPolledRefresh request: %w", attributeError(start, err))
@@ -86,7 +86,7 @@ func (r *SubscriptionPolledRefreshRequest) UnmarshalXML(d *xml.Decoder, start xm
 		return err
 	}
 	r.ReturnAllItems = boolOrDefault(returnAll, false)
-	r.Options = shadow.Options
+	r.Options = shadow.Options.v
 	r.ServerSubHandles = shadow.ServerSubHandles
 	return nil
 }

@@ -78,6 +78,9 @@ func (l *SubscribeItemList) UnmarshalXML(d *xml.Decoder, start xml.StartElement)
 type SubscribeRequest struct {
 	// ReturnValuesOnReply controls whether current values are inlined in
 	// the response (REQ-SUBSCRIPTION-001).
+	//
+	// The schema requires the attribute. A request without it is taken for
+	// one that asks for no values, which is the reading that does no harm.
 	ReturnValuesOnReply bool
 	// SubscriptionPingRate is the liveness/abandonment timer, in
 	// milliseconds; 0 means "use the server's own default" — see
@@ -130,14 +133,14 @@ func (r *SubscribeRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 	}
 	r.Params = p
 	var shadow struct {
-		Options  RequestOptions    `xml:"Options"`
-		ItemList SubscribeItemList `xml:"ItemList"`
+		Options  atMostOne[RequestOptions]    `xml:"Options"`
+		ItemList atMostOne[SubscribeItemList] `xml:"ItemList"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding Subscribe request: %w", err)
 	}
-	r.Options = shadow.Options
-	r.ItemList = shadow.ItemList
+	r.Options = shadow.Options.v
+	r.ItemList = shadow.ItemList.v
 	return nil
 }
 
