@@ -24,6 +24,15 @@ func fault(code xmlda.ErrorCode, text string) *soap.Fault {
 	return &soap.Fault{Code: toSoapQName(code), Text: text}
 }
 
+// sendersFault marks f as the fault of the message, which is "not to be resent
+// without change" (SOAP 1.2 Part 1, §5.4.6). It is for faults whose cause says
+// so although the code does not; see isSenderFault. SOAP 1.1 has no place for
+// it beside an OPC code.
+func sendersFault(f *soap.Fault) *soap.Fault {
+	f.Sender = true
+	return f
+}
+
 // backendErrorFault maps a whole-operation error from a backend call (or
 // from subscription.Manager, which surfaces the same kind of plain Go
 // errors for whole-operation failures) to a soap.Fault, per ADR-005.

@@ -58,7 +58,7 @@ func (h *Handler) refuseOverlong(w http.ResponseWriter, version soap.Version, op
 	h.metrics.IncRequestError(opName, "identifier_too_long")
 	h.log.Warn("request refused by a configured limit", "operation", opName,
 		"limit", "Config.MaxIdentifierLength", "value", h.cfg.MaxIdentifierLength, "field", field)
-	writeFault(w, version, fault(code, h.overlongText(field)))
+	writeFault(w, version, sendersFault(fault(code, h.overlongText(field))))
 }
 
 // refuseTooLarge answers a request larger than Config.MaxRequestBodyBytes,
@@ -74,8 +74,8 @@ func (h *Handler) refuseTooLarge(w http.ResponseWriter, version soap.Version) {
 	h.metrics.IncRequestError("unknown", "request_too_large")
 	h.log.Warn("request refused by a configured limit", "operation", "unknown",
 		"limit", "Config.MaxRequestBodyBytes", "value", h.cfg.MaxRequestBodyBytes)
-	writeFault(w, version, limitExceededFault(fmt.Sprintf(
-		"the request is larger than the %d bytes this server is configured to accept", h.cfg.MaxRequestBodyBytes)))
+	writeFault(w, version, sendersFault(limitExceededFault(fmt.Sprintf(
+		"the request is larger than the %d bytes this server is configured to accept", h.cfg.MaxRequestBodyBytes))))
 }
 
 // rejectOverlongOptions is rejectOverlong for the operations that carry a

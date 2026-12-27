@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"go/ast"
@@ -218,10 +219,7 @@ func TestFault12_EveryCode(t *testing.T) {
 
 			w = httptest.NewRecorder()
 			writeFault(w, soap.Version11, &soap.Fault{Code: code, Text: "text"})
-			want := xml.Header + `<SOAP-ENV:Envelope xmlns:SOAP-ENV="` + soap.NS11 + `" xmlns:q0="` + code.Space + `">` +
-				`<SOAP-ENV:Header></SOAP-ENV:Header><SOAP-ENV:Body><SOAP-ENV:Fault>` +
-				`<faultcode xmlns:q0="` + code.Space + `">q0:` + code.Local + `</faultcode><faultstring>text</faultstring><detail></detail>` +
-				`</SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>`
+			want := faultBytes11(code, "text")
 			if got := w.Body.String(); got != want || w.Code != http.StatusInternalServerError {
 				t.Errorf("SOAP 1.1: status %d, got\n%s\nwant\n%s", w.Code, got, want)
 			}
@@ -292,8 +290,8 @@ func TestFault12_OnTheWire(t *testing.T) {
 			`<SOAP-ENV:Header><x:h xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1"/></SOAP-ENV:Header><SOAP-ENV:Body>`, 1), "MustUnderstand", soap.QName{}},
 		"no operation":        {soapBody(""), "Sender", soap.QName{}},
 		"unknown operation":   {opElement("Reed", "", ""), "Sender", opc(xmlda.ErrNotSupported)},
-		"no items":            {opElement("Read", "", ""), "Receiver", opc(xmlda.ErrFail)},
-		"too many items":      {readRequestBody([]string{"A", "B", "C"}), "Receiver", opc(xmlda.ErrOutOfMemory)},
+		"no items":            {opElement("Read", "", ""), "Sender", opc(xmlda.ErrFail)},
+		"too many items":      {readRequestBody([]string{"A", "B", "C"}), "Sender", opc(xmlda.ErrOutOfMemory)},
 		"deadline, Read":      {opElement("Read", "", old+list), "Receiver", opc(xmlda.ErrTimedOut)},
 		"deadline, Write":     {opElement("Write", "", old+list), "Receiver", opc(xmlda.ErrTimedOut)},
 		"deadline, Subscribe": {opElement("Subscribe", "", old+list), "Receiver", opc(xmlda.ErrTimedOut)},
@@ -301,7 +299,7 @@ func TestFault12_OnTheWire(t *testing.T) {
 		"hold time":           {polledRefreshRequestBody("x", "2999-01-01T00:00:00Z", 0, true), "Sender", opc(xmlda.ErrInvalidHoldTime)},
 		"filter":              {opElement("Browse", `BrowseFilter="none"`, ""), "Sender", opc(xmlda.ErrInvalidFilter)},
 		"continuation point":  {opElement("Browse", `ContinuationPoint="x"`, ""), "Sender", opc(xmlda.ErrInvalidContinuationPoint)},
-		"too large":           {getStatusRequestBody(strings.Repeat("x", 5000)), "Receiver", opc(xmlda.ErrOutOfMemory)},
+		"too large":           {getStatusRequestBody(strings.Repeat("x", 5000)), "Sender", opc(xmlda.ErrOutOfMemory)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newTestHandler(t, amplifyingBackend(), Config{MaxItemsPerRequest: 2, MaxRequestBodyBytes: 4000, StrictHoldTime: true}, nil)
@@ -393,4 +391,138 @@ func TestFault12_SenderIsTheCallSites(t *testing.T) {
 			t.Errorf("%+v: status %d, %+v; want %s", tc.fault, w.Code, got, tc.value)
 		}
 	}
+}
+
+// TestFault12_ByCause pins the faults whose code does not tell whose they are,
+// but whose cause does: the server finds the message itself at fault, which
+// "is not to be resent without change" (Part 1, §5.4.6). Next to them stand
+// those that look alike and are not the message's fault. In SOAP 1.1 nothing
+// of that shows.
+func TestFault12_ByCause(t *testing.T) {
+	const sender, receiver = "Sender", "Receiver"
+	long := strings.Repeat("x", 101)
+	list := func(n int) string { return "<ItemList>" + strings.Repeat(`<Items ItemName="A"/>`, n) + "</ItemList>" }
+	names := func(n int) string { return strings.Repeat("<PropertyNames>value</PropertyNames>", n) }
+	ids := func(n int) string { return strings.Repeat(`<ItemIDs ItemName="A"/>`, n) }
+	tooLong := func(field string) string {
+		return field + " is longer than the 100 bytes this server is configured to accept"
+	}
+
+	cases := map[string]struct {
+		cfg     Config
+		body    string
+		value   string
+		code    xmlda.ErrorCode
+		text    string
+		handler func(*Handler, context.Context, http.ResponseWriter, *xmlda.Document, opContext) // instead of ServeHTTP
+	}{
+		"no items, Read":      {body: opElement("Read", "", ""), value: sender, code: xmlda.ErrFail, text: "at least one item is required"},
+		"no items, Write":     {body: opElement("Write", "", list(0)), value: sender, code: xmlda.ErrFail, text: "at least one item is required"},
+		"no items, Subscribe": {body: opElement("Subscribe", "", list(0)), value: sender, code: xmlda.ErrFail, text: "at least one item is required"},
+
+		"too many, while reading": {body: opElement("Read", "", list(6)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many <Items> in one Read request (maximum 5)"},
+		"too many for one subscription": {cfg: Config{MaxItemsPerSubscription: 2}, body: opElement("Subscribe", "", list(3)), value: sender,
+			code: xmlda.ErrOutOfMemory, text: "too many items in one Subscribe request"},
+		"too many combinations": {body: opElement("GetProperties", "", ids(3)+names(2)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many item/property combinations in one GetProperties request"},
+		// NewDocument finds these first when a request comes in by ServeHTTP.
+		"too many, Read": {body: opElement("Read", "", list(6)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many items in one Read request", handler: (*Handler).handleRead},
+		"too many, Write": {body: opElement("Write", "", list(6)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many items in one Write request", handler: (*Handler).handleWrite},
+		"too many, Subscribe": {body: opElement("Subscribe", "", list(6)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many items in one Subscribe request", handler: (*Handler).handleSubscribe},
+		"too many names, Browse": {body: opElement("Browse", "", names(6)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many property names in one Browse request", handler: (*Handler).handleBrowse},
+		"too many names, GetProperties": {body: opElement("GetProperties", "", names(6)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many property names in one GetProperties request", handler: (*Handler).handleGetProperties},
+		"too many, GetProperties": {body: opElement("GetProperties", "", ids(6)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "too many items in one GetProperties request", handler: (*Handler).handleGetProperties},
+		"too many handles": {body: opElement("SubscriptionPolledRefresh", "", strings.Repeat("<ServerSubHandles>x</ServerSubHandles>", 6)), value: sender,
+			code: xmlda.ErrOutOfMemory, text: "too many subscription handles in one SubscriptionPolledRefresh request", handler: (*Handler).handlePolledRefresh},
+
+		"body too large": {cfg: Config{MaxRequestBodyBytes: 200}, body: opElement("Read", "", list(5)), value: sender, code: xmlda.ErrOutOfMemory,
+			text: "the request is larger than the 200 bytes this server is configured to accept"},
+		"too long a namespace": {body: opElement("Read", `xmlns:v="`+long+`"`, list(1)), value: sender, code: xmlda.ErrOutOfMemory, text: tooLong("namespace name")},
+		"too much memory": {cfg: Config{MaxRequestBodyBytes: 256 << 10, MaxResponseBytes: 2 << 20, MaxBufferedBytes: 3 << 20, MaxItemsPerRequest: -1}, body: opElement("Read", "", "<ItemList>"+strings.Repeat("<Items/>", 25_000)+"</ItemList>"),
+			value: sender, code: xmlda.ErrOutOfMemory, text: "the request, with its response, is larger than the 3145728 bytes of memory this server is configured to use"},
+
+		// The same request may be answered once there is less to return, or
+		// was in order when it was sent.
+		"response too large": {cfg: Config{MaxResponseBytes: 100}, body: opElement("Read", "", list(1)), value: receiver, code: xmlda.ErrOutOfMemory,
+			text: "the response would be larger than the 100 bytes this server is configured to send"},
+		"deadline passed": {body: opElement("Read", "", `<Options RequestDeadline="2001-01-01T00:00:00Z"/>`+list(1)), value: receiver, code: xmlda.ErrTimedOut,
+			text: xmlda.StandardErrorText(xmlda.ErrTimedOut)},
+	}
+	for op, request := range map[string]struct{ body, field string }{
+		"GetStatus":                 {opElement("GetStatus", `ClientRequestHandle="`+long+`"`, ""), "ClientRequestHandle"},
+		"Read":                      {opElement("Read", `ItemPath="`+long+`"`, list(1)), "ItemPath"},
+		"Write":                     {opElement("Write", "", `<Options LocaleID="`+long+`"/>`+list(1)), "LocaleID"},
+		"Subscribe":                 {opElement("Subscribe", "", `<Options LocaleID="`+long+`"/>`+list(1)), "LocaleID"},
+		"SubscriptionPolledRefresh": {opElement("SubscriptionPolledRefresh", "", `<Options LocaleID="`+long+`"/>`), "LocaleID"},
+		"SubscriptionCancel":        {opElement("SubscriptionCancel", `ClientRequestHandle="`+long+`"`, ""), "ClientRequestHandle"},
+		"Browse":                    {opElement("Browse", `ClientRequestHandle="`+long+`"`, ""), "ClientRequestHandle"},
+		"GetProperties":             {opElement("GetProperties", `ItemPath="`+long+`"`, ids(1)), "ItemPath"},
+	} {
+		tc := cases["too long a namespace"]
+		tc.body, tc.text = request.body, tooLong(request.field)
+		cases["too long, "+op] = tc
+	}
+
+	for name, tc := range cases {
+		for _, version := range []soap.Version{soap.Version11, soap.Version12} {
+			t.Run(name+"/"+version.NS(), func(t *testing.T) {
+				cfg := tc.cfg
+				cfg.MaxIdentifierLength = 100
+				if cfg.MaxItemsPerRequest == 0 {
+					cfg.MaxItemsPerRequest = 5
+				}
+				h := newTestHandler(t, amplifyingBackend(), cfg, nil)
+				body := strings.ReplaceAll(tc.body, soap.NS11, version.NS())
+				w := httptest.NewRecorder()
+				if tc.handler == nil {
+					r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+					r.Header.Set("Content-Type", version.ContentType())
+					h.ServeHTTP(w, r)
+				} else {
+					doc, err := xmlda.NewDocument([]byte(body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					tc.handler(h, context.Background(), w, doc, opContext{})
+				}
+				if w.Code != http.StatusInternalServerError {
+					t.Errorf("status %d, want 500", w.Code)
+				}
+				if version == soap.Version12 {
+					if got := parseFault12(t, w.Body.String()); got != (fault12{tc.value, toSoapQName(tc.code), tc.text}) {
+						t.Errorf("%+v, want %s with %v, %q", got, tc.value, tc.code, tc.text)
+					}
+				} else if want := faultBytes11(toSoapQName(tc.code), tc.text); w.Body.String() != want {
+					t.Errorf("got\n%s\nwant\n%s", w.Body, want)
+				}
+			})
+		}
+	}
+}
+
+// TestFault12_ResponseBeyondTheMemory: a reply that does not fit is a matter of
+// what there is to return, even if the server never has the memory for it.
+func TestFault12_ResponseBeyondTheMemory(t *testing.T) {
+	h, _, _ := budgetHandler(t)
+	body := strings.Replace(readRequestBody([]string{"Big"}), "<ItemList>", strings.Repeat("<x/>", 10_000)+"<ItemList>", 1)
+	raw := readBody(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12)))
+	if got := parseFault12(t, raw); got.value != "Receiver" || !strings.Contains(got.text, "with its response") {
+		t.Errorf("%+v, want Receiver", got)
+	}
+}
+
+// faultBytes11 is a SOAP 1.1 fault as this library has always sent it.
+func faultBytes11(code soap.QName, text string) string {
+	text = strings.NewReplacer("<", "&lt;", ">", "&gt;", `"`, "&#34;", "'", "&#39;").Replace(text)
+	return xml.Header + `<SOAP-ENV:Envelope xmlns:SOAP-ENV="` + soap.NS11 + `" xmlns:q0="` + code.Space + `">` +
+		`<SOAP-ENV:Header></SOAP-ENV:Header><SOAP-ENV:Body><SOAP-ENV:Fault>` +
+		`<faultcode xmlns:q0="` + code.Space + `">q0:` + code.Local + `</faultcode><faultstring>` + text + `</faultstring><detail></detail>` +
+		`</SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>`
 }

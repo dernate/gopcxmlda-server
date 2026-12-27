@@ -41,12 +41,12 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	// else an E_FAIL will be returned" (§3.4.1, p.51).
 	if len(req.ItemList.Items) == 0 {
 		h.metrics.IncRequestError("Write", "empty_item_list")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		writeFault(w, soapVersion(doc), sendersFault(fault(xmlda.ErrFail, "at least one item is required")))
 		return
 	}
 	if !h.checkItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Write", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Write request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many items in one Write request")))
 		return
 	}
 	if h.rejectOverlongOptions(w, doc, "Write", req.Options,
@@ -96,7 +96,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		fits = reply.keepRoomForResults(w, soapVersion(doc))
 	}
 	if isBudgetError(fits) {
-		h.refuseMemory(w, soapVersion(doc), "Write", fits)
+		h.refuseMemory(w, soapVersion(doc), "Write", fits, false)
 		return
 	}
 	if fits != nil {

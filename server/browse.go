@@ -45,7 +45,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 
 	if !h.checkItemCount(len(req.PropertyNames)) {
 		h.metrics.IncRequestError("Browse", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many property names in one Browse request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many property names in one Browse request")))
 		return
 	}
 	// Unlike Read, Write and Subscribe, Browse addresses one item with the

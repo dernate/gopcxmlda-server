@@ -641,7 +641,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
 	body, err := readAccounted(r.Body, r.ContentLength, mem)
 	if errors.Is(err, errBudgetExhausted) || errors.Is(err, errBudgetTooSmall) {
-		h.refuseMemory(w, apparentVersion(r, body), opName, err)
+		h.refuseMemory(w, apparentVersion(r, body), opName, err, true)
 		return
 	}
 	if err != nil {
@@ -669,7 +669,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// What decoding takes is reserved at once, before it starts. The
 	// request keeps it to the end, as it does what was decoded.
 	if err := mem.reserve(decodeCost(body)); err != nil {
-		h.refuseMemory(w, apparentVersion(r, body), opName, err)
+		h.refuseMemory(w, apparentVersion(r, body), opName, err, true)
 		return
 	}
 
@@ -702,8 +702,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// The handlers check the decoded lists as well, but by then
 				// the memory the limit is there to save has been used.
 				h.metrics.IncRequestError(opName, "limit_exceeded")
-				writeFault(w, version, limitExceededFault(fmt.Sprintf(
-					"too many <%s> in one %s request (maximum %d)", tooMany.Element, opName, tooMany.Limit)))
+				writeFault(w, version, sendersFault(limitExceededFault(fmt.Sprintf(
+					"too many <%s> in one %s request (maximum %d)", tooMany.Element, opName, tooMany.Limit))))
 				return
 			}
 			// One of the strings Config.MaxIdentifierLength is about.
@@ -1111,7 +1111,7 @@ func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Versi
 // no other way to find.
 func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp any, err error, advice string) {
 	if isBudgetError(err) {
-		h.refuseMemory(w, version, opName, err)
+		h.refuseMemory(w, version, opName, err, false)
 		return
 	}
 	if errors.Is(err, errResponseTooLarge) {
@@ -1264,7 +1264,8 @@ const faultStatus = http.StatusInternalServerError
 // A code that does not tell is a Receiver's, because the other answer would
 // blame a request that may be in order: E_FAIL is "Unspecified error", and
 // E_OUTOFMEMORY and E_TIMEDOUT stand both for a request that is too large or
-// too late and for a busy server. The same goes for vendor codes and for
+// too late and for a busy server. Where the server knows that it is the
+// request, it says so itself, see sendersFault. The same goes for vendor codes and for
 // success codes, which are no faults.
 func isSenderFault(code soap.QName) bool {
 	switch code.Space {

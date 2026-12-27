@@ -45,7 +45,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 	// call's duration, so an unbounded list is an amplification vector.
 	if !h.checkItemCount(len(req.ServerSubHandles)) {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many subscription handles in one SubscriptionPolledRefresh request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many subscription handles in one SubscriptionPolledRefresh request")))
 		return
 	}
 

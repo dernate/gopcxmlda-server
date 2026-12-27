@@ -31,18 +31,18 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	// neither limit describes. A 215 KB request produced 739 MB.
 	if !h.checkItemCount(len(req.PropertyNames)) {
 		h.metrics.IncRequestError("GetProperties", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many property names in one GetProperties request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many property names in one GetProperties request")))
 		return
 	}
 	if n, m := len(req.ItemIDs), len(req.PropertyNames); h.cfg.MaxItemsPerRequest > 0 && m > 0 &&
 		n > h.cfg.MaxItemsPerRequest/m {
 		h.metrics.IncRequestError("GetProperties", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many item/property combinations in one GetProperties request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many item/property combinations in one GetProperties request")))
 		return
 	}
 	if !h.checkItemCount(len(req.ItemIDs)) {
 		h.metrics.IncRequestError("GetProperties", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one GetProperties request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many items in one GetProperties request")))
 		return
 	}
 	if h.rejectOverlong(w, doc, "GetProperties", append(propertyNameStrings(req.PropertyNames),
