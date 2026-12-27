@@ -91,6 +91,8 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
 		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel},
 		{"GetPropertiesResultShape", testGetPropertiesResultShape},
+		{"GetPropertiesUnknownItemIsPerItem", testGetPropertiesUnknownItem},
+		{"GetPropertiesReturnsValues", testGetPropertiesValues},
 		{"GetPropertiesByName", testGetPropertiesByName},
 		{"BrowsePropertiesByName", testBrowsePropertiesByName},
 		{"EngineeringUnitRange", testEURange},
@@ -150,6 +152,10 @@ func checkFailure(t *testing.T, what string, err error) {
 // testLocales checks that the backend works in every locale it lists. A
 // client is told that this locale was used, so what the server is and what an
 // item is must not depend on it.
+//
+// Whether the backend follows the locale is not checked, because a backend may
+// have nothing that depends on it: only what differs between two locales would
+// show that. If nothing does, the log says so.
 func testLocales(t *testing.T, f Fixture) {
 	ctx := context.Background()
 	st, err := f.Backend.Status.GetStatus(ctx)
@@ -163,6 +169,11 @@ func testLocales(t *testing.T, f Fixture) {
 	plain, err := f.Backend.Reader.Read(ctx, item)
 	if err != nil || len(plain) != 1 {
 		return // the other checks are about that
+	}
+	if len(st.SupportedLocaleIDs) > 1 && !localeMatters(ctx, f, st.SupportedLocaleIDs) {
+		t.Logf("NOTE: the backend lists the locales %q, but VendorInfo, StatusInfo, and the value and the properties "+
+			"of Fixture.ReadableItem are the same in each. If any of its texts is translated, it does not look at "+
+			"backend.LocaleFromContext.", st.SupportedLocaleIDs)
 	}
 	for _, id := range st.SupportedLocaleIDs {
 		ctx := backend.ContextWithLocale(ctx, id)
@@ -179,6 +190,38 @@ func testLocales(t *testing.T, f Fixture) {
 			t.Errorf("Read in the locale %q reports %v for an item that reports %v without a locale", id, res[0].ResultID, plain[0].ResultID)
 		}
 	}
+}
+
+// localeMatters reports whether any of the texts it looks at differ between
+// the locales ids.
+func localeMatters(ctx context.Context, f Fixture, ids []string) bool {
+	texts := func(id string) []string {
+		ctx := backend.ContextWithLocale(ctx, id)
+		var out []string
+		add := func(v xmlda.Value) {
+			if s, err := v.String(); err == nil {
+				out = append(out, s)
+			}
+		}
+		if st, err := f.Backend.Status.GetStatus(ctx); err == nil {
+			out = append(out, st.VendorInfo, st.StatusInfo)
+		}
+		if res, err := f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}}); err == nil && len(res) == 1 {
+			add(res[0].Value.Value)
+		}
+		if f.Backend.Properties != nil {
+			res, err := f.Backend.Properties.GetProperties(ctx, []backend.PropertyRequest{{Ref: f.ReadableItem, All: true, IncludeValues: true}})
+			if err == nil && len(res) == 1 {
+				for _, p := range res[0].Value {
+					out = append(out, p.Description)
+					add(p.Value)
+				}
+			}
+		}
+		return out
+	}
+	first := texts(ids[0])
+	return slices.ContainsFunc(ids[1:], func(id string) bool { return !slices.Equal(texts(id), first) })
 }
 
 // testReadResultShape checks the contract every per-item method shares:
@@ -346,6 +389,9 @@ func testWriteResultShape(t *testing.T, f Fixture) {
 	if len(got) != len(items) {
 		t.Fatalf("Write returned %d results for %d items", len(got), len(items))
 	}
+	for _, r := range got {
+		checkCode(t, "Write's ResultID", r.ResultID)
+	}
 }
 
 // testWriteAtomicity checks REQ-WRITE-003: a backend that cannot apply
@@ -371,6 +417,7 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 	if len(got) != 1 {
 		t.Fatalf("Write returned %d results for 1 item", len(got))
 	}
+	checkCode(t, "Write's ResultID", got[0].ResultID)
 	switch {
 	case got[0].ResultID == xmlda.ErrNotSupported:
 		// Correct refusal.
@@ -517,6 +564,69 @@ func testGetPropertiesResultShape(t *testing.T, f Fixture) {
 					"property; one of the vendor's own needs the vendor's namespace", i, j, p.Name)
 			}
 		}
+	}
+}
+
+// testGetPropertiesValues checks that IncludeValues has an effect.
+func testGetPropertiesValues(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("Backend has no PropertyReader")
+	}
+	got, err := f.Backend.Properties.GetProperties(context.Background(),
+		[]backend.PropertyRequest{{Ref: f.ReadableItem, All: true, IncludeValues: true}})
+	if err != nil {
+		t.Fatalf("GetProperties returned a whole-operation error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("GetProperties returned %d results for 1 request", len(got))
+	}
+	checkValuesReturned(t, "GetProperties", got[0].Value)
+}
+
+// checkValuesReturned checks that a backend returns values if asked for them.
+// props are the properties of an item, with values. A single one may have none
+// at present; if that is so for all, it is the request that was not read.
+func checkValuesReturned(t *testing.T, what string, props []backend.Property) {
+	t.Helper()
+	without := 0
+	for _, p := range props {
+		if p.ResultID.IsError() || p.Value.IsValid() {
+			return
+		}
+		without++
+	}
+	if without > 0 {
+		t.Errorf("%s was asked for values, too, and returned none for any of the %d properties; a property that "+
+			"has none needs an E_ code or xmlda.NewNil", what, without)
+	}
+}
+
+// testGetPropertiesUnknownItem is testReadUnknownItemIsPerItem for
+// GetProperties. The client must be able to tell an item that does not exist
+// (E_UNKNOWNITEMNAME, §3.9.2, p.79) from one without properties.
+func testGetPropertiesUnknownItem(t *testing.T, f Fixture) {
+	if f.Backend.Properties == nil {
+		t.Skip("Backend has no PropertyReader")
+	}
+	if f.UnknownItem == (backend.ItemRef{}) {
+		t.Skip("Fixture.UnknownItem not set")
+	}
+	got, err := f.Backend.Properties.GetProperties(context.Background(),
+		[]backend.PropertyRequest{{Ref: f.ReadableItem, All: true}, {Ref: f.UnknownItem, All: true}})
+	if err != nil {
+		t.Fatalf("GetProperties returned a whole-operation error because one item was unknown: %v\n"+
+			"That discards the other items' properties. Report it as that item's Result.ResultID.", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("GetProperties returned %d results for 2 requests", len(got))
+	}
+	if got[0].ResultID.IsError() {
+		t.Errorf("the readable item reports %v next to an unknown one", got[0].ResultID)
+	}
+	checkCode(t, "GetProperties' ResultID", got[1].ResultID)
+	if !got[1].ResultID.IsError() {
+		t.Errorf("the unknown item is reported as a success with %d properties; its Result.ResultID has to be an "+
+			"E_ code such as xmlda.ErrUnknownItemName", len(got[1].Value))
 	}
 }
 
@@ -790,7 +900,9 @@ func testBrowsePropertiesByName(t *testing.T, f Fixture) {
 		t.Fatalf("Browse returned %+v before and does not now", f.ReadableItem)
 		return nil
 	}
-	has := propertyNames(browse(backend.BrowseRequest{ReturnAllProperties: true, ReturnPropertyValues: true}))
+	props := browse(backend.BrowseRequest{ReturnAllProperties: true, ReturnPropertyValues: true})
+	checkValuesReturned(t, "Browse", props)
+	has := propertyNames(props)
 	if props := browse(backend.BrowseRequest{}); len(props) != 0 {
 		t.Errorf("Browse returned %v although the request asks for no properties", propertyNames(props))
 	}

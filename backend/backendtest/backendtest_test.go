@@ -628,3 +628,122 @@ func TestSuite_ChecksTheEngineeringUnitRange(t *testing.T) {
 		}
 	}
 }
+
+// TestSuite_ChecksTheAnswersOfGetProperties: an item that does not exist is
+// reported as such and costs the others nothing, and values that were asked
+// for are there.
+func TestSuite_ChecksTheAnswersOfGetProperties(t *testing.T) {
+	unknown := func(answer func(*backend.Result[[]backend.Property]) error) propertyFunc {
+		return func(ctx context.Context, reqs []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+			out, _ := propertyBackend{answerWell}.GetProperties(ctx, reqs)
+			for i, r := range reqs {
+				if r.Ref.ItemName == "missing" {
+					out[i].Value = nil
+					if err := answer(&out[i]); err != nil {
+						return nil, err
+					}
+				}
+			}
+			return out, nil
+		}
+	}
+	for name, tc := range map[string]struct {
+		check func(*testing.T, Fixture)
+		p     backend.PropertyReader
+		fails bool
+	}{
+		"good": {testGetPropertiesUnknownItem, unknown(func(r *backend.Result[[]backend.Property]) error {
+			r.ResultID = xmlda.ErrUnknownItemName
+			return nil
+		}), false},
+		"unknown item fails the call":   {testGetPropertiesUnknownItem, unknown(func(*backend.Result[[]backend.Property]) error { return errUnknown }), true},
+		"unknown item is a success":     {testGetPropertiesUnknownItem, unknown(func(*backend.Result[[]backend.Property]) error { return nil }), true},
+		"the same properties for every": {testGetPropertiesUnknownItem, propertyBackend{answerWell}, true},
+		"values":                        {testGetPropertiesValues, propertyBackend{answerWell}, false},
+		"never a value": {testGetPropertiesValues, propertyBackend{func(all bool, names []xmlda.QName, _ bool) []backend.Property {
+			return answerWell(all, names, false)
+		}}, true},
+		"one without a value": {testGetPropertiesValues, propertyBackend{func(all bool, names []xmlda.QName, values bool) []backend.Property {
+			return append(answerWell(all, names, values), backend.Property{Name: "a", Namespace: "urn:v"})
+		}}, false},
+		"no properties": {testGetPropertiesValues, propertyBackend{func(bool, []xmlda.QName, bool) []backend.Property { return nil }}, false},
+	} {
+		f := fixtureFor(goodReader{})
+		f.Backend.Properties = tc.p
+		if failed := runCapturing(t, name, tc.check, f); failed != tc.fails {
+			t.Errorf("%s: failed = %v, want %v", name, failed, tc.fails)
+		}
+	}
+}
+
+type propertyFunc func(context.Context, []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error)
+
+func (f propertyFunc) GetProperties(ctx context.Context, reqs []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+	return f(ctx, reqs)
+}
+
+// TestSuite_ChecksTheCodesOfWrite: like those of the other operations.
+func TestSuite_ChecksTheCodesOfWrite(t *testing.T) {
+	for _, tc := range []struct {
+		code  xmlda.ErrorCode
+		fails bool
+	}{
+		{xmlda.ErrorCode{}, false},
+		{xmlda.ErrNotSupported, false},
+		{codeIn("urn:v", "E_JAMMED"), false},
+		{codeIn("", "E_READONLY"), true},
+		{codeIn("urn:v", "JAMMED"), true},
+		{codeIn(xmlda.Namespace, "E_JAMMED"), true},
+	} {
+		f := fixtureFor(goodReader{})
+		f.WritableItem, f.WriteValue = f.ReadableItem, xmlda.NewInt32(1)
+		f.Backend.Writer = writerFunc(func(_ context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+			out := make([]backend.Result[backend.WriteOutcome], len(items))
+			for i := range out {
+				out[i].ResultID = tc.code
+			}
+			return out, nil
+		})
+		for name, check := range map[string]func(*testing.T, Fixture){"shape": testWriteResultShape, "atomicity": testWriteAtomicity} {
+			if failed := runCapturing(t, name, check, f); failed != tc.fails {
+				t.Errorf("%s with %v: failed = %v, want %v", name, tc.code, failed, tc.fails)
+			}
+		}
+	}
+}
+
+func codeIn(space, local string) xmlda.ErrorCode {
+	return xmlda.ErrorCode{QName: xmlda.QName{Space: space, Local: local}}
+}
+
+// TestLocaleMatters: any one text that differs is enough.
+func TestLocaleMatters(t *testing.T) {
+	german := func(ctx context.Context) bool { id, _ := backend.LocaleFromContext(ctx); return id == "de" }
+	status := func(info string) backend.StatusProvider {
+		return localeBackend{status: func(id string, _ bool) (backend.ServerStatus, error) {
+			if id != "de" {
+				return backend.ServerStatus{StatusInfo: "running"}, nil
+			}
+			return backend.ServerStatus{StatusInfo: info}, nil
+		}}
+	}
+	props := func(translate bool) propertyFunc {
+		return func(ctx context.Context, _ []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+			p := backend.Property{ID: xmlda.PropDescription, Value: xmlda.NewString("boiler")}
+			if translate && german(ctx) {
+				p.Value = xmlda.NewString("Kessel")
+			}
+			return []backend.Result[[]backend.Property]{{Value: []backend.Property{p}}}, nil
+		}
+	}
+	for _, tc := range []struct {
+		status string
+		props  bool
+		want   bool
+	}{{"running", false, false}, {"läuft", false, true}, {"running", true, true}} {
+		f := Fixture{Backend: backend.Backend{Status: status(tc.status), Reader: goodReader{}, Properties: props(tc.props)}}
+		if got := localeMatters(context.Background(), f, []string{"en", "de"}); got != tc.want {
+			t.Errorf("%+v: %v", tc, got)
+		}
+	}
+}
