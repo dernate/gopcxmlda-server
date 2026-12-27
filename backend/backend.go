@@ -62,6 +62,19 @@ type ItemSample struct {
 // docs/architecture/decisions/005-backend-error-mapping.md for why this
 // is the one and only channel for item-level conditions, structurally
 // distinct from a method's whole-operation error return.
+//
+// For an item that is read, by Reader.Read or a ChangeEvent, in which ResultID
+// and ItemSample mean the same:
+//
+//   - zero, or an S_ code, such as a vendor's own: the sample is the item's
+//     state, and the client gets it, with the code. The value "is useful" then
+//     (§2.6, p.21), so there has to be one, or a bad quality that says why
+//     there is none. A sample left empty is a mistake: the client gets a bad
+//     quality and no value, and the server logs it.
+//   - an E_ code: the item cannot be read at present. The sample is ignored,
+//     and the client gets the code, a bad quality and no value.
+//   - a code that begins with neither is not allowed (§3.1.9, p.38), and is
+//     treated like an E_ code.
 type Result[T any] struct {
 	Value          T
 	ResultID       xmlda.ErrorCode
@@ -360,13 +373,10 @@ type WatchRequest struct {
 
 // ChangeEvent is one pushed change from a ChangeNotifier.
 //
-// ResultID means what Result.ResultID means for an item that is read:
-//
-//   - zero: Sample is the item's new state.
-//   - an S_ code, such as a vendor's own: the same, and the client gets the
-//     code with the value, which "is useful" then (§2.6, p.21).
-//   - an E_ code: the item cannot be read at present. Sample is ignored, and
-//     the client gets the code instead of a value.
+// ResultID and Sample mean what they do in the Result of an item that is read,
+// see there. In particular an event with neither a value nor an E_ code does
+// not say that all is well, but that the item has no value: the client gets a
+// bad quality.
 //
 // Each event stands for itself: the next one for the same Ref replaces the
 // condition along with the value. So an item recovers with an event that has

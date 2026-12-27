@@ -161,7 +161,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		// subscribed like any other; only a critical E_ code excludes it.
 		// Treating every non-zero code as "invalid" silently dropped items
 		// the backend had explicitly said were usable.
-		usable := res.ResultID.IsZero() || res.ResultID.IsSuccess()
+		usable := !isFailure(res.ResultID)
 		resultID := res.ResultID
 		if usable && req.CheckItem != nil {
 			if code := req.CheckItem(i, res.Value); code.IsError() {
@@ -415,7 +415,7 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read
 	var askedItems []CreateItemRequest
 	var reqs []backend.PropertyRequest
 	for i, it := range items {
-		if it.Deadband > 0 && !read[i].ResultID.IsError() {
+		if it.Deadband > 0 && !isFailure(read[i].ResultID) {
 			asked, askedItems = append(asked, i), append(askedItems, it)
 			reqs = append(reqs, backend.PropertyRequest{Ref: it.Ref, Names: []xmlda.QName{high, low}, IncludeValues: true})
 		}
@@ -454,7 +454,7 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read
 	for n, i := range asked {
 		limits := map[xmlda.QName]float64{}
 		for _, p := range results[n].Value {
-			if name := p.QName(); (name == high || name == low) && !p.ResultID.IsError() {
+			if name := p.QName(); (name == high || name == low) && !isFailure(p.ResultID) {
 				if v, ok := p.Value.NumericAsFloat64(); ok {
 					limits[name] = v
 				}

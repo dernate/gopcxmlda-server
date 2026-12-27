@@ -556,9 +556,9 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 func (it *itemState) withCurrent(pushed bool, now time.Time) []update {
 	current := update{resultID: it.lastResultID, diagnosticInfo: it.lastDiagnosticInfo}
 	// An item currently in an abnormal condition reports that condition,
-	// not its stale last value dressed up as current. IsError, not
+	// not its stale last value dressed up as current. isFailure, not
 	// "non-zero": an S_ code accompanies a usable value (§2.6).
-	if !it.lastResultID.IsError() {
+	if !isFailure(it.lastResultID) {
 		if !it.haveLast {
 			return it.buffer
 		}

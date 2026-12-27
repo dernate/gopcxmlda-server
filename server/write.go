@@ -305,7 +305,7 @@ func (r writeReply) response() xmlda.WriteResponse {
 			// was True" (§3.4.2, p.54), not even a nil one.
 			iv.Value = nil
 		}
-		if r.values == nil && !resultID.IsError() {
+		if r.values == nil && hasUsableValue(resultID) {
 			// A Write the client did not ask values back from carries no
 			// value, so it has no quality to state either. The explicit
 			// Bad quality buildItemValue supplies for a sample-less item

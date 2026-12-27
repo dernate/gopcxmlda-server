@@ -263,7 +263,7 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
 	changed := false
 	for i, res := range results {
-		if seen[items[i].ref] || res.ResultID.IsError() || !items[i].expectRead(res.Value) {
+		if seen[items[i].ref] || isFailure(res.ResultID) || !items[i].expectRead(res.Value) {
 			continue
 		}
 		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
@@ -280,7 +280,7 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 func (it *itemState) expectRead(sample backend.ItemSample) bool {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	if it.lastResultID.IsError() || !sample.Timestamp.IsZero() && sample.Timestamp.Before(it.cached.Timestamp) {
+	if isFailure(it.lastResultID) || !sample.Timestamp.IsZero() && sample.Timestamp.Before(it.cached.Timestamp) {
 		return false
 	}
 	it.readFloor = sample.Timestamp
@@ -288,7 +288,7 @@ func (it *itemState) expectRead(sample backend.ItemSample) bool {
 }
 
 // admitEvent decides what becomes of an event for it that sent a sample or,
-// if failed, a critical condition, given that the item has also been read: "values for any specific item must be ordered by time
+// if fails, a critical condition, given that the item has also been read: "values for any specific item must be ordered by time
 // for that item" (§2.5.4, p. 18), but events may lag behind a read.
 //
 // An event older than the last read is dropped. As soon as one is not, the
@@ -301,7 +301,7 @@ func (it *itemState) expectRead(sample backend.ItemSample) bool {
 //
 // If the item has reported an error in the meantime, even an old event says
 // that this is over. The value then is the one read, which is newer.
-func (it *itemState) admitEvent(sent backend.ItemSample, failed bool) (sample backend.ItemSample, ok bool) {
+func (it *itemState) admitEvent(sent backend.ItemSample, fails bool) (sample backend.ItemSample, ok bool) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	switch ts := sent.Timestamp; {
@@ -310,7 +310,7 @@ func (it *itemState) admitEvent(sent backend.ItemSample, failed bool) (sample ba
 	case !ts.Before(it.readFloor):
 		it.readFloor = time.Time{}
 		return sent, true
-	case !failed && it.lastResultID.IsError():
+	case !fails && isFailure(it.lastResultID):
 		return it.cached, true
 	}
 	return sent, false
@@ -339,7 +339,7 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	if ev.Err != nil && !resultID.IsError() {
 		resultID = backend.ErrorCodeFor(ev.Err)
 	}
-	if resultID.IsError() {
+	if isFailure(resultID) {
 		cause := ""
 		if ev.Err != nil {
 			cause = ev.Err.Error()
@@ -351,7 +351,7 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	}
 	changed := false
 	for _, it := range its {
-		sample, ok := it.admitEvent(ev.Sample, resultID.IsError())
+		sample, ok := it.admitEvent(ev.Sample, isFailure(resultID))
 		if !ok {
 			dropped = true
 			continue

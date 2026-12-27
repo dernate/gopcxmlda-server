@@ -14,7 +14,9 @@ import (
 // hasUsableValue reports whether an item carrying result code c may
 // still carry a value on the wire. True for the zero code (no abnormal
 // condition) and for every success-with-caveat "S_"-prefixed code, false
-// only for critical "E_"-prefixed errors — §2.6's own distinction.
+// for critical "E_"-prefixed errors — §2.6's own distinction — and for a
+// code with neither prefix, which a backend must not use: nothing says that
+// its value is useful. isFailure in package subscription is the same rule.
 //
 // Used everywhere an item's outcome is turned into a wire ItemValue, so
 // Read, Write, Subscribe and SubscriptionPolledRefresh agree on it.
@@ -77,6 +79,13 @@ func unencodable(sample backend.ItemSample) (what string, err error) {
 // unencodable. It tells the operator what a client does not get as the
 // backend supplied it.
 func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
+	if haveSample && !sample.Value.IsValid() && !sample.Quality.IsBad() {
+		// "Good" would claim that there is a value (§3.1.5, p.32), and it is
+		// what a sample that was left empty says.
+		h.logItemProblem(h.log.Error, "sample", subjectOf(ref), "the backend reports an item without a value, but neither an E_ code nor "+
+			"a bad quality; reporting its quality as bad", "itemPath", ref.ItemPath, "itemName", ref.ItemName, "resultID", resultID.Local)
+		sample.Quality = xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)
+	}
 	if haveSample && sample.Value.IsValid() && !sample.Value.IsNil() && !valueIsSent(sample) {
 		h.droppedValueWarnOnce.Do(func() {
 			h.log.Warn("an item has a value, but a bad quality with which no value is sent; if it is the last known one, "+

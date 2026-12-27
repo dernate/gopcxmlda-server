@@ -523,7 +523,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	var changed bool
 	var u update
 	switch {
-	// Only a critical E_ code means "this outcome carries no usable
+	// Only a failure means "this outcome carries no usable
 	// value". An S_ code is a non-critical exception whose value IS
 	// useful (§2.6: "For non-critical exceptions the returned value IS
 	// useful, although the client may need to react to an abnormal
@@ -534,7 +534,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	// for the whole lifetime of its subscription: the first poll reported
 	// the code, and every later one compared equal to it and so counted
 	// as unchanged.
-	case resultID.IsError():
+	case isFailure(resultID):
 		changed = resultID != it.lastResultID
 		u = update{resultID: resultID, diagnosticInfo: diagnosticInfo}
 	default:
@@ -697,6 +697,11 @@ func sampleChanged(prev, next backend.ItemSample, band float64) bool {
 	}
 	return !prev.Value.Equal(next.Value)
 }
+
+// isFailure reports whether an outcome with code c is a failure of the item, so
+// that what sample comes with it is not to be used. It is the opposite of
+// hasUsableValue in package server.
+func isFailure(c xmlda.ErrorCode) bool { return !c.IsZero() && !c.IsSuccess() }
 
 // valueIsSent reports whether a client gets sample's value. It is the rule
 // of the function of the same name in package server, which builds the reply.
