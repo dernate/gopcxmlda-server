@@ -245,7 +245,7 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 		return nil // cancelled
 	}
 	defer release()
-	results, _, err := m.readForPoll(s, items, false)
+	results, _, err := m.readForPoll(s, items, false, false)
 	if err == nil && len(results) != len(items) {
 		m.logResultCount(opPoll, len(items), len(results))
 		return nil

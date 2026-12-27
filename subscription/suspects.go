@@ -24,6 +24,10 @@ import (
 // after two hung reads in a row, everything that is left is read at once.
 // If that hangs too, the search goes on singly.
 //
+// And if no call is stuck, the backend honours its context, and a test that
+// hangs costs nothing but its time. Several items are then read at once as
+// soon as reading them singly has taken longer than that.
+//
 // What holds, with T the call timeout and "stuck" for a call that was given
 // up and has not returned:
 //
@@ -46,6 +50,24 @@ import (
 //	    healthy ones for 140 T, and with more for no longer than the
 //	    search. After that, only the return of a call helps.
 //	(f) At most maxCallsPerSubscription calls are inside the backend.
+//
+// What this does not give:
+//
+//   - Until an item has had its turn it reports E_TIMEDOUT, healthy or not.
+//     That is about one read per item, one after the other, and T for each
+//     dead one: 1000 items take 100 T if a read takes 0.1 T. If no call is
+//     stuck, reading several at once shortens it to about 15 T.
+//   - An item that comes and goes does that to the items read together with
+//     it every time.
+//   - Calls that never return are used up over the whole life of the
+//     subscription, not per outage. An item that hangs now and then costs
+//     two to four each time, so that after about six times nothing can be
+//     tested any more: the next read that hangs leaves all its items
+//     E_TIMEDOUT, though every device is well, until a call returns or the
+//     client subscribes again. The same goes for (c): it assumes that
+//     none have been used before.
+//   - All subscriptions share Manager.pollGate. When as many calls are stuck
+//     as that allows, nothing is polled any more until some return.
 const (
 	// searchCalls is how many calls may be stuck before the first test of an
 	// item has to wait as well. The rest up to callGate.repeatLimit is then
@@ -69,6 +91,11 @@ type suspects struct {
 	hungInRow int
 	// all says that the next test is to be one of all suspects at once.
 	all bool
+	// size is how many items not tested yet are read at once while no call
+	// is stuck, spent the time that answered tests have taken since it
+	// changed (testAnswered).
+	size  int
+	spent time.Duration
 	// wait is the pause after the latest hung test. searchAt is when items
 	// that have not been tested yet may be, retryAt when dead ones may.
 	wait              time.Duration
@@ -83,7 +110,7 @@ type suspects struct {
 // left for it. s.mu must be held.
 func (s *subState) nextTest(now time.Time) (items []*itemState, due time.Time) {
 	q := &s.suspects
-	running, _ := s.callGate.counts()
+	running, stuck := s.callGate.counts()
 	repeatPossible := s.callGate.repeatPossible()
 	if q.all && running < searchCalls {
 		// Dead items would only make it hang. They have their turn when no
@@ -112,12 +139,19 @@ func (s *subState) nextTest(now time.Time) (items []*itemState, due time.Time) {
 		case !it.returned:
 			at = latest(at, q.searchAt)
 		}
-		if !it.dead && at.Equal(now) {
-			return []*itemState{it}, at // nothing comes before that
+		if !it.dead && at.Equal(now) { // nothing comes before that
+			items = append(items, it)
+			if stuck > 0 || len(items) >= q.size {
+				return items, at
+			}
+			continue
 		}
-		if next == nil || at.Before(due) || at.Equal(due) && next.dead && !it.dead {
+		if next == nil || at.Before(due) {
 			next, due = it, at
 		}
+	}
+	if len(items) > 0 {
+		return items, now
 	}
 	if next == nil {
 		return nil, due
@@ -160,7 +194,7 @@ func (s *subState) testHung(items []*itemState, c *pendingCall, now time.Time) {
 		s.foundDead(items[0], returned, now)
 		return
 	}
-	q.all, q.hungInRow = false, 0
+	q.all, q.hungInRow, q.size, q.spent = false, 0, 0, 0
 	if returned {
 		for _, it := range items {
 			it.returned = true
@@ -201,8 +235,17 @@ func (s *subState) foundDead(it *itemState, returned bool, now time.Time) {
 // testAnswered records that a test of items was answered. If it was a retry,
 // retryAt has passed, and the next dead item is retried at once. s.mu must
 // be held.
-func (s *subState) testAnswered(items []*itemState) {
+//
+// took is how long the test took. Once a whole timeout has gone into
+// answered ones, one that hangs is no longer the larger risk, and the next
+// are of twice as many items, unless reads are so slow already that this
+// could itself be too much for one.
+func (s *subState) testAnswered(items []*itemState, took time.Duration) {
 	q := &s.suspects
+	timeout := s.mgr.cfg.callTimeout()
+	if q.spent += took; q.spent >= timeout && took <= timeout/4 {
+		q.size, q.spent = 2*max(1, q.size), 0
+	}
 	for _, it := range items {
 		it.suspect, it.dead, it.returned = false, false, false
 	}

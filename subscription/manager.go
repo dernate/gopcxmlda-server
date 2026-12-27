@@ -31,21 +31,35 @@ type Config struct {
 	// MaxConcurrentSubscriptions caps how many subscriptions may exist at
 	// once; 0 means unlimited.
 	MaxConcurrentSubscriptions int
-	// MaxConcurrentPolls bounds how many poll-mode backend calls may run
-	// at once, regardless of how many subscriptions are due to poll at
-	// the same instant.
+	// MaxConcurrentPolls bounds how many reads for polled subscriptions may
+	// run at once, however many subscriptions are due at the same instant.
+	// Zero or less means the default of 32, so the smallest limit is 1.
 	//
-	// The limit is exact as long as every call returns within its timeout.
-	// While some have not, it is at most three times this many: as many
+	// The limit is exact as long as every read returns within its timeout.
+	// While some have not, up to three times as many run at once: as many
 	// again for reads that are slow and may be about to hang as well, and
-	// as many for reads that test whether items answer again. So a device
-	// that cannot take more than n reads at once wants n/3 here.
+	// as many for reads that test whether items answer again.
+	//
+	// For a device that takes n requests at once, polls stay within that
+	// with n/3, rounded down, if n is 3 or more. For n = 1 or 2 there is no
+	// such setting: 1 is the best choice, and still allows 3 reads at once
+	// while something hangs. Do not set 0 there, which is 32.
+	//
+	// Reads and other calls that Subscribe makes are not counted here, nor
+	// are the calls for Read, Write, Browse and so on. What bounds those is
+	// the number of requests being processed, server.Config's
+	// MaxConcurrentRequests, which also counts every waiting
+	// SubscriptionPolledRefresh and so cannot be made small. No setting
+	// therefore limits all calls to a device together. If that is needed,
+	// above all for one that does a single request at a time, the backend
+	// has to do it, with a mutex or semaphore of its own that stops waiting
+	// when the call's context ends.
 	//
 	// Calls that were given up at their timeout and are still inside the
 	// backend come on top. They exist only if the backend ignores its
-	// context. There are at most 128 times this many altogether, however
-	// long it stays stuck, and at most 24 for one subscription; what cannot
-	// be read for that reason reports E_TIMEDOUT.
+	// context. There are at most 128 times this many altogether, or 4096
+	// if that is more, however long it stays stuck, and at most 24 for one
+	// subscription; what cannot be read for that reason reports E_TIMEDOUT.
 	MaxConcurrentPolls int
 	// ReapInterval is how often the abandonment reaper sweeps.
 	ReapInterval time.Duration
@@ -211,9 +225,10 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	// pollSem holds the MaxConcurrentPolls slots, testSem those for reads
-	// of suspects (suspects.go), and lentSem those that slow reads have
-	// given back early (pollSlot).
-	pollSem, testSem, lentSem chan struct{}
+	// of suspects (suspects.go), of which retrySem limits those for retries
+	// of dead ones (testSlot), and lentSem those that slow reads have given
+	// back early (pollSlot).
+	pollSem, testSem, retrySem, lentSem chan struct{}
 	// pollGate, createGate and optionalGate are the hard limits on calls
 	// inside the backend: for polls, for Subscribe's reads, and for
 	// ReviseSamplingRates and WatchItems.
@@ -256,13 +271,14 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 		rootCancel: cancel,
 		pollSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		testSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
+		retrySem:   make(chan struct{}, max(1, cfg.MaxConcurrentPolls/2)),
 		lentSem:    make(chan struct{}, cfg.MaxConcurrentPolls),
 		budget:     &sampleBudget{max: int64(cfg.MaxTotalBufferedSamples)},
 	}
 	gate := func(name string, limit int) *callGate {
 		return newCallGate(name, limit, limit/2, lastRepeats, cfg.callTimeout())
 	}
-	m.pollGate = gate("polls", callsPerPollSlot*cfg.MaxConcurrentPolls)
+	m.pollGate = gate("polls", max(minPollCalls, callsPerPollSlot*cfg.MaxConcurrentPolls))
 	m.createGate = gate("Subscribe reads", maxCreateCalls)
 	m.optionalGate = gate("Subscribe rates and watches", maxCreateCalls)
 	m.startReaper()

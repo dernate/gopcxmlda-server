@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -196,11 +197,38 @@ func TestCallBackend_ExpiredCallIsNotMade(t *testing.T) {
 	}
 }
 
+// TestPendingCall_HasReturned: a call whose result has been received is not
+// a stuck one, even if its goroutine is not gone yet. Nothing would tell
+// its items' suspects later that it is.
+func TestPendingCall_HasReturned(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	c, err := m.beginCall(callKey{}, false, nil, m.pollGate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.hasReturned() {
+		t.Error("a call that was not given up is taken for a stuck one")
+	}
+	if !c.giveUp() || c.hasReturned() {
+		t.Error("a call that was given up is taken for one that has returned")
+	}
+	c.finish(opPoll, "")
+	if !c.hasReturned() {
+		t.Error("a call that has returned late is taken for a stuck one")
+	}
+}
+
 // TestGates_Limits pins the limits documented on Config.MaxConcurrentPolls
 // and in calls.go as a Manager really sets them up, by filling them with
 // calls that never return.
 func TestGates_Limits(t *testing.T) {
-	const polls = 3
+	for polls, all := range map[int]int{1: 4096, 32: 4096, 40: 128 * 40} {
+		t.Run(fmt.Sprintf("MaxConcurrentPolls=%d", polls), func(t *testing.T) { testGateLimits(t, polls, all) })
+	}
+}
+
+func testGateLimits(t *testing.T, polls, allPolls int) {
 	r := newFakeReader()
 	r.Set(tableRef, xmlda.NewInt32(1))
 	m := newTestManager(r, clocktest.New(testEpoch), Config{ReapInterval: time.Hour, MaxConcurrentPolls: polls})
@@ -215,10 +243,16 @@ func TestGates_Limits(t *testing.T) {
 		repeats, calls int
 	}{
 		{"one subscription", s.callGate, 18, 24},
-		{"all polls", m.pollGate, 64 * polls, 128 * polls},
+		{"all polls", m.pollGate, allPolls / 2, allPolls},
 		{"Subscribe reads", m.createGate, 512, 1024},
 		{"Subscribe rates and watches", m.optionalGate, 512, 1024},
 	} {
+		// Subscribe's own call counts until its goroutine is gone, which can
+		// be a moment after Create has returned.
+		eventually(t, 10*time.Second, "the gate to be empty", func() bool {
+			running, _ := tc.gate.counts()
+			return running == 0
+		})
 		now, admitted := testEpoch, 0
 		fill := func(repeat bool) {
 			for refused := 0; refused < 3; {

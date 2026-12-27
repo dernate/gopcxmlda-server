@@ -38,6 +38,12 @@ const (
 	// room for one stuck read of every subscription on a dead device, and
 	// such a call costs little more than a parked goroutine.
 	callsPerPollSlot = 128
+	// minPollCalls is the least that limit can be. What it protects is the
+	// memory of the process, which does not depend on MaxConcurrentPolls: a
+	// value of 1, for a slow device, is no reason to give up on 130
+	// subscriptions already. 4096 abandoned reads of 1000 items take about 30
+	// MiB, not counting what the backend itself keeps for each.
+	minPollCalls = 4096
 	// maxCreateCalls is the limit on Subscribe's own reads, and once more on
 	// the optional calls it can do without (ReviseSamplingRates,
 	// WatchItems). They are separate so that none of these uses up what
@@ -230,19 +236,29 @@ type admission struct {
 // after it was abandoned. The caller must run finish when the backend has
 // returned.
 func (m *Manager) beginCall(key callKey, repeat bool, onLate func(), gates ...*callGate) (*pendingCall, error) {
+	requests := make([]admission, len(gates))
+	for i, g := range gates {
+		requests[i] = admission{g, repeat}
+	}
+	return m.beginCallAs(key, onLate, requests...)
+}
+
+// beginCallAs is beginCall for a call that is a repeat for some gates only:
+// repeated in requests is what to pass to admit.
+func (m *Manager) beginCallAs(key callKey, onLate func(), requests ...admission) (*pendingCall, error) {
 	c := &pendingCall{m: m, key: key, onLate: onLate}
 	withdraw := func() {
 		for _, a := range c.gates {
 			a.gate.leave(key, a.repeated, false)
 		}
 	}
-	for _, g := range gates {
-		repeated, err := g.admit(key, repeat, m.clock.Now(), m.log)
+	for _, r := range requests {
+		repeated, err := r.gate.admit(key, r.repeated, m.clock.Now(), m.log)
 		if err != nil {
 			withdraw()
 			return nil, err
 		}
-		c.gates = append(c.gates, admission{g, repeated})
+		c.gates = append(c.gates, admission{r.gate, repeated})
 	}
 	// Under m.mu with the shutdown check, for the reason goTracked gives.
 	m.mu.Lock()
@@ -292,12 +308,14 @@ func (c *pendingCall) giveUp() bool {
 	return true
 }
 
-// hasReturned reports whether the backend has returned from the call. If it
-// has not, onLate runs after it has.
+// hasReturned reports, once the caller has stopped waiting, whether the
+// backend has returned from the call. If it has not, onLate runs after it
+// has. A call that was not given up has returned even if its goroutine has
+// not got as far as finish.
 func (c *pendingCall) hasReturned() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.finished
+	return c.finished || !c.givenUp
 }
 
 // callBackend runs call on its own goroutine and waits for it until ctx is
@@ -387,12 +405,14 @@ func (m *Manager) logResultCount(operation string, requested, returned int) {
 // panic itself is logged where it is recovered.
 var errPollPanicked = errors.New("subscription: the backend panicked")
 
-// readForPoll makes one Read call for s, bounded by callTimeout. repeat
-// says that the items' previous read is stuck. If the call ran into the
+// readForPoll makes one Read call for s, bounded by callTimeout. repeat and
+// repeatOfAll say that the call counts as repeating a stuck one for the
+// subscription's own limit and for that of all. If the call ran into the
 // timeout, whether or not it returned just then, it is returned as hung, and
 // err is set.
-func (m *Manager) readForPoll(s *subState, items []*itemState, repeat bool) (results []backend.Result[backend.ItemSample], hung *pendingCall, err error) {
-	c, err := m.beginCall(callKey{}, repeat, func() { s.stuckCallReturned(items) }, s.callGate, m.pollGate)
+func (m *Manager) readForPoll(s *subState, items []*itemState, repeat, repeatOfAll bool) (results []backend.Result[backend.ItemSample], hung *pendingCall, err error) {
+	c, err := m.beginCallAs(callKey{}, func() { s.stuckCallReturned(items) },
+		admission{s.callGate, repeat}, admission{m.pollGate, repeatOfAll})
 	if err != nil {
 		return nil, nil, err
 	}

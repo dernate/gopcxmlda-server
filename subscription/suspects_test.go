@@ -23,6 +23,8 @@ type search struct {
 	items   []*itemState
 	dead    map[*itemState]bool
 	honours bool
+	work    time.Duration // of a read that is answered
+	perItem time.Duration // on top of work, for each item
 	now     time.Time
 	tests   int
 }
@@ -46,8 +48,10 @@ func (x *search) read(items []*itemState, repeat bool) *pendingCall {
 	if _, err := x.s.callGate.admit(callKey{}, repeat, x.now, telemetry.NoopLogger()); err != nil {
 		x.t.Fatalf("a read was started that has no call left: %v", err)
 	}
-	if !slices.ContainsFunc(items, func(it *itemState) bool { return x.dead[it] }) {
+	took := x.work + time.Duration(len(items))*x.perItem
+	if !slices.ContainsFunc(items, func(it *itemState) bool { return x.dead[it] }) && took <= time.Second {
 		x.s.callGate.leave(callKey{}, repeat, false)
+		x.now = x.now.Add(took)
 		return nil
 	}
 	x.now = x.now.Add(time.Second)
@@ -56,7 +60,7 @@ func (x *search) read(items []*itemState, repeat bool) *pendingCall {
 		return &pendingCall{finished: true}
 	}
 	x.s.callGate.abandon(callKey{})
-	return &pendingCall{}
+	return &pendingCall{givenUp: true}
 }
 
 // poll reads items as a normal poll does.
@@ -81,7 +85,7 @@ func (x *search) step() bool {
 	if c := x.read(items, repeat); c != nil {
 		x.s.testHung(items, c, x.now)
 	} else {
-		x.s.testAnswered(items)
+		x.s.testAnswered(items, x.now.Sub(due))
 	}
 	return true
 }
@@ -354,6 +358,89 @@ func TestSuspects_BackendThatHonoursItsContext(t *testing.T) {
 	}
 	if running, stuck := x.s.callGate.counts(); running != 0 || stuck != 0 {
 		t.Errorf("%d calls are counted, %d of them as stuck", running, stuck)
+	}
+}
+
+// TestSuspects_SlowReads: with reads that take a noticeable part of a
+// timeout, one for every item would take longer than everything else. If
+// the backend honours its context, a hung read costs no more than its
+// timeout, so that reading several at once is worth trying. If not, it is
+// not done, and (c) holds as ever.
+func TestSuspects_SlowReads(t *testing.T) {
+	for _, tc := range []struct {
+		dead    int
+		work    time.Duration
+		honours bool
+		within  int
+	}{
+		{1, 0, true, 3}, {10, 0, true, 15}, // as without groups
+		{1, 20 * time.Millisecond, true, 25}, {1, 100 * time.Millisecond, true, 25}, {1, 200 * time.Millisecond, true, 40},
+		{10, 100 * time.Millisecond, true, 90},
+		{1, 100 * time.Millisecond, false, 110},
+	} {
+		x := newSearch(t, 1000, every(1000, tc.dead))
+		x.honours, x.work = tc.honours, tc.work
+		x.poll(x.items...)
+		for x.left() > 0 {
+			if !x.step() {
+				t.Fatal("no test is left")
+			}
+		}
+		t.Logf("%d dead, %v per read, honours=%v: %d tests, %d timeouts", tc.dead, tc.work, tc.honours, x.tests, x.timeouts())
+		if x.timeouts() > tc.within {
+			t.Errorf("%d dead, %v per read: %d timeouts, want at most %d", tc.dead, tc.work, x.timeouts(), tc.within)
+		}
+		if !tc.honours && x.stuck() != tc.dead+2 {
+			t.Errorf("%d calls are stuck, want %d", x.stuck(), tc.dead+2)
+		}
+	}
+}
+
+// TestSuspects_GroupsFitTheTimeout: a read of several items must not become
+// so large that it cannot be answered in time.
+func TestSuspects_GroupsFitTheTimeout(t *testing.T) {
+	x := newSearch(t, 1000, nil)
+	x.honours, x.perItem = true, 50*time.Millisecond
+	x.poll(x.items...)
+	most := 0
+	for x.left() > 0 {
+		if items, _ := x.s.nextTest(x.now); len(items) < 100 { // not the one of all
+			most = max(most, len(items))
+		}
+		x.step()
+	}
+	if most < 4 || most > 10 {
+		t.Errorf("up to %d items were read at once, want several, but no more than half a timeout is enough for", most)
+	}
+}
+
+// TestSuspects_ReservedCalls: tests stop while there are still calls left
+// for what they are reserved for.
+func TestSuspects_ReservedCalls(t *testing.T) {
+	x := newSearch(t, 30, block(30, 30))
+	x.poll(x.items...)
+	stuck := func(n int) {
+		for x.stuck() < n {
+			x.read(x.items[:1], false)
+		}
+	}
+	x.s.suspects.all = true
+	stuck(searchCalls - 1)
+	if items, _ := x.s.nextTest(x.now); len(items) != 30 {
+		t.Errorf("%d items in the test of all", len(items))
+	}
+	stuck(searchCalls)
+	if items, _ := x.s.nextTest(x.now); len(items) != 1 {
+		t.Errorf("a test of %d items although calls are scarce", len(items))
+	}
+	x.items[7].returned = true
+	stuck(maxCallsPerSubscription - 4)
+	if items, _ := x.s.nextTest(x.now); len(items) != 1 || items[0] != x.items[7] {
+		t.Errorf("tested next: %v, want the item whose call has returned", items)
+	}
+	stuck(maxCallsPerSubscription - 3)
+	if items, _ := x.s.nextTest(x.now); items != nil {
+		t.Error("a test would use a call that healthy items need")
 	}
 }
 
