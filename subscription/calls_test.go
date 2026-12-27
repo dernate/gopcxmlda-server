@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -17,8 +18,14 @@ import (
 )
 
 // TestShutdown_WaitsForAbandonedCall: giving up on a call must not hide it
-// from Wait, which promises that every background goroutine has exited.
+// from Wait, which promises that every background goroutine has exited. In
+// virtual time, because a machine that is busy for 20 ms is no reason for the
+// first read, which is not stuck, to be given up as well.
 func TestShutdown_WaitsForAbandonedCall(t *testing.T) {
+	synctest.Test(t, testShutdownWaits)
+}
+
+func testShutdownWaits(t *testing.T) {
 	r := &blockingReader{fakeReader: newFakeReader(), started: make(chan struct{}, 1), release: make(chan struct{})}
 	ref := backend.ItemRef{ItemName: "Item1"}
 	r.Set(ref, xmlda.NewInt32(1))

@@ -171,12 +171,18 @@ func (r *stuckRanges) WatchItems(ctx context.Context, _ []backend.WatchRequest) 
 // so that none was left for WatchItems, and to use up the limit on calls that
 // the WatchItems of every other client shared with it.
 func TestDeadband_StuckRangeQueryCostsOnlyTheDeadband(t *testing.T) {
+	synctest.Test(t, testStuckRangeQuery)
+}
+
+func testStuckRangeQuery(t *testing.T) {
 	r := &stuckRanges{fakeReader: newFakeReader(), release: make(chan struct{})}
 	log := newLogCounter()
 	m := NewManager(backend.Backend{Reader: r, Properties: r}, clocktest.New(testEpoch), log, nil, Config{ReapInterval: time.Hour, BackendTimeout: time.Hour})
 	defer shutdownManager(t, m)
 	defer close(r.release)
 
+	// In two halves, because a limit of its own holds for the reads that are
+	// running, which these are not to reach. The queries stay from one to the other.
 	const clients = maxCreateCalls + 100
 	create := func(ctx context.Context, name string, deadband float64) {
 		ref := backend.ItemRef{ItemName: name}
@@ -188,6 +194,9 @@ func TestDeadband_StuckRangeQueryCostsOnlyTheDeadband(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for i := range clients {
+		if i == clients/2 {
+			wg.Wait()
+		}
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
@@ -207,8 +216,8 @@ func TestDeadband_StuckRangeQueryCostsOnlyTheDeadband(t *testing.T) {
 
 	start := time.Now()
 	create(context.Background(), "no time limit", 1)
-	if d := time.Since(start); d > maxRangeWait+20*time.Second {
-		t.Errorf("a Subscribe without a time limit took %v", d)
+	if d := time.Since(start); d != 0 {
+		t.Errorf("a Subscribe that cannot ask for the range any more took %v", d)
 	}
 	create(context.Background(), "healthy", 0)
 
