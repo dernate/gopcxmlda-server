@@ -82,7 +82,11 @@ func TestHandleWrite_SuccessCodeKeepsValue(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: outcomeWriter{tc.res}}
+			// The outcomes are incomplete, so the item is read back; it
+			// holds what the backend says it wrote.
+			reader := newTestReader()
+			reader.Set(backend.ItemRef{ItemName: "A"}, clampedTo)
+			be := backend.Backend{Status: newTestStatus(), Reader: reader, Writer: outcomeWriter{tc.res}}
 			h := newTestHandler(t, be, Config{}, nil)
 
 			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("A", "int", "1000", true))).RItemList.Items[0]

@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
@@ -331,5 +333,41 @@ func TestHandleRead_ReqTypeFromForeignNamespaceIsBadType(t *testing.T) {
 	}
 	if id := got.RItemList.Items[0].ResultID; id != xmlda.ErrBadType {
 		t.Fatalf("got ResultID %+v, want E_BADTYPE for a ReqType outside the XSD namespace", id)
+	}
+}
+
+// TestHandleRead_RequestReachesTheBackend: the item, with the hierarchical
+// parameters resolved (§3.1.1), and how old its value may be (§3.3.1, p.48).
+func TestHandleRead_RequestReachesTheBackend(t *testing.T) {
+	var got []backend.ReadRequestItem
+	be := backend.Backend{Status: newTestStatus(), Reader: funcReader(func(_ context.Context, items []backend.ReadRequestItem) (readResults, error) {
+		got = items
+		return make(readResults, len(items)), nil
+	})}
+	h := newTestHandler(t, be, Config{}, nil)
+	postSOAP(t, h, opElement("Read", `ItemPath="R" MaxAge="500"`, `<ItemList ItemPath="L">
+		<Items ItemName="inherits"/>
+		<Items ItemName="own" ItemPath="I" MaxAge="20"/>
+		<Items ItemName="none" ItemPath="" MaxAge="0"/>
+		<Items ItemName="negative" MaxAge="-1"/></ItemList>`))
+	item := func(path, name string, maxAge time.Duration) backend.ReadRequestItem {
+		return backend.ReadRequestItem{Ref: backend.ItemRef{ItemPath: path, ItemName: name}, MaxAge: maxAge}
+	}
+	want := []backend.ReadRequestItem{item("L", "inherits", 500*time.Millisecond), item("I", "own", 20*time.Millisecond),
+		item("", "none", 0), item("L", "negative", 0)}
+	if !slices.Equal(got, want) {
+		t.Errorf("the backend got %+v\nwant %+v", got, want)
+	}
+}
+
+// TestHandleRead_ReturnsTheRequestedType: the value as ReqType has it, not
+// just the absence of an error.
+func TestHandleRead_ReturnsTheRequestedType(t *testing.T) {
+	be, _, r := newMinimalBackend()
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewFloat64(42))
+	h := newTestHandler(t, be, Config{}, nil)
+	iv := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "", `<ItemList><Items ItemName="A" ReqType="xsd:short"/></ItemList>`))).RItemList.Items[0]
+	if !iv.ResultID.IsZero() || iv.Value == nil || !iv.Value.Equal(xmlda.NewInt16(42)) {
+		t.Errorf("got ResultID %v and %+v, want the short 42", iv.ResultID, iv.Value)
 	}
 }

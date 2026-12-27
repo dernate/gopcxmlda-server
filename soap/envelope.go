@@ -230,10 +230,11 @@ func (e *Envelope[T]) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 // checkMustUnderstand enforces SOAP 1.1 §4.2.3: a header block flagged
 // mustUnderstand that the recipient does not understand must be answered
 // with a MustUnderstand fault, not processed as though the block were not
-// there.
+// there. That binds the node the block is addressed to; a block for another
+// one, a proxy say, is none of this recipient's business (§4.2.2).
 //
 // This package understands no header blocks at all — OPC XML-DA defines
-// none — so any flagged block is, by definition, one it does not
+// none — so any other flagged block is, by definition, one it does not
 // understand. Ignoring them was not merely non-conformant: a deployment
 // that puts authorization in a WS-Security header would have had that
 // header dropped and the operation carried out anyway.
@@ -243,7 +244,7 @@ func (e *Envelope[T]) checkMustUnderstand() error {
 	}
 	var names []string
 	for _, b := range e.Header.Blocks {
-		if b.MustUnderstand() {
+		if b.MustUnderstand() && b.ForUltimateReceiver() {
 			names = append(names, QName{Space: b.XMLName.Space, Local: b.XMLName.Local}.String())
 		}
 	}
@@ -292,6 +293,27 @@ type HeaderBlock struct {
 	// two envelope namespaces; a document uses one or the other.
 	MustUnderstand11 string `xml:"http://schemas.xmlsoap.org/soap/envelope/ mustUnderstand,attr"`
 	MustUnderstand12 string `xml:"http://www.w3.org/2003/05/soap-envelope mustUnderstand,attr"`
+	// Actor is SOAP 1.1's name for the node the block is addressed to, Role
+	// that of SOAP 1.2.
+	Actor string `xml:"http://schemas.xmlsoap.org/soap/envelope/ actor,attr"`
+	Role  string `xml:"http://www.w3.org/2003/05/soap-envelope role,attr"`
+}
+
+// ForUltimateReceiver reports whether the block is addressed to the node
+// that executes the request: explicitly, to whichever node comes next, or
+// by naming none (SOAP 1.1 §4.2.2, SOAP 1.2 Part 1 §2.2).
+func (b HeaderBlock) ForUltimateReceiver() bool {
+	switch strings.TrimSpace(b.Actor) {
+	case "", "http://schemas.xmlsoap.org/soap/actor/next":
+	default:
+		return false
+	}
+	switch strings.TrimSpace(b.Role) {
+	case "", NS12 + "/role/next", NS12 + "/role/ultimateReceiver":
+		return true
+	default:
+		return false
+	}
 }
 
 // MustUnderstand reports whether this block carries a true mustUnderstand

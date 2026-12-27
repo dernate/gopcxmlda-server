@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -120,5 +121,19 @@ func TestHandleGetStatus_NoLocaleRequested_NoRefetch(t *testing.T) {
 	}
 	if calls := status.CalledLocales(); len(calls) != 1 || calls[0] != "" {
 		t.Fatalf("got backend GetStatus calls %v, want exactly one call with locale \"\"", calls)
+	}
+}
+
+// TestHandleGetStatus_PassesVendorInfoOn: the "vendor specific string providing
+// additional information about the server" (§3.2.2, p.45) is the backend's.
+func TestHandleGetStatus_PassesVendorInfoOn(t *testing.T) {
+	st := fixedStatus{State: xmlda.ServerStateRunning, StartTime: testEpoch, ProductVersion: "1.2.3",
+		StatusInfo: "all well", VendorInfo: "ACME <OPC>", SupportedLocaleIDs: []string{"en-US", "de-DE"}}
+	h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()}, Config{}, nil)
+	for _, attrs := range []string{"", `LocaleID="de-DE"`} {
+		got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, opElement("GetStatus", attrs, ""))).Status
+		if got.VendorInfo != st.VendorInfo || got.StatusInfo != st.StatusInfo {
+			t.Errorf("%q: got VendorInfo %q and StatusInfo %q", attrs, got.VendorInfo, got.StatusInfo)
+		}
 	}
 }

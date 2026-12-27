@@ -36,7 +36,10 @@ type item struct {
 	quality       xmlda.OPCQuality
 	ts            time.Time
 	writable      bool
-	description   string
+	// writeOnly items are E_WRITEONLY to every read, the one a Write with
+	// ReturnValuesOnReply makes included (§3.3.2 p.49, §3.4.1 p.52).
+	writeOnly   bool
+	description string
 	// hasRange/rangeMin/rangeMax demonstrate backend.WriteOutcome.Clamped
 	// (REQ-WRITE-005), mirroring memorybackend's Demo/Counter.
 	hasRange           bool
@@ -119,6 +122,12 @@ func New() *Backend {
 		xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{0, 0, 0})), true,
 		"Writable array of three sensor setpoints (ArrayOfInt).")
 
+	// A write-only item. How a response represents one is where clients
+	// differ most, so every foreign client reads it next to healthy items.
+	// Like Setpoints it is not in the browse tree.
+	b.addItem("Plant/BuildingB/Tank1/ResetCode", xmlda.NewInt32(0), true, "Write-only reset code.")
+	b.items[backend.ItemRef{ItemName: "Plant/BuildingB/Tank1/ResetCode"}].writeOnly = true
+
 	b.wg.Go(func() { b.simulate(ctx) })
 	return b
 }
@@ -197,6 +206,10 @@ func (b *Backend) Read(ctx context.Context, items []backend.ReadRequestItem) ([]
 		b.mu.RUnlock()
 		if !ok {
 			out[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrUnknownItemName}
+			continue
+		}
+		if itm.writeOnly {
+			out[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrWriteOnly}
 			continue
 		}
 		itm.mu.Lock()
@@ -403,7 +416,7 @@ func propertiesFor(itm *item, includeValue bool) []backend.Property {
 	description := itm.description
 	quality := itm.quality
 	ts := itm.ts
-	writable := itm.writable
+	writable, writeOnly := itm.writable, itm.writeOnly
 	hasRange := itm.hasRange
 	rangeMin, rangeMax := itm.rangeMin, itm.rangeMax
 	itm.mu.Unlock()
@@ -411,6 +424,9 @@ func propertiesFor(itm *item, includeValue bool) []backend.Property {
 	access := xmlda.AccessRightsReadable
 	if writable {
 		access = xmlda.AccessRightsReadWritable
+	}
+	if writeOnly {
+		access = xmlda.AccessRightsWritable
 	}
 	euType := xmlda.EUTypeNoEnum
 	if hasRange {
@@ -442,7 +458,11 @@ func propertiesFor(itm *item, includeValue bool) []backend.Property {
 		)
 	}
 	if includeValue {
-		props = append(props, backend.Property{ID: xmlda.PropValue, Value: value})
+		p := backend.Property{ID: xmlda.PropValue, Value: value}
+		if writeOnly {
+			p = backend.Property{ID: xmlda.PropValue, ResultID: xmlda.ErrWriteOnly}
+		}
+		props = append(props, p)
 	}
 	return props
 }

@@ -369,13 +369,13 @@ func TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry(t *testing.T) {
 	}
 }
 
-// slowStatus is a testStatus whose GetStatus can be made to hang.
-type slowStatus struct {
+// gatedStatus is a testStatus whose GetStatus can be made to hang.
+type gatedStatus struct {
 	*testStatus
 	gate *hangGate
 }
 
-func (s *slowStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
+func (s *gatedStatus) GetStatus(ctx context.Context, locale string) (backend.ServerStatus, error) {
 	s.gate.pass()
 	return s.testStatus.GetStatus(ctx, locale)
 }
@@ -385,7 +385,7 @@ func (s *slowStatus) GetStatus(ctx context.Context, locale string) (backend.Serv
 // answered with the one from before its hold, up to two minutes old.
 func TestHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
 	for _, hang := range []bool{false, true} {
-		st := &slowStatus{newTestStatus(), newHangGate(t)}
+		st := &gatedStatus{newTestStatus(), newHangGate(t)}
 		r := newTestReader()
 		r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 		h := newTestHandler(t, backend.Backend{Status: st, Reader: r},

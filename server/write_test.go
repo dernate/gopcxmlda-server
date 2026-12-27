@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
@@ -341,4 +343,105 @@ func TestHandleWrite_SuccessfulAckStatesNoQuality(t *testing.T) {
 			t.Errorf("QualityField() = %v, want good", got)
 		}
 	})
+}
+
+// TestHandleWrite_WhatAnItemSupplies: "If a client attempts to write any
+// value, quality, timestamp combination and the server does not support the
+// requested combination (which could be a single quantity such as just
+// timestamp), then the server will not perform any write and will return
+// the E_NOTSUPPORTED error code" (§3.4.1, p.52). An item with none of the
+// three breaks "One or more Value are always supplied" and stays
+// E_BADTYPE. A nil value is a value ("typically 0 or a Null string"):
+// whether the item can take it is the backend's to say.
+func TestHandleWrite_WhatAnItemSupplies(t *testing.T) {
+	const quality, timestamp = `<Quality QualityField="bad"/>`, `Timestamp="2024-05-01T12:00:00Z"`
+	for name, tc := range map[string]struct {
+		attr, content string
+		want          xmlda.ErrorCode
+		nilType       string // of the value that reaches the backend, "" if none does
+	}{
+		"quality only":          {"", quality, xmlda.ErrNotSupported, ""},
+		"timestamp only":        {timestamp, "", xmlda.ErrNotSupported, ""},
+		"quality and timestamp": {timestamp, quality, xmlda.ErrNotSupported, ""},
+		"nothing":               {"", "", xmlda.ErrBadType, ""},
+		"nil":                   {"", `<Value xsi:nil="true"/>`, xmlda.ErrorCode{}, "anyType"},
+		"nil of a type":         {"", `<Value xsi:type="xsd:string" xsi:nil="true"/>`, xmlda.ErrorCode{}, "string"},
+		"nil with bad quality":  {timestamp, `<Value xsi:type="xsd:string" xsi:nil="true"/>` + quality, xmlda.ErrorCode{}, "string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var written []backend.WriteRequestItem
+			be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+				Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+					written = append(written, items...)
+					return make(writeResults, len(items)), nil
+				})}
+			h := newTestHandler(t, be, Config{}, nil)
+			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false", "",
+				writeItem("ok", intValue)+`<Items ItemName="A" ClientItemHandle="A" `+tc.attr+`>`+tc.content+`</Items>`))).RItemList.Items
+			if id := itemByHandle(t, got, "A").ResultID; id != tc.want {
+				t.Errorf("ResultID %v, want %v", id, tc.want)
+			}
+			if id := itemByHandle(t, got, "ok").ResultID; !id.IsZero() {
+				t.Errorf("the other item got %v", id)
+			}
+			if tc.nilType == "" {
+				if len(written) != 1 {
+					t.Errorf("%d items reached the backend, want the other one only", len(written))
+				}
+				return
+			}
+			if len(written) != 2 || !written[1].Value.IsNil() || written[1].Value.TypeName().Local != tc.nilType {
+				t.Errorf("the backend got %+v, want a nil %s", written, tc.nilType)
+			}
+		})
+	}
+}
+
+// TestHandleWrite_RequestReachesTheBackend: quality and timestamp as the
+// client gave them, and nothing where it gave none.
+func TestHandleWrite_RequestReachesTheBackend(t *testing.T) {
+	var got []backend.WriteRequestItem
+	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+		Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+			got = items
+			return make(writeResults, len(items)), nil
+		})}
+	h := newTestHandler(t, be, Config{}, nil)
+	const quality = `<Quality QualityField="uncertain" LimitField="low" VendorField="7"/>`
+	postSOAP(t, h, writeBody("false", "", `<Items ItemName="all" Timestamp="2024-05-01T12:00:00.5Z">`+intValue+quality+`</Items>`+
+		`<Items ItemName="value">`+intValue+`</Items><Items ItemName="defaults">`+intValue+`<Quality/></Items>`))
+	if len(got) != 3 {
+		t.Fatalf("the backend got %d items, want 3", len(got))
+	}
+	q, ts := got[0].Quality, got[0].Timestamp
+	if q == nil || q.QualityField() != xmlda.QualityUncertain || q.LimitField() != xmlda.LimitLow || q.VendorField() != 7 {
+		t.Errorf("Quality %+v, want uncertain, low, 7", q)
+	}
+	if ts == nil || !ts.Equal(time.Date(2024, 5, 1, 12, 0, 0, 500_000_000, time.UTC)) {
+		t.Errorf("Timestamp %v", ts)
+	}
+	if got[1].Quality != nil || got[1].Timestamp != nil {
+		t.Errorf("quality or timestamp was made up: %+v", got[1])
+	}
+	if got[2].Quality == nil || got[2].Quality.QualityField() != xmlda.QualityGood {
+		t.Errorf("<Quality/> arrived as %+v, want the defaults", got[2].Quality)
+	}
+}
+
+// TestHandleWrite_ItemCountLimit: an item over the limit costs the whole
+// request, before anything is written.
+func TestHandleWrite_ItemCountLimit(t *testing.T) {
+	for n, want := range map[int]int{3: 3, 4: 0} {
+		w := &countingBackend{}
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: w, Writer: w}, Config{MaxItemsPerRequest: 3}, nil)
+		resp := postSOAP(t, h, writeBody("false", "", strings.Repeat(writeItem("A", intValue), n)))
+		if w.items != want {
+			t.Errorf("%d items: %d written, want %d", n, w.items, want)
+		}
+		if n > 3 {
+			if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+				t.Errorf("%d items: got %+v, want E_OUTOFMEMORY", n, f)
+			}
+		}
+	}
 }

@@ -76,6 +76,12 @@ type Handler struct {
 	// reported (a string), or "" while its state is valid — see
 	// checkedState.
 	invalidState atomic.Value
+	// lastStatus is what the backend last reported, however old, and nil
+	// before it did; see faultWriter and statusByDeadline.
+	lastStatus atomic.Pointer[backend.ServerStatus]
+	// loggedCodes and loggedLocales are what noteCode and noteUntranslated
+	// have logged.
+	loggedCodes, loggedLocales onceEach
 
 	// cpKey authenticates Browse continuation points. Generated per
 	// Handler and never persisted — see continuation.go.
@@ -142,6 +148,7 @@ func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus 
 		st.StartTime = h.created
 	}
 	st.State = h.checkedState(st.State)
+	h.lastStatus.Store(&st)
 	return st
 }
 
@@ -397,17 +404,6 @@ func (h *Handler) checkSOAPAction(r *http.Request, op xmlda.Operation) {
 		"operation", op.Name.Local, "header", raw, "expected", op.SOAPAction)
 }
 
-// errorText resolves the text for a result code in the response's Errors
-// list, honoring Config.ErrorText when the embedding application supplied
-// one (§2.6's locale-specific error text, and the only way a vendor code
-// gets any text at all).
-func (h *Handler) errorText(code xmlda.ErrorCode, locale string) string {
-	if h.cfg.ErrorText != nil {
-		return h.cfg.ErrorText(code, locale)
-	}
-	return xmlda.StandardErrorText(code)
-}
-
 // New constructs a Handler. It validates deps.Backend (Status and Reader
 // are required — backend.Backend.Validate) and cfg (see Config) so that a
 // mistake in either fails fast at construction rather than behaving
@@ -529,7 +525,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mem := &requestMemory{budget: h.memory}
 	defer mem.close()
 	dw := &deadlineWriter{ResponseWriter: w, timeout: h.cfg.ResponseWriteTimeout, minRate: minResponseRate, mem: mem}
-	w = dw
+	fw := &faultWriter{ResponseWriter: dw, h: h}
+	w = fw
 
 	opName := "unknown"
 	// Until the root element has been read there is nothing to mirror, and
@@ -589,8 +586,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	release, ok := h.acquireRequestSlot()
 	if !ok {
 		// opName is still "unknown" here by construction: admission
-		// control runs before the body is read, which is the point.
-		h.refuseOverload(w, apparentVersion(r, nil), opName, "busy")
+		// control runs before the body is read, which is the point. The
+		// SOAP version is only known from the media type for that reason.
+		h.refuseBusy(w, apparentVersion(r, nil), opName, "", h.cfg.MaxConcurrentRequests)
 		return
 	}
 	defer release()
@@ -687,10 +685,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// client handed a 1.1 envelope discards it, losing the very payload or
 	// error code it was waiting for.
 	version = soapVersion(doc)
+	fw.doc = doc
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
 		h.metrics.IncParseError()
 		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
+		return
+	}
+	if !ok && !doc.HasOperation() {
+		// Bucket 1 as well: the document is an envelope, but no request.
+		h.metrics.IncParseError()
+		writeFault(w, version, soapClientFault("malformed request: the SOAP Body contains no operation"))
 		return
 	}
 	if !ok {
@@ -711,7 +716,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// only SubscriptionPolledRefresh performs.
 	releaseOp, ok := h.acquireOperationSlot(opName)
 	if !ok {
-		h.refuseOverload(w, version, opName, "busy")
+		h.refuseBusy(w, version, opName, opName+" ", h.cfg.MaxConcurrentPolledRefresh)
 		return
 	}
 	defer releaseOp()
@@ -736,7 +741,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// client's requested LocaleID is even known (REQ-SERVER-002).
 	// GetStatus re-fetches with the requested locale when one was asked
 	// for — see handleGetStatus.
-	status, err := h.statusFor(ctx, opName)
+	//
+	// The request's own deadline counts from here on, and one that had
+	// passed when the request arrived needs no state to be answered.
+	opts := optionsBeforeDecoding(opName, doc)
+	if deadlinePassed(opts, rcvTime) {
+		h.metrics.IncRequestError(opName, "deadline_exceeded")
+		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		return
+	}
+	status, err := h.statusByDeadline(ctx, opName, opts)
+	if errors.Is(err, errRequestDeadline) {
+		h.log.Debug("RequestDeadline passed while the server state was fetched", "operation", opName)
+		h.metrics.IncRequestError(opName, "deadline_exceeded")
+		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		return
+	}
 	if err != nil {
 		h.backendFailed(w, version, opName, err)
 		return
@@ -1120,7 +1140,8 @@ func sendAllButLast(ctx context.Context, w http.ResponseWriter, version soap.Ver
 // that may be gone: more than the round trip on most networks.
 const resetWait = 250 * time.Millisecond
 
-// writeFault encodes f as a SOAP Fault response body.
+// writeFault encodes f as a SOAP Fault response body. The w of ServeHTTP
+// replaces the text with the localized one; see faultWriter.
 //
 // The status is always 500, as the SOAP 1.1 HTTP binding requires (§6.2:
 // a response carrying a SOAP Fault "MUST" use 500) — and this library
@@ -1137,6 +1158,9 @@ const resetWait = 250 * time.Millisecond
 // does it: WriteHeader cannot be taken back, so an encode failure partway
 // through must not reach the client as a truncated fault body.
 func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
+	if fw, ok := w.(*faultWriter); ok {
+		f = fw.localize(f)
+	}
 	if f != nil && len(f.Text) > maxFaultTextLen {
 		short := *f
 		short.Text = truncateText(f.Text, maxFaultTextLen)
@@ -1203,20 +1227,4 @@ func (h *Handler) checkItemCount(n int) bool {
 // see checkItemCount on why zero does not.
 func (h *Handler) checkSubscriptionItemCount(n int) bool {
 	return h.cfg.MaxItemsPerSubscription <= 0 || n <= h.cfg.MaxItemsPerSubscription
-}
-
-// deadlinePassed reports whether opts.RequestDeadline is set and has
-// already elapsed as of now — REQ-TIME-002: a deadline already past at
-// receipt is a whole-operation E_TIMEDOUT fault. (The spec's other
-// RequestDeadline case — the deadline elapsing mid-processing, which
-// then produces per-item E_TIMEDOUT results for whatever wasn't yet
-// processed — is not separately implemented: this library's request
-// handling is synchronous per call, making that window negligible in
-// practice; documented in docs/limitations.md.) Read, Write, Subscribe,
-// and SubscriptionPolledRefresh are the only operations whose request
-// shape carries RequestDeadline at all; Browse and GetProperties's own
-// E_TIMEDOUT fault (which they do list) arises from the general
-// request-timeout-to-backend-error mapping instead (backendErrorFault).
-func deadlinePassed(opts xmlda.RequestOptions, now time.Time) bool {
-	return opts.RequestDeadline != nil && !opts.RequestDeadline.After(now)
 }

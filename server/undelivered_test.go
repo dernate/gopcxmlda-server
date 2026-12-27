@@ -49,11 +49,12 @@ func (w *lossyWriter) FlushError() error {
 var losses = map[string]struct {
 	w         lossyWriter
 	errorText func(cancel func())
+	panics    bool
 }{
 	"while writing":             {w: lossyWriter{writeErr: errors.New("connection reset")}},
 	"while flushing":            {w: lossyWriter{flushErr: errors.New("connection reset")}},
 	"client gone before":        {w: lossyWriter{flushes: 1, flushErr: errors.New("connection reset")}, errorText: func(cancel func()) { cancel() }},
-	"panic building the answer": {errorText: func(func()) { panic("ErrorText") }},
+	"panic building the answer": {panics: true},
 }
 
 // postLossy posts body, and lets the reply get lost in the given way. body
@@ -69,6 +70,10 @@ func postLossy(h *Handler, body, loss string, onWrite func()) {
 		return c.Local
 	}
 	defer func() { h.cfg.ErrorText = nil }()
+	if l.panics {
+		defer func(f func(xmlda.Value) error) { checkEncodable = f }(checkEncodable)
+		checkEncodable = func(xmlda.Value) error { panic("building the answer") }
+	}
 	l.w.ResponseRecorder, l.w.onWrite = httptest.NewRecorder(), onWrite
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
 	req.Header.Set("Content-Type", "text/xml")

@@ -43,8 +43,54 @@ func TestServeHTTP_MalformedXML(t *testing.T) {
 		t.Fatalf("got status %d, want %d", resp.StatusCode, http.StatusInternalServerError)
 	}
 	f := decodeFault(t, resp)
-	if f == nil {
-		t.Fatalf("expected a SOAP fault body")
+	if f == nil || f.Code != (soap.QName{Space: soap.NS11, Local: "Client"}) || !strings.HasPrefix(f.Text, "malformed request: ") {
+		t.Fatalf("got %+v, want a Client fault saying that the request is malformed", f)
+	}
+}
+
+// TestCheckSOAPAction: dispatch goes by the body, whatever the header says;
+// one that names another operation is a client's bug worth a debug line.
+func TestCheckSOAPAction(t *testing.T) {
+	const right = xmlda.Namespace + "Read"
+	for name, tc := range map[string]struct {
+		set    bool
+		header string
+		logged bool
+	}{
+		"absent":            {},
+		"empty":             {set: true},
+		"empty, quoted":     {set: true, header: `""`},
+		"right":             {set: true, header: `"` + right + `"`},
+		"right, unquoted":   {set: true, header: right},
+		"right, spaces":     {set: true, header: ` "` + right + `" `},
+		"another operation": {set: true, header: `"` + xmlda.Namespace + `Write"`, logged: true},
+		"nonsense":          {set: true, header: "read", logged: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be, _, r := newMinimalBackend()
+			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+			h, log := newLoggedHandler(t, be)
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(readRequestBody([]string{"A"})))
+			if tc.set {
+				req.Header["Soapaction"] = []string{tc.header}
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if got := decodeResponse[xmlda.ReadResponse](t, rec.Result()); got.RItemList.Items[0].Value == nil {
+				t.Error("the Read was not carried out")
+			}
+			lines := log.Lines()
+			if !tc.logged {
+				if len(lines) != 0 {
+					t.Errorf("logged %q", lines)
+				}
+				return
+			}
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], "DEBUG SOAPAction") ||
+				!strings.Contains(lines[0], "operation Read") || !strings.HasSuffix(lines[0], "expected "+right) {
+				t.Errorf("logged %q, want one debug line with the operation and the header expected", lines)
+			}
+		})
 	}
 }
 
@@ -282,11 +328,11 @@ func TestServeHTTP_ServerStateSuspended_AllowsBrowse(t *testing.T) {
 
 // --- in-flight requests are bounded ---
 
-// TestServeHTTP_MaxConcurrentRequests_ExcessIsRefused pins the admission control. Every other limit
+// TestServeHTTP_MaxConcurrentRequests_ExcessIsFault pins the admission control. Every other limit
 // is per request or per subscription; none bounded concurrency, and a
 // SubscriptionPolledRefresh legitimately holds its handler goroutine, its
 // connection and its response buffer for up to MaxPolledRefreshWait.
-func TestServeHTTP_MaxConcurrentRequests_ExcessIsRefused(t *testing.T) {
+func TestServeHTTP_MaxConcurrentRequests_ExcessIsFault(t *testing.T) {
 	st := newTestStatus()
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
@@ -308,12 +354,31 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsRefused(t *testing.T) {
 	// The second must be refused rather than queued.
 	resp := doPostSOAP(h, readRequestBody([]string{"A"}))
 	if resp.StatusCode != http.StatusInternalServerError {
-		t.Errorf("got status %d, want 500 with an E_OUTOFMEMORY fault", resp.StatusCode)
+		t.Errorf("got status %d, want 500 with a fault", resp.StatusCode)
 	}
-	// Not E_BUSY, which is about another refresh of the same subscription
-	// and in no other operation's list of faults.
-	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
-		t.Errorf("got %+v, want E_OUTOFMEMORY", f)
+	// Not E_BUSY, which is "currently processing another polled refresh for
+	// one or more of the subscriptions" (§3.1.9, p.37), and a client that
+	// polls nothing cannot make sense of that.
+	wantOverload := func(resp *http.Response, version soap.Version, text string) {
+		t.Helper()
+		if got := resp.Header.Get("Content-Type"); got != version.ContentType() {
+			t.Errorf("Content-Type %q, want %q", got, version.ContentType())
+		}
+		raw := readBody(t, resp)
+		if !strings.Contains(raw, "E_OUTOFMEMORY<") || !strings.Contains(raw, text) || !strings.Contains(raw, version.NS()) {
+			t.Errorf("want E_OUTOFMEMORY saying %q in %s, got %s", text, version.NS(), raw)
+		}
+	}
+	const text = "already processing the 1 requests it is configured to process at a time"
+	wantOverload(resp, soap.Version11, text)
+	// The body has not been read by then, but SOAP 1.2 has a media type of
+	// its own, and discards an envelope of 1.1.
+	for _, contentType := range []string{"application/soap+xml", `Application/SOAP+XML; charset=utf-8; action="x"`} {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(""))
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		wantOverload(rec.Result(), soap.Version12, text)
 	}
 
 	close(release)
@@ -365,6 +430,54 @@ func TestServeHTTP_MaxConcurrentPolledRefresh(t *testing.T) {
 	if code := <-done; code != http.StatusOK {
 		t.Errorf("the first poll ended with status %d", code)
 	}
+}
+
+// TestServeHTTP_MaxConcurrentPolledRefresh_ExcessIsFault: the same for the
+// limit on long polls, which E_BUSY would misinform about most of all: the
+// client's own subscription is not being polled by anyone.
+func TestServeHTTP_MaxConcurrentPolledRefresh_ExcessIsFault(t *testing.T) {
+	be, _, r := newRWBackend(t)
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	h := newTestHandler(t, be, Config{MaxConcurrentPolledRefresh: 1}, clock.Real{})
+	var handles [2]string
+	for i := range handles {
+		handles[i] = decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "C", false))).ServerSubHandle
+	}
+	h.pollSem <- struct{}{} // another long poll
+	resp := postSOAP(t, h, polledRefreshRequestBody(handles[1], "", 0, true))
+	if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" ||
+		!strings.Contains(f.Text, "already processing the 1 SubscriptionPolledRefresh requests") {
+		t.Errorf("got %+v, want E_OUTOFMEMORY naming the limit", f)
+	}
+	<-h.pollSem
+	if resp := postSOAP(t, h, polledRefreshRequestBody(handles[1], "", 0, true)); resp.StatusCode != http.StatusOK {
+		t.Errorf("status %d once the other poll has ended, want 200", resp.StatusCode)
+	}
+}
+
+// TestServeHTTP_OverloadDoesNotCallErrorText: a refused request holds no
+// slot, so nothing would bound how many calls of the hook run at once.
+func TestServeHTTP_OverloadDoesNotCallErrorText(t *testing.T) {
+	be, _, r := newRWBackend(t)
+	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+	calls := 0
+	h := newTestHandler(t, be, Config{MaxConcurrentRequests: 2, MaxConcurrentPolledRefresh: 1,
+		ErrorText: func(xmlda.ErrorCode, string) string { calls++; return "Fehler" }}, clock.Real{})
+	refused := func(what string, sem chan struct{}, body string) {
+		t.Helper()
+		for range cap(sem) {
+			sem <- struct{}{}
+		}
+		f := decodeFault(t, postSOAP(t, h, body))
+		for range cap(sem) {
+			<-sem
+		}
+		if f == nil || f.Code.Local != "E_OUTOFMEMORY" || !strings.HasPrefix(f.Text, "the server is already processing") || calls != 0 {
+			t.Errorf("%s: got %+v after %d calls of the hook, want the built-in text and none", what, f, calls)
+		}
+	}
+	refused("any request", h.reqSem, readRequestBody([]string{"A"}))
+	refused("long poll", h.pollSem, polledRefreshRequestBody("x", "", 0, true))
 }
 
 // --- the server-state fault matrix is a policy, not a constant ---

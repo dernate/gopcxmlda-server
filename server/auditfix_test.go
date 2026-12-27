@@ -362,7 +362,7 @@ func TestHandleGetProperties_PropertyNamesAreBounded(t *testing.T) {
 // separation. A long poll legitimately holds its slot for up to
 // MaxPolledRefreshWait; a Read passes through in milliseconds. Sharing
 // one semaphore meant enough concurrent long polls answered every other
-// client's request with E_BUSY for minutes — and with no authentication
+// client's request with a fault for minutes — and with no authentication
 // in front of the server, "enough" is whatever one client opens.
 func TestServeHTTP_LongPollsDoNotStarveShortOperations(t *testing.T) {
 	be, _, r := newRWBackend(t)
@@ -390,7 +390,7 @@ func TestServeHTTP_LongPollsDoNotStarveShortOperations(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(getStatusRequestBody("CRH"))))
-	if strings.Contains(rec.Body.String(), "E_BUSY") {
+	if rec.Code != http.StatusOK {
 		t.Errorf("held long polls locked out a GetStatus; the two classes share no budget any more:\n%s",
 			rec.Body.String())
 	}

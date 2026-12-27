@@ -29,6 +29,7 @@ TANK_LEVEL = "Plant/BuildingB/Tank1/Level"
 TANK_VALVE = "Plant/BuildingB/Tank1/Valve"
 TANK_LABEL = "Plant/BuildingB/Tank1/Label"
 TANK_SENSORS = "Plant/BuildingB/Tank1/Sensors"
+RESET_CODE = "Plant/BuildingB/Tank1/ResetCode"  # write-only
 UNKNOWN = "Plant/No/Such/Item"
 
 failures = []
@@ -121,6 +122,21 @@ def run():
     check("read-errors-carry-text",
           bool(rd.Errors) and all(e.Text for e in rd.Errors),
           "%d entries" % len(rd.Errors or []))
+
+    # A write-only item (§3.3.2 p.49) between two healthy ones.
+    wo = svc.Read(
+        Options=opts(client),
+        ItemList=item_list(client, [TANK_LEVEL, RESET_CODE, TANK_SENSORS],
+                           "{%s}ReadRequestItemList" % NS, "{%s}ReadRequestItem" % NS),
+    ).RItemList.Items
+    check("read-write-only-item-is-per-item", len(wo) == 3, "got %d" % len(wo))
+    if len(wo) == 3:
+        check("read-write-only-item-keeps-good-items",
+              all(i.ResultID is None and i.Value is not None for i in (wo[0], wo[2])),
+              repr([(str(i.ResultID), repr(i.Value)[:40]) for i in (wo[0], wo[2])]))
+        check("read-write-only-item-reports-error",
+              "E_WRITEONLY" in str(wo[1].ResultID) and wo[1].Value is None,
+              "%s %r" % (wo[1].ResultID, wo[1].Value))
 
     # ---------------- Write, then read back ----------------
     #

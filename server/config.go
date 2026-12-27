@@ -194,7 +194,9 @@ type Config struct {
 	// still runs — Go cannot cancel it — but it no longer holds the
 	// request, so the server stays answerable. Zero applies the built-in
 	// default (RequestTimeout plus a small grace); a negative value
-	// restores the previous cooperative-only behavior.
+	// restores the previous cooperative-only behavior. A client's
+	// RequestDeadline ends the waiting in the same way, and with a negative
+	// value is likewise left to the backend to observe.
 	BackendTimeout time.Duration
 	// RequestTimeout bounds the processing of every operation except
 	// SubscriptionPolledRefresh, from the request having been read to its
@@ -362,18 +364,26 @@ type Config struct {
 	// origin, and AllowedOrigins does not stop it.
 	AllowedHosts []string
 
-	// ErrorText supplies the human-readable text for a result code in the
-	// response's Errors list. It receives the code and the locale the
-	// server resolved for the request (ReplyBase.RevisedLocaleID), and
-	// should fall back to xmlda.StandardErrorText for codes it does not
-	// handle.
+	// ErrorText supplies the human-readable text for a result code, in the
+	// response's Errors list and in SOAP faults. It receives the code and
+	// the locale the server resolved for the request (the default one for a
+	// request that cannot be read), and should return
+	// xmlda.StandardErrorText, or "", for codes it does not handle. That
+	// text is in English, whatever locale the response names, so a server
+	// that lists other SupportedLocaleIDs needs this function; a locale it
+	// has no text for is logged once.
 	//
 	// The specification asks for exactly this (§2.6: "The XML-DA server
 	// should also return the error text for the LocaleID specified in the
 	// request"), and it is also the only way to give a vendor result code
-	// any text at all — xmlda.StandardErrorText returns "" for codes it
-	// does not know, which omits the <Text> element that §3.1.9 says
-	// every OPCError carries.
+	// a text that says what it means — the built-in one just repeats the
+	// code.
+	//
+	// It is called while the request is being answered and holds its slot,
+	// possibly several times and concurrently with other requests. It is
+	// not called for a request refused by MaxConcurrentRequests or
+	// MaxConcurrentPolledRefresh, whose fault has a fixed English text. If
+	// it panics, that is logged and the built-in text used.
 	//
 	// nil keeps the built-in behavior: xmlda.StandardErrorText, English,
 	// locale-independent.

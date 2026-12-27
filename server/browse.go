@@ -97,6 +97,9 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		ReturnPropertyValues: req.ReturnPropertyValues,
 		PropertyNames:        req.PropertyNames,
 	}
+	if req.ReturnAllProperties {
+		breq.PropertyNames = nil // "PropertyName is ignored" (§3.8.1, p.70)
+	}
 	bres, err := observeBackend(ctx, h.metrics, h.clk, "Browse", h.cfg.BackendTimeout, func() (backend.BrowseResult, error) {
 		return h.backend.Browser.Browse(ctx, breq)
 	})
@@ -180,6 +183,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 // shape, including its Value only when the request asked for property
 // values and the backend actually supplied one.
 func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.ItemProperty {
+	h.noteCode(p.ResultID)
 	name := xmlda.StandardPropertyName(p.ID)
 	if name.IsZero() && p.Name != "" {
 		// A vendor-defined property (no standard PropertyID) must never

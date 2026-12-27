@@ -73,3 +73,11 @@ func (doc *Document) IdentifyOperation() (Operation, bool, error) {
 	op, ok := operations[qn]
 	return op, ok, nil
 }
+
+// HasOperation reports whether doc's Body contains any element, known or
+// not. If it does not — the Body is empty, or there is none — the request
+// is malformed, whereas an unknown operation is one that is not supported;
+// IdentifyOperation's ok is false for both.
+func (doc *Document) HasOperation() bool {
+	return doc.operation.Local != ""
+}

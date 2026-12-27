@@ -25,6 +25,10 @@ type Fault struct {
 	Code QName
 	// Text is the human-readable fault description (faultstring / Reason/Text).
 	Text string
+	// Lang is the language of Text, an xml:lang value; "" stands for "en".
+	// Only SOAP 1.2 has a place for it, and requires one. Decoding a fault
+	// does not set it.
+	Lang string
 	// Detail is the <detail> element's content, carried through verbatim.
 	//
 	// It is an XML FRAGMENT, not plain text: decode captures it with
@@ -401,9 +405,13 @@ func (f Fault) marshalXML12(e *xml.Encoder, start xml.StartElement) error {
 	if err := e.EncodeToken(reasonStart); err != nil {
 		return err
 	}
+	lang := f.Lang
+	if lang == "" {
+		lang = "en"
+	}
 	textStart := xml.StartElement{
 		Name: xml.Name{Local: "SOAP-ENV:Text"},
-		Attr: []xml.Attr{{Name: xml.Name{Local: "xml:lang"}, Value: "en"}},
+		Attr: []xml.Attr{{Name: xml.Name{Local: "xml:lang"}, Value: lang}},
 	}
 	if err := e.EncodeElement(f.Text, textStart); err != nil {
 		return err

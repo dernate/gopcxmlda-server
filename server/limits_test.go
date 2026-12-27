@@ -299,7 +299,8 @@ func TestOverlongRequestString_Faults(t *testing.T) {
 
 // TestMaxResponseBytes_EveryOperationFaultsInsteadOfGrowing gives the
 // backend, not the client, the oversized part, which no request limit can
-// see, and checks the fault is well-formed, small, and logged.
+// see, and checks the fault is well-formed, small, and logged. Write is the
+// exception; see TestHandleWrite_ResponseTooLarge.
 func TestMaxResponseBytes_EveryOperationFaultsInsteadOfGrowing(t *testing.T) {
 	big := strings.Repeat("v", 20_000)
 	st := newTestStatus()
@@ -313,9 +314,7 @@ func TestMaxResponseBytes_EveryOperationFaultsInsteadOfGrowing(t *testing.T) {
 	}
 	const item = `<ItemList><Items ItemName="A"/></ItemList>`
 	cases := map[string]string{
-		"Read": opElement("Read", "", item),
-		"Write": opElement("Write", `ReturnValuesOnReply="true"`,
-			`<ItemList><Items ItemName="A"><Value xsi:type="xsd:string">`+big+`</Value></Items></ItemList>`),
+		"Read":          opElement("Read", "", item),
 		"Browse":        opElement("Browse", "", ""),
 		"GetProperties": opElement("GetProperties", `ReturnAllProperties="true" ReturnPropertyValues="true"`, `<ItemIDs ItemName="A"/>`),
 		"Subscribe":     opElement("Subscribe", `ReturnValuesOnReply="true"`, item),

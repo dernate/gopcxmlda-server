@@ -21,6 +21,7 @@ RUNNING = "Plant/BuildingA/Line1/Motor1/Running"
 LEVEL = "Plant/BuildingB/Tank1/Level"
 LABEL = "Plant/BuildingB/Tank1/Label"
 CAPACITY = "Plant/BuildingB/Tank1/Capacity"
+RESET_CODE = "Plant/BuildingB/Tank1/ResetCode"  # write-only
 
 failed = 0
 
@@ -92,6 +93,30 @@ def main():
             "read-unknown-item-reports-error",
             "E_UNKNOWNITEMNAME" in (mixed[1].error or ""),
             "error=%r" % mixed[1].error,
+        )
+
+    # The same for a write-only item (§3.3.2 p.49). Whatever the server
+    # puts in its place must not cost the client the items around it. An
+    # exception is this client's way of failing at that, and is reported
+    # as one failed check so that the rest of the run still counts.
+    try:
+        around = client.read(itemList=[Tag(itemName=SPEED), Tag(itemName=RESET_CODE), Tag(itemName=CAPACITY)])
+        check("read-write-only-item-parses", True)
+    except Exception as exc:
+        around = None
+        check("read-write-only-item-parses", False, repr(exc))
+    if around is not None:
+        check("read-write-only-item-is-per-item", len(around) == 3, "got %d items" % len(around))
+    if around is not None and len(around) == 3:
+        check(
+            "read-write-only-item-keeps-good-items",
+            all(not t.error and t.value is not None for t in (around[0], around[2])),
+            repr((around[0], around[2])),
+        )
+        check(
+            "read-write-only-item-reports-error",
+            "E_WRITEONLY" in (around[1].error or ""),
+            repr(around[1]),
         )
 
     # --- Write ----------------------------------------------------------

@@ -565,5 +565,5 @@ func TestIntegration_ConcurrentRequestLimit(t *testing.T) {
 	if statuses[http.StatusOK] == 0 {
 		t.Errorf("the limit refused every request rather than admitting up to four: %v", statuses)
 	}
-	t.Logf("statuses: %v (refused: %d)", statuses, busy)
+	t.Logf("statuses: %v (E_OUTOFMEMORY: %d)", statuses, busy)
 }

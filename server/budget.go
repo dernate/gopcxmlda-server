@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	"github.com/dernate/gopcxmlda-server/soap"
-	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 const (
@@ -320,7 +319,7 @@ func (h *Handler) refuseMemory(w http.ResponseWriter, version soap.Version, opNa
 	h.log.Warn("request refused by a configured limit", "operation", opName,
 		"limit", "Config.MaxBufferedBytes", "value", h.cfg.MaxBufferedBytes, "reason", err.Error())
 	if !errors.Is(err, errBudgetTooSmall) {
-		h.refuseOverload(w, version, opName, "memory_budget")
+		h.refuseOverload(w, version, opName, "memory_budget", "the server is at the limit of its capacity; try again later")
 		return
 	}
 	h.metrics.IncRequestError(opName, "request_too_large")
@@ -328,15 +327,29 @@ func (h *Handler) refuseMemory(w http.ResponseWriter, version soap.Version, opNa
 		"the request, with its response, is larger than the %d bytes of memory this server is configured to use", h.cfg.MaxBufferedBytes)))
 }
 
+// refuseBusy answers a request in excess of the limit on concurrent ones;
+// kind is "" or the operation that has its own, followed by a space.
+func (h *Handler) refuseBusy(w http.ResponseWriter, version soap.Version, opName, kind string, limit int) {
+	h.refuseOverload(w, version, opName, "busy", fmt.Sprintf(
+		"the server is already processing the %d %srequests it is configured to process at a time; try again later", limit, kind))
+}
+
 // refuseOverload answers a request the server has no capacity for at the
 // moment. Every such answer is given here. cause is the one counted:
 // "busy" for a lack of request slots, "memory_budget" for one of memory.
 //
 // The code is E_OUTOFMEMORY, which is in the "Faults" table of every
-// operation. E_BUSY is not: it says that the server "is currently
-// processing another polled refresh for one or more of the subscriptions"
-// (§3.1.9), and a client that believes this looks for a poll of its own.
-func (h *Handler) refuseOverload(w http.ResponseWriter, version soap.Version, opName, cause string) {
+// operation, and what this server answers at every other limit. E_BUSY is
+// not: it says that the server "is currently processing another polled
+// refresh for one or more of the subscriptions" (§3.1.9, p.37), which a
+// client answers by waiting for its own other request to end.
+//
+// The fault goes past the faultWriter: Config.ErrorText is not asked, since
+// it would run without a slot, however many requests are refused.
+func (h *Handler) refuseOverload(w http.ResponseWriter, version soap.Version, opName, cause, text string) {
 	h.metrics.IncRequestError(opName, cause)
-	writeFault(w, version, fault(xmlda.ErrOutOfMemory, "the server is at the limit of its capacity; try again later"))
+	if dw := deadlineWriterOf(w); dw != nil {
+		w = dw
+	}
+	writeFault(w, version, limitExceededFault(text))
 }

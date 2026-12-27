@@ -2,11 +2,23 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// What the client is told of items that were not reported on in time. It is
+// part of the text of E_TIMEDOUT, which a client gets unless it declines
+// error texts, while DiagnosticInfo has to be asked for: one that takes the
+// code alone for "not written" would write a second time.
+const (
+	writeOutcomeUnknown = "The items may or may not have been written; read them to find out."
+	writeNotStarted     = "The items were not written."
 )
 
 func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
@@ -18,7 +30,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	}
 	req := env.Body.Content
 
-	if deadlinePassed(req.Options, h.clk.Now()) {
+	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Write", "deadline_exceeded")
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
@@ -56,7 +68,6 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	}
 	h.logRefusedItems("Write", refused)
 
-	now := h.clk.Now()
 	readOnly := h.cfg.ReadOnly || h.backend.Writer == nil
 
 	refs := make([]backend.ItemRef, len(req.ItemList.Items))
@@ -78,6 +89,18 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		refs[i] = ref
 	}
 
+	reply := writeReply{h: h, oc: oc, req: req, refs: refs}
+	if !readOnly && !reply.resultsFit(w, soapVersion(doc)) {
+		h.metrics.IncRequestError("Write", "response_too_large")
+		h.log.Warn("request refused by a configured limit", "operation", "Write",
+			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		writeFault(w, soapVersion(doc), limitExceededFault(fmt.Sprintf(
+			"nothing was written: the results alone would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)))
+		return
+	}
+
+	ctx, cancel := h.withRequestDeadline(ctx, req.Options)
+	defer cancel()
 	results := make([]backend.Result[backend.WriteOutcome], len(req.ItemList.Items))
 	if readOnly {
 		for i := range results {
@@ -97,7 +120,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 	} else {
 		// An item with no <Value> element (it.Value == nil, REQ-WRITE-003
 		// requires one) can never be sent to the backend — it is excluded
-		// from writeItems and resolved to E_BADTYPE directly, rather than
+		// from writeItems and gets its result here, rather than
 		// dereferencing a nil pointer. origIdx maps each writeItems slot
 		// back to its position in req.ItemList.Items/results.
 		writeItems := make([]backend.WriteRequestItem, 0, len(req.ItemList.Items))
@@ -115,8 +138,18 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 				}
 				continue
 			}
+			// backend.WriteRequestItem always has a value, so writing the
+			// quality or the timestamp alone is a combination this server
+			// does not support: E_NOTSUPPORTED (§3.4.1, p.52). An item with
+			// nothing at all to write is malformed. A Value that is
+			// xsi:nil is supplied, and goes to the backend like any other;
+			// E_BADTYPE is its answer if the item cannot be null.
 			if it.Value == nil {
-				results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrBadType}
+				results[i].ResultID = xmlda.ErrBadType
+				if it.Quality != nil || it.Timestamp != nil {
+					results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrNotSupported,
+						DiagnosticInfo: "nothing was written: writing a quality or a timestamp without a value is not supported"}
+				}
 				continue
 			}
 			wi := backend.WriteRequestItem{Ref: refs[i], Value: *it.Value, Timestamp: it.Timestamp}
@@ -138,12 +171,46 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 			writeItems = append(writeItems, wi)
 			origIdx = append(origIdx, i)
 		}
-		if len(writeItems) > 0 {
+		// What RequestDeadline means for the items: those the backend
+		// answered for in time have its results, also if only the reading
+		// back was too late. All others are E_TIMEDOUT, "The operation took
+		// too long to complete" (§3.1.9), which is the code p.34 prescribes
+		// and leaves open what became of the write. Two cases differ in
+		// that, and the texts tell them apart. If the deadline passed
+		// before the backend was called, nothing was written. If it passed
+		// during the call, the device may have been written to, now or even
+		// after this reply, because a call cannot be taken back; the client
+		// has to read the item to find out. The same is unknown if one of
+		// the server's own timeouts ended the call, or the backend gave up.
+		// Then "the whole request will fail" (p.34), and the fault says it.
+		switch {
+		case len(writeItems) == 0:
+		case requestDeadlineExpired(ctx):
+			reply.timedOut = writeNotStarted
+			for _, i := range origIdx {
+				results[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrTimedOut,
+					DiagnosticInfo: "the RequestDeadline passed before the item could be written; it was not written"}
+			}
+		default:
 			backendResults, err := observeBackend(ctx, h.metrics, h.clk, "Write", h.cfg.BackendTimeout, func() ([]backend.Result[backend.WriteOutcome], error) {
 				return h.backend.Writer.Write(ctx, writeItems)
 			})
-			if err != nil {
-				h.backendFailed(w, soapVersion(doc), "Write", err)
+			timedOut := err != nil && (requestDeadlineExpired(ctx) || backend.ErrorCodeFor(err) == xmlda.ErrTimedOut)
+			if timedOut {
+				h.log.Warn("time ran out while writing; whether the items were written is unknown",
+					"operation", "Write", "items", len(writeItems), "error", err.Error())
+			}
+			if err != nil && requestDeadlineExpired(ctx) {
+				reply.timedOut = writeOutcomeUnknown
+				backendResults = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: xmlda.ErrTimedOut,
+					DiagnosticInfo: "the RequestDeadline passed while the item was being written; it may or may not have been written"}}, len(writeItems))
+			} else if err != nil {
+				h.noteBackendFailure("Write", err)
+				f := backendErrorFault(err)
+				if timedOut {
+					f.Text = "The write did not complete within the allowed time. " + writeOutcomeUnknown
+				}
+				writeFault(w, soapVersion(doc), f)
 				return
 			}
 			backendResults = checkedResults(h, "Write", backendResults, len(writeItems))
@@ -153,60 +220,226 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		}
 	}
 
-	items := make([]xmlda.ItemValue, len(req.ItemList.Items))
-	var codes []xmlda.ErrorCode
-	for i, it := range req.ItemList.Items {
-		res := results[i]
-		var sample backend.ItemSample
-		haveSample := false
-		// hasUsableValue, as for Read: a success code qualifies the value,
-		// it does not replace it.
-		if req.ReturnValuesOnReply && hasUsableValue(res.ResultID) {
-			if it.Value != nil {
-				sample.Value = *it.Value
-			}
-			if res.Value.Value != nil {
-				sample.Value = *res.Value.Value
-			}
-			if res.Value.Quality != nil {
-				sample.Quality = *res.Value.Quality
-			} else {
-				sample.Quality = xmlda.NewGoodQuality()
-			}
-			if res.Value.Timestamp != nil {
-				sample.Timestamp = *res.Value.Timestamp
-			} else {
-				sample.Timestamp = now
-			}
-			haveSample = true
+	reply.results = results
+	if req.ReturnValuesOnReply {
+		reply.values = h.valuesAfterWrite(ctx, refs, req.ItemList.Items, results)
+	}
+	reply.send(w, soapVersion(doc))
+}
+
+// writeReply assembles the response to a Write, several times if need be.
+type writeReply struct {
+	h    *Handler
+	oc   opContext
+	req  *xmlda.WriteRequest
+	refs []backend.ItemRef
+	// results and values belong to the request's items by position; values
+	// is nil if none were asked for.
+	results []backend.Result[backend.WriteOutcome]
+	values  []writtenValue
+	// timedOut is what to add to the text of E_TIMEDOUT, if anything.
+	timedOut string
+	// withoutErrors is set where the Errors are not needed, which
+	// Config.ErrorText would be asked for.
+	withoutErrors bool
+}
+
+// response builds the response from what r holds.
+func (r writeReply) response() xmlda.WriteResponse {
+	items := make([]xmlda.ItemValue, len(r.results))
+	codes := make([]xmlda.ErrorCode, len(r.results))
+	for i, res := range r.results {
+		var v writtenValue
+		if r.values != nil {
+			v = r.values[i]
 		}
 		resultID := res.ResultID
 		if resultID.IsZero() && res.Value.Clamped {
 			resultID = xmlda.SuccessClamp
 		}
-		iv := h.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
-		if !haveSample && !resultID.IsError() {
+		r.h.noteCode(resultID)
+		diagnostic := joinDiagnostics(res.DiagnosticInfo, v.problem)
+		if v.code == xmlda.ErrWriteOnly && !resultID.IsZero() {
+			// An item has one ResultID, and this one is prescribed.
+			diagnostic = joinDiagnostics("the write itself resulted in "+resultID.Local, diagnostic)
+		}
+		if resultID.IsZero() || v.code == xmlda.ErrWriteOnly {
+			resultID = v.code
+		}
+		iv := buildItemValue(r.refs[i], r.req.ItemList.Items[i].ClientItemHandle, v.sample, v.have, resultID,
+			diagnostic, r.req.Options)
+		if r.values == nil {
+			// "The Value element is only present if ReturnValuesOnReply
+			// was True" (§3.4.2, p.54), not even a nil one.
+			iv.Value = nil
+		}
+		if r.values == nil && !resultID.IsError() {
 			// A Write the client did not ask values back from carries no
 			// value, so it has no quality to state either. The explicit
 			// Bad quality buildItemValue supplies for a sample-less item
-			// is about data that is missing (Read's case); here the data
-			// was never requested, and ReturnValuesOnReply defaults to
-			// false, so this is the ordinary Write. Reporting bad quality
-			// on a write that succeeded contradicts the empty ResultID on
-			// the same element, and it is not harmless: an independent
-			// client (NothinRandom/pyopcxmlda) reads the first typed
-			// child of <Items> as the item's data type and reported every
-			// successful write as type opc:OPCQuality.
+			// is about data that is missing (Read's case, and that of a
+			// value that could not be read back); here the data was never
+			// requested, and this is the ordinary Write. Reporting bad
+			// quality on a write that succeeded contradicts the empty
+			// ResultID on the same element, and it is not harmless: an
+			// independent client (NothinRandom/pyopcxmlda) reads the first
+			// typed child of <Items> as the item's data type and reported
+			// every successful write as type opc:OPCQuality.
 			iv.Quality = nil
 		}
-		items[i] = iv
-		codes = append(codes, iv.ResultID)
+		items[i], codes[i] = iv, resultID
 	}
-
+	textOf := r.h.errorTextFunc(r.req.Options, r.oc)
+	if r.withoutErrors {
+		textOf = nil
+	}
+	if textOf != nil && r.timedOut != "" {
+		plain := textOf
+		textOf = func(c xmlda.ErrorCode) string {
+			if c == xmlda.ErrTimedOut {
+				return plain(c) + " " + r.timedOut
+			}
+			return plain(c)
+		}
+	}
 	resp := xmlda.WriteResponse{
-		Result:    h.replyBase(oc, req.Options.ClientRequestHandle, req.Options.LocaleID),
+		Result:    r.h.replyBase(r.oc, r.req.Options.ClientRequestHandle, r.req.Options.LocaleID),
 		RItemList: xmlda.ItemValueList{Items: items},
-		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
+		Errors:    buildErrors(codes, textOf),
 	}
-	writeResponse(h, w, "Write", soapVersion(doc), resp)
+	return resp
+}
+
+// send writes the response. If it cannot be encoded, above all because it
+// exceeds Config.MaxResponseBytes or what Config.MaxBufferedBytes has left,
+// the reply is reduced to what the client
+// has to know, the result of each write. The fault other operations answer
+// with means that the operation "fails entirely" (§2.6, p.21); here the
+// items have been written, and the client would write them again.
+func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
+	h := r.h
+	resp := r.response()
+	out, err := encodeResponse(h, w, version, resp)
+	if err != nil {
+		tooLarge := errors.Is(err, errResponseTooLarge) || isBudgetError(err)
+		switch {
+		case isBudgetError(err):
+			h.log.Warn("Write response reduced by a configured limit; the items were written",
+				"operation", "Write", "limit", "Config.MaxBufferedBytes", "value", h.cfg.MaxBufferedBytes, "reason", err.Error())
+		case tooLarge:
+			h.log.Warn("Write response reduced by a configured limit; the items were written",
+				"operation", "Write", "limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		default:
+			h.log.Error("encoding the Write response failed; replying with the results only", "error", err.Error())
+		}
+		if r.values != nil {
+			for i := range r.values {
+				if v := &r.values[i]; v.have {
+					*v = writtenValue{problem: "the item was written, but its value is not returned: the response would be too large"}
+					if !tooLarge {
+						v.problem = "the item was written, but its value is not returned: the response could not be encoded"
+					}
+				}
+			}
+			resp = r.response()
+			out, err = encodeResponse(h, w, version, resp)
+		}
+	}
+	for _, reduce := range []func(*xmlda.WriteResponse){dropTexts, dropQualities, h.dropLongCodes} {
+		if err == nil {
+			break
+		}
+		reduce(&resp)
+		out, err = encodeResponse(h, w, version, resp)
+	}
+	if err != nil {
+		h.metrics.IncRequestError("Write", "response_not_encoded")
+		h.log.Error("the results of a Write could not be sent", "error", err.Error())
+		writeFault(w, version, fault(xmlda.ErrFail,
+			"the write was carried out, but its results could not be returned; read the items to find out what was written"))
+		return
+	}
+	_ = sendResponse(w, version, out) // reported by ServeHTTP
+}
+
+// The steps in which writeReply.send makes a response smaller. After the last
+// one, what is left of an item is what resultsFit reckoned with.
+
+// dropTexts removes the texts, which have no bound. A DiagnosticInfo that was
+// asked for stays, as the "blank string" of §3.1.6 (p.34).
+func dropTexts(resp *xmlda.WriteResponse) {
+	resp.Errors = nil
+	for i := range resp.RItemList.Items {
+		if d := &resp.RItemList.Items[i].DiagnosticInfo; *d != nil {
+			*d = new(string)
+		}
+	}
+}
+
+// dropQualities leaves each item with its ResultID, like the reply to a Write
+// that asks for no values. The "bad" of a failed item repeats what its code
+// says, and takes three times the space; the nil Value of a write-only item
+// likewise.
+func dropQualities(resp *xmlda.WriteResponse) {
+	for i := range resp.RItemList.Items {
+		iv := &resp.RItemList.Items[i]
+		iv.Value, iv.Quality, iv.Timestamp = nil, nil, nil
+	}
+}
+
+// longestCode is the longest code the reply to a Write is sure to have room
+// for. None of those §3.4.2 (pp. 54-55) lists is longer.
+var longestCode = xmlda.ErrUnknownItemName
+
+// dropLongCodes replaces codes there may be no room for, the vendor's above
+// all, by what they say about the write: E_FAIL or nothing.
+func (h *Handler) dropLongCodes(resp *xmlda.WriteResponse) {
+	replaced := 0
+	for i := range resp.RItemList.Items {
+		id := &resp.RItemList.Items[i].ResultID
+		switch {
+		case id.IsZero(), xmlda.StandardErrorText(*id) != "" && len(id.Local) <= len(longestCode.Local):
+			continue
+		case id.IsSuccess():
+			*id = xmlda.ErrorCode{}
+		default:
+			*id = xmlda.ErrFail
+		}
+		replaced++
+	}
+	if replaced == 0 {
+		return
+	}
+	h.log.Warn("result codes of a Write replaced by E_FAIL or none to stay below the response limit", "items", replaced)
+}
+
+// resultsFit reports whether a response with nothing but the results of the
+// writes stays below Config.MaxResponseBytes, whichever they are. It is asked
+// before anything is written, when the request can still be refused, and
+// send relies on the answer.
+func (r writeReply) resultsFit(w http.ResponseWriter, version soap.Version) bool {
+	limit := r.h.cfg.MaxResponseBytes
+	if limit <= 0 {
+		return true
+	}
+	// Encoding costs time, so not for a request that is far from the limit.
+	// Escaping makes at most six bytes of one.
+	const perItem, envelope, escaped = 512, 4096, 6
+	size := int64(envelope + escaped*(len(r.req.Options.ClientRequestHandle)+len(reviseLocale(r.req.Options.LocaleID, r.oc.status.SupportedLocaleIDs))))
+	for i, it := range r.req.ItemList.Items {
+		size += int64(perItem + escaped*(len(it.ClientItemHandle)+len(r.refs[i].ItemName)+len(r.refs[i].ItemPath)))
+	}
+	if size <= limit {
+		return true
+	}
+	r.results = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: longestCode}}, len(r.refs))
+	r.withoutErrors = true
+	resp := r.response()
+	dropTexts(&resp)
+	dropQualities(&resp)
+	out, err := encodeResponse(r.h, w, version, resp)
+	if err == nil {
+		out.buf.discard()
+	}
+	return !errors.Is(err, errResponseTooLarge)
 }

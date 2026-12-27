@@ -379,7 +379,9 @@ func TestResponseBuffer_SentInPieces(t *testing.T) {
 	var budget time.Time
 	rec.do = func() { budget = w.budget }
 	start := time.Now()
-	b.sendTo(w)
+	if err := b.sendTo(w); err != nil {
+		t.Fatal(err)
+	}
 	if !w.budget.Equal(budget) {
 		t.Errorf("the client was given %v at first and %v in the end, want all of it from the start",
 			budget.Sub(start), w.budget.Sub(start))

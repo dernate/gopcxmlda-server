@@ -101,7 +101,13 @@ func TestVendorValue_NamespacesCountAgainstTheResponseLimit(t *testing.T) {
 			var resp *http.Response
 			allocated := allocatedDuring(func() { resp = doPostSOAP(h, body) })
 			raw := readBody(t, resp)
-			if !strings.Contains(raw, "E_OUTOFMEMORY") || len(raw) > 2000 {
+			if strings.HasPrefix(name, "Write") {
+				// The items are written, so there is no fault to answer
+				// with: their results come without the values.
+				if resp.StatusCode != http.StatusOK || strings.Count(raw, "<Items") != 500 || strings.Contains(raw, "<Value") {
+					t.Errorf("status %d, want the 500 results without a value: %.500s", resp.StatusCode, raw)
+				}
+			} else if !strings.Contains(raw, "E_OUTOFMEMORY") || len(raw) > 2000 {
 				t.Errorf("got %d bytes, want an E_OUTOFMEMORY fault: %.500s", len(raw), raw)
 			}
 			// The reading of the request, and the response up to the limit.

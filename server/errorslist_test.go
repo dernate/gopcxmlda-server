@@ -175,7 +175,8 @@ func TestEveryResultIDHasItsErrorsEntry(t *testing.T) {
 		const value = `<Value xsi:type="xsd:int">1</Value>`
 		check("Write", opElement("Write", `ReturnValuesOnReply="true"`, options+`<ItemList>`+items(value)+
 			`<Items ItemName="fine"/><Items ItemName="fine"><Value xsi:type="xsd:byte">300</Value></Items></ItemList>`),
-			append(common, "E_BADTYPE", "E_RANGE", "S_CLAMP")...)
+			// No E_FAIL: "unencodable" was written; only its value is missing.
+			"E_UNKNOWNITEMNAME", "E_VENDOR", "S_VENDOR", "E_INVALIDITEMNAME", "E_BADTYPE", "E_RANGE", "S_CLAMP")
 		check("Write without values", opElement("Write", `ReturnValuesOnReply="false"`, options+`<ItemList>`+items(value)+`</ItemList>`),
 			"E_UNKNOWNITEMNAME", "E_VENDOR", "S_VENDOR", "E_INVALIDITEMNAME", "S_CLAMP")
 		raw := check("Subscribe", opElement("Subscribe", `ReturnValuesOnReply="true"`, options+`<ItemList>`+items("")+reqTypes+

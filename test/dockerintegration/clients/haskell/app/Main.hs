@@ -36,7 +36,7 @@ import System.Exit (exitFailure, exitSuccess)
 opcNs :: Text
 opcNs = "http://opcfoundation.org/webservices/XMLDA/1.0/"
 
-speed, temperature, running, level, label, capacity, sensors :: Text
+speed, temperature, running, level, label, capacity, sensors, resetCode :: Text
 speed = "Plant/BuildingA/Line1/Motor1/Speed"
 temperature = "Plant/BuildingA/Line1/Motor1/Temperature"
 running = "Plant/BuildingA/Line1/Motor1/Running"
@@ -44,6 +44,7 @@ level = "Plant/BuildingB/Tank1/Level"
 label = "Plant/BuildingB/Tank1/Label"
 capacity = "Plant/BuildingB/Tank1/Capacity"
 sensors = "Plant/BuildingB/Tank1/Sensors"
+resetCode = "Plant/BuildingB/Tank1/ResetCode" -- write-only
 
 -- | Every option on, so the server's gating of ItemName/ItemPath/
 -- Timestamp/DiagnosticInfo is exercised rather than left at its sparse
@@ -256,6 +257,25 @@ main = do
           "read-unknown-item-carries-error-text"
           (any (\e -> #id e == opcCode "E_UNKNOWNITEMNAME" && isJust (#text e)) (V.toList (#errors resp)))
           (show (map (\e -> (#id e, #text e)) (V.toList (#errors resp))))
+      _ -> pure ()
+
+  -- A write-only item between healthy ones (§3.3.2 p.49). What stands for
+  -- its value has to decode, or this client loses the whole response.
+  writeOnlyRes <- op Opc.read (readReq [speed, resetCode, capacity])
+  withOk "read-write-only-item-parses" writeOnlyRes $ \resp -> do
+    check "read-write-only-item-parses" True ""
+    let items = maybe V.empty #items (#rItemList resp)
+    check "read-write-only-item-is-per-item" (V.length items == 3) ("got " <> show (V.length items))
+    case V.toList items of
+      [before, writeOnly, after] -> do
+        check
+          "read-write-only-item-keeps-good-items"
+          (all (\i -> #resultId i == Nothing && isJust (#value i)) [before, after])
+          (show (map #value [before, after]))
+        check
+          "read-write-only-item-reports-code"
+          (#resultId writeOnly == Just (opcCode "E_WRITEONLY"))
+          (show (#resultId writeOnly, #value writeOnly))
       _ -> pure ()
 
   -- === Write ==============================================================
