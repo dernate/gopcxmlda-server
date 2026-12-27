@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Invalid: a fault without a faultstring. -->
+<e:Envelope xmlns:e="http://schemas.xmlsoap.org/soap/envelope/">
+  <e:Header/>
+  <e:Body>
+    <e:Fault>
+      <faultcode xmlns:opc="http://opcfoundation.org/webservices/XMLDA/1.0/">opc:E_FAIL</faultcode>
+      <detail/>
+    </e:Fault>
+  </e:Body>
+</e:Envelope>

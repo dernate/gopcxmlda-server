@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Valid. The invalid faults each change one thing. -->
+<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope">
+  <e:Header/>
+  <e:Body>
+    <e:Fault>
+      <e:Code>
+        <e:Value>e:Receiver</e:Value>
+        <e:Subcode><e:Value xmlns:opc="http://opcfoundation.org/webservices/XMLDA/1.0/">opc:E_FAIL</e:Value></e:Subcode>
+      </e:Code>
+      <e:Reason><e:Text xml:lang="en">Failed.</e:Text></e:Reason>
+    </e:Fault>
+  </e:Body>
+</e:Envelope>

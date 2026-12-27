@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Valid. The invalid documents each change one thing. -->
+<e:Envelope xmlns:e="http://schemas.xmlsoap.org/soap/envelope/">
+  <e:Header/>
+  <e:Body>
+    <ReadResponse xmlns="http://opcfoundation.org/webservices/XMLDA/1.0/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+      <ReadResult RcvTime="2026-03-04T09:30:00Z" ReplyTime="2026-03-04T09:30:00Z" ServerState="running"/>
+      <RItemList>
+        <Items ItemName="A">
+          <Value xsi:type="xsd:int">1</Value>
+          <Quality QualityField="good"/>
+        </Items>
+      </RItemList>
+    </ReadResponse>
+  </e:Body>
+</e:Envelope>

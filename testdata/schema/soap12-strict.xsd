@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Ours, not the W3C's. The counterpart of soap11-envelope.xsd for SOAP 1.2:
+
+      xmllint (nonet, noout, schema) testdata/schema/soap12-strict.xsd FILE
+
+  The envelope and the fault come from the W3C's own schema, which is
+  soap12-envelope.xsd, unchanged. That one lets anything pass in the Body
+  (processContents="lax"). It is redefined here to be either a Fault or one
+  element that opcxmlda.xsd declares.
+
+  The W3C's schema imports the attribute xml:lang from www.w3.org. Naming
+  another file for that namespace first keeps the validation off the network;
+  xmllint says that it skipped the other import.
+-->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+           targetNamespace="http://www.w3.org/2003/05/soap-envelope"
+           elementFormDefault="qualified">
+
+  <xs:import namespace="http://www.w3.org/XML/1998/namespace"
+             schemaLocation="xml-lang.xsd"/>
+  <xs:import namespace="http://opcfoundation.org/webservices/XMLDA/1.0/"
+             schemaLocation="opcxmlda.xsd"/>
+
+  <xs:redefine schemaLocation="soap12-envelope.xsd">
+    <xs:complexType name="Body">
+      <xs:complexContent>
+        <xs:restriction base="env:Body">
+          <xs:choice minOccurs="0">
+            <xs:element ref="env:Fault"/>
+            <xs:any namespace="##other" processContents="strict"/>
+          </xs:choice>
+        </xs:restriction>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:redefine>
+
+</xs:schema>
