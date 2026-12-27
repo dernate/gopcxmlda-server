@@ -208,7 +208,8 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 	// fails the whole document, which writeResponse can only report as a
 	// blanket E_FAIL fault — discarding every other item's data over one
 	// missing property value.
-	if includeValues && p.Value.IsValid() {
+	// A nil one is left out like that of an item (see xmlda.NewNil).
+	if includeValues && p.Value.IsValid() && !p.Value.IsNil() {
 		// The same treatment an item's value gets; see
 		// Handler.buildItemValue.
 		if err := checkEncodable(p.Value); err != nil {

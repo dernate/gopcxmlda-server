@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestNewNil_OnTheWire pins <Value xsi:nil="true"/>, which the text of the
-// specification requires for write-only items (pp. 49, 52) and for items
-// without a value yet (p.60), with a type and without one.
+// TestNewNil_OnTheWire pins how a nil Value is encoded, with a type and
+// without one. The server sends none (see NewNil); a client may, and an array of
+// xsd:anyType can have one.
 func TestNewNil_OnTheWire(t *testing.T) {
 	const xsd, xsi = ` xmlns:xsd="` + XSDNamespace + `"`, ` xmlns:xsi="` + XSINamespace + `"`
 	unknown := NewNil(QName{XSDNamespace, "anyType"})

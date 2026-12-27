@@ -410,8 +410,7 @@ func dropTexts(resp *xmlda.WriteResponse) {
 
 // dropQualities leaves each item with its ResultID, like the reply to a Write
 // that asks for no values. The "bad" of a failed item repeats what its code
-// says, and takes three times the space; the nil Value of a write-only item
-// (writeOnlyAsNil) likewise.
+// says, and takes three times the space.
 func dropQualities(resp *xmlda.WriteResponse) {
 	for i := range resp.RItemList.Items {
 		iv := &resp.RItemList.Items[i]

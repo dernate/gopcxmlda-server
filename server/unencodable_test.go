@@ -32,8 +32,6 @@ func unencodableValues() map[string]xmlda.Value {
 		"string that is not UTF-8":      xmlda.NewString("secret \xF6l"),
 		"control character in an array": xmlda.NewArrayValue(xmlda.NewStringArray([]string{"a", "secret\x00"})),
 		"control character next to a missing string": xmlda.NewArrayValue(xmlda.NewNullableStringArray([]*string{nil, ptr("secret\x1F")})),
-		"nil of an impossible type":                  xmlda.NewNil(xmlda.QName{Space: "urn:\x01", Local: "T"}),
-		"nil of no type":                             xmlda.NewNil(xmlda.QName{Space: "urn:v", Local: "no name"}),
 	}
 }
 

@@ -445,9 +445,8 @@ func equalOrBothNaN[F float32 | float64](a, b F) bool {
 	return a == b || (a != a && b != b)
 }
 
-// NewNil returns a Value representing an explicit xsi:nil="true" element
-// of the given wire type — used when a server must convey "no value"
-// while still declaring the item's data type. Kind() reflects what
+// NewNil returns the Value that says that there is none, of an item whose data
+// type is typeName. Kind() reflects what
 // typeName actually denotes (array, scalar, or unrecognized), matching
 // the xsi:nil decode path (decodeNilKind) — a nil ArrayOf<X>-typed value
 // must still report KindArray, not be silently flattened to KindScalar.
@@ -456,15 +455,21 @@ func equalOrBothNaN[F float32 | float64](a, b F) bool {
 //
 //	xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})
 //
-// is written as <Value xsi:nil="true"/> without an xsi:type, and is what
-// such an element is decoded to.
+// is what <Value xsi:nil="true"/> without an xsi:type is decoded to.
 //
-// The specification requires such values: of a write-only item, "The
-// response will provide an empty value element and its type will be xsi:nil"
-// (§3.3.2 p.49, §3.4.2 p.52), and likewise "if the server does not have a
-// value" at the time of a Subscribe (§3.5.2 p.60). Its schema contradicts that by
-// not declaring the Value of an ItemValue nillable (Appendix B), so a
-// validating client may object to one. This library follows the text.
+// The server leaves out the Value element of an item or a property whose value
+// is nil. The text of the specification asks for an empty one: of a write-only
+// item, "The response will provide an empty value element and its type will be
+// xsi:nil" (§3.3.2 p.49, §3.4.1 p.52), and likewise "if the server does not
+// have a value" at the time of a Subscribe (§3.5.2 p.60). But its schema
+// (Appendix B) does not declare Value nillable, so that such a response is
+// invalid; it does make Value optional. Where the two disagree, this library
+// follows the schema. In an array of xsd:anyType, whose elements are nillable,
+// a nil value is written with xsi:nil="true".
+//
+// A client may write a nil value, although the schema does not allow it
+// either: the backend gets it like any other, and it asks for the item to have
+// no value. A backend that has no such state answers E_BADTYPE.
 func NewNil(typeName QName) Value {
 	kind, typ := decodeNilKind(typeName)
 	return Value{kind: kind, typ: typ, typeName: typeName, isNil: true}

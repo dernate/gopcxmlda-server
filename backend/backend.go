@@ -44,7 +44,8 @@ type ItemRef struct {
 // such as QualityBad or QualityBadCommFailure, the client gets the quality
 // alone; the server drops Value and Timestamp, and logs that once if Value
 // was not nil. If there is no value, set Value to xmlda.NewNil(<the item's
-// declared type>) rather than to some arbitrary zero value.
+// declared type>) rather than to some arbitrary zero value; the client gets
+// no Value element then.
 //
 // With a quality that is good or uncertain, set Timestamp as well. A zero
 // Timestamp is not sent.
@@ -154,7 +155,9 @@ type Reader interface {
 // xmlda.ErrNotSupported (REQ-WRITE-003). Partial application (e.g. value
 // written, quality silently dropped) is a specification violation.
 type WriteRequestItem struct {
-	Ref       ItemRef
+	Ref ItemRef
+	// Value is always constructed, but may be nil (Value.IsNil): the client
+	// wants the item to have no value. Answer xmlda.ErrBadType if it cannot.
 	Value     xmlda.Value
 	Quality   *xmlda.OPCQuality
 	Timestamp *time.Time

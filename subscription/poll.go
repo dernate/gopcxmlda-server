@@ -701,5 +701,5 @@ func sampleChanged(prev, next backend.ItemSample, band float64) bool {
 // valueIsSent reports whether a client gets sample's value. It is the rule
 // of the function of the same name in package server, which builds the reply.
 func valueIsSent(sample backend.ItemSample) bool {
-	return sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, !sample.Value.IsNil())
+	return sample.Value.IsValid() && !sample.Value.IsNil() && xmlda.ResolveValuePresence(sample.Quality, true)
 }

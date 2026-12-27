@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -306,25 +305,13 @@ func TestHandleWrite_ResponseTooLarge(t *testing.T) {
 	})
 }
 
-// TestWriteOnlyItem: for an item that is write-only "the
-// server will return E_WRITEONLY in the response for this item. The
-// response will provide an empty value element and its type will be
-// xsi:nil" — in the same words for Read (§3.3.2, p.49) and Write (§3.4.1,
-// p.52). Whether the reply has that element is up to writeOnlyAsNil, and at
-// present it does not; the backend's value does not get out either way. For
+// TestWriteOnlyItem: an item that is write-only gives E_WRITEONLY, without a
+// Value element, and the backend's value does not get out. The text would have
+// "an empty value element and its type will be xsi:nil" (Read, §3.3.2, p.49;
+// Write, §3.4.1, p.52), which the schema does not allow; see xmlda.NewNil. For
 // the Write that is not a failure: E_WRITEONLY says that the value "may not be
 // ... returned as part of a write response" (p.38).
 func TestWriteOnlyItem(t *testing.T) {
-	if writeOnlyAsNil {
-		t.Error("the owner has not decided for the empty Value yet")
-	}
-	defer func(was bool) { writeOnlyAsNil = was }(writeOnlyAsNil)
-	for _, writeOnlyAsNil = range []bool{false, true} {
-		t.Run(fmt.Sprintf("writeOnlyAsNil=%v", writeOnlyAsNil), testWriteOnlyItem)
-	}
-}
-
-func testWriteOnlyItem(t *testing.T) {
 	written := 0
 	typed := xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"})
 	be := backend.Backend{Status: newTestStatus(),
@@ -356,19 +343,12 @@ func testWriteOnlyItem(t *testing.T) {
 	check := func(op, raw string, got []xmlda.ItemValue, errs xmlda.Errors) {
 		t.Helper()
 		for _, iv := range got {
-			if iv.ResultID != xmlda.ErrWriteOnly || (iv.Value != nil) != writeOnlyAsNil || iv.Quality == nil || !iv.Quality.IsBad() {
-				t.Errorf("%s: %s is %+v, want E_WRITEONLY and bad quality, a Value only if it is to be nil", op, iv.ClientItemHandle, iv)
+			if iv.ResultID != xmlda.ErrWriteOnly || iv.Value != nil || iv.Quality == nil || !iv.Quality.IsBad() {
+				t.Errorf("%s: %s is %+v, want E_WRITEONLY and bad quality without a Value", op, iv.ClientItemHandle, iv)
 			}
 		}
-		if !writeOnlyAsNil {
-			if strings.Contains(raw, "<Value") {
-				t.Errorf("%s: a Value for a write-only item:\n%s", op, raw)
-			}
-		} else if n := strings.Count(raw, `<Value xsi:nil="true"></Value>`); n != 2 {
-			t.Errorf("%s: %d empty values of type xsi:nil, want 2:\n%s", op, n, raw)
-		}
-		if writeOnlyAsNil && !strings.Contains(raw, `<Value xsi:type="xsd:double" xsi:nil="true"></Value>`) {
-			t.Errorf("%s: the type the backend declared is gone:\n%s", op, raw)
+		if strings.Contains(raw, "<Value") {
+			t.Errorf("%s: a Value for a write-only item:\n%s", op, raw)
 		}
 		if len(errs) != 1 || errs[0].ID != xmlda.ErrWriteOnly {
 			t.Errorf("%s: Errors %+v, want E_WRITEONLY", op, errs)
@@ -495,7 +475,7 @@ func TestHandleWrite_SizeLimitIsSettledBeforeWriting(t *testing.T) {
 
 // TestHandleWrite_ReadBackIsReportedAsRead: what qualifies the value is
 // reported with it, unless the write has something to say itself; and a
-// value that is null has the type it has, there being nothing to convert.
+// value that is null is left out, there being nothing to convert.
 func TestHandleWrite_ReadBackIsReportedAsRead(t *testing.T) {
 	for name, tc := range map[string]struct {
 		clamped bool
@@ -503,6 +483,10 @@ func TestHandleWrite_ReadBackIsReportedAsRead(t *testing.T) {
 	}{"written": {false, vendorSuccess}, "clamped": {true, xmlda.SuccessClamp}} {
 		t.Run(name, func(t *testing.T) {
 			null := xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"})
+			var nullWant xmlda.ErrorCode
+			if tc.clamped {
+				nullWant = xmlda.SuccessClamp
+			}
 			be := backend.Backend{Status: newTestStatus(), Writer: outcomeWriter{backend.Result[backend.WriteOutcome]{Value: backend.WriteOutcome{Clamped: tc.clamped}}},
 				Reader: funcReader(func(context.Context, []backend.ReadRequestItem) (readResults, error) {
 					return readResults{{ResultID: vendorSuccess, Value: goodSample(xmlda.NewInt32(3))}, {Value: goodSample(null)}}, nil
@@ -512,8 +496,8 @@ func TestHandleWrite_ReadBackIsReportedAsRead(t *testing.T) {
 			if iv := itemByHandle(t, got, "A"); iv.ResultID != tc.want || iv.Value == nil || !iv.Value.Equal(xmlda.NewInt32(3)) {
 				t.Errorf("got %+v, want %v with the value", iv, tc.want)
 			}
-			if iv := itemByHandle(t, got, "null"); iv.Value == nil || !iv.Value.IsNil() || iv.Value.TypeName() != null.TypeName() {
-				t.Errorf("got %+v, want the null of the item's own type", iv.Value)
+			if iv := itemByHandle(t, got, "null"); iv.Value != nil || iv.ResultID != nullWant || iv.Quality == nil || !iv.Quality.IsGood() {
+				t.Errorf("got %+v, want no Value for the null", iv)
 			}
 		})
 	}

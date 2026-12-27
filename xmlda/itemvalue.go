@@ -68,7 +68,8 @@ type ItemValue struct {
 	// write-only item on Read, or Bad quality with no last-known value).
 	// A present Value that itself reports IsNil() true represents an
 	// explicit xsi:nil="true" element (a known type with no value); these
-	// are two distinct "no value" representations — see REQ-TYPE-008.
+	// are two distinct "no value" representations — see REQ-TYPE-008. The
+	// second occurs in requests; the server does not send it (see NewNil).
 	Value *Value
 	// Quality is this item's quality, or nil if it carries none.
 	//

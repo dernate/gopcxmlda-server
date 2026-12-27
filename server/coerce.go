@@ -74,7 +74,7 @@ func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.Err
 	// where "sensor unreadable" is the truth, and discarding the Quality
 	// that carried it. The requested type is simply not applicable here.
 	// Nor is it to a value that stays here because of its quality.
-	if !valueIsSent(sample) || sample.Value.IsNil() {
+	if !valueIsSent(sample) {
 		return sample, haveSample, resultID
 	}
 	coerced, ok := coerceToReqType(sample.Value, reqType)

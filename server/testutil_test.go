@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -211,8 +213,21 @@ func doPostSOAP(h http.Handler, body string) *http.Response {
 
 func postSOAP(t *testing.T, h http.Handler, body string) *http.Response {
 	t.Helper()
-	return doPostSOAP(h, body)
+	resp := doPostSOAP(h, body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Error(err) // not Fatal: some tests call this from a goroutine
+	}
+	// In no reply is there a nil Value, which the schema does not allow; see
+	// TestNilValue_IsLeftOut.
+	if v := nilValuePattern.Find(raw); v != nil {
+		t.Errorf("the reply has %s", v)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	return resp
 }
+
+var nilValuePattern = regexp.MustCompile(`<(?:\w+:)?Value\b[^>]*\bnil="[^>]*>`)
 
 const soapEnvelopeOpen = `<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body>`
 const soapEnvelopeClose = `</SOAP-ENV:Body></SOAP-ENV:Envelope>`

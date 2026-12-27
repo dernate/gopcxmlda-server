@@ -27,11 +27,12 @@ func hasUsableValue(c xmlda.ErrorCode) bool {
 var checkEncodable = xmlda.Value.CheckEncodable
 
 // valueIsSent reports whether a client gets sample's value: whether there is
-// one, and its quality allows it (xmlda.ResolveValuePresence). It has to be
+// one, and its quality allows it (xmlda.ResolveValuePresence). A nil value is
+// none (see xmlda.NewNil): the element is left out. It has to be
 // asked before anything else is done with the value, because one that is not
 // sent must not be the reason for a result code either.
 func valueIsSent(sample backend.ItemSample) bool {
-	return sample.Value.IsValid() && xmlda.ResolveValuePresence(sample.Quality, !sample.Value.IsNil())
+	return sample.Value.IsValid() && !sample.Value.IsNil() && xmlda.ResolveValuePresence(sample.Quality, true)
 }
 
 // buildItemValue is the function of the same name for an outcome that came
@@ -98,17 +99,6 @@ func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string
 	return iv
 }
 
-// writeOnlyAsNil has the reply for a write-only item carry an empty Value of
-// type xsi:nil, beside E_WRITEONLY, as §3.3.2 (p.49) and §3.4.1 (p.52) ask
-// for. It is off, and there is no Value element: two of the three foreign
-// clients this library is tested with cannot read the whole reply because of
-// it, if it has no xsi:type. It is a variable only so that tests can hold both
-// forms.
-var writeOnlyAsNil = false
-
-// nilValue is <Value xsi:nil="true"/>, an absent value of no stated type.
-var nilValue = xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"})
-
 // buildItemValue constructs the wire ItemValue for one item's outcome,
 // applying the quality-driven Value/Timestamp presence rule
 // (xmlda.ResolveValuePresence) and the RequestOptions gating for
@@ -154,30 +144,13 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 		// <Items ResultID="E_UNKNOWNITEMNAME"><Quality QualityField="bad"/></Items>.
 		bad := xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)
 		iv.Quality = &bad
-		if writeOnlyAsNil && resultID == xmlda.ErrWriteOnly {
-			// "If an item is write-only the server will return E_WRITEONLY
-			// ... The response will provide an empty value element and its
-			// type will be xsi:nil" (§3.3.2, p.49; the same for Write,
-			// p.52). A backend that declares the item's type in a nil
-			// Value has it passed on; a value it has no business
-			// returning is not.
-			v := nilValue
-			if declared := sample.Value; declared.IsValid() && declared.IsNil() && checkEncodable(declared) == nil {
-				v = declared
-			}
-			iv.Value = &v
-		}
 		return iv
 	}
 	q := sample.Quality
 	iv.Quality = &q
-	// IsValid, not just IsNil: a Value that was never constructed (a
-	// backend leaving ItemSample.Value at its Go zero rather than using
-	// xmlda.NewNil) carries no declared type at all, and handing one to the
-	// encoder fails the WHOLE response — which writeResponse can only
-	// report as a blanket E_FAIL fault, discarding every other item's data
-	// over one malformed one. server/browse.go's toItemProperty already
-	// gates property values this way; item values were the gap.
+	// Neither a Value that was never constructed nor one that is nil is sent.
+	// The schema has no form for them but to leave the element out, and the
+	// encoder fails the whole response over the former.
 	//
 	// A value next to any bad quality but badLastKnownValue is not sent, and
 	// neither is its timestamp ("If ReturnItemTime, and 'Last Known Value' is
