@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -227,12 +228,22 @@ func TestUnencodableValues_LogIsBounded(t *testing.T) {
 		}
 		return log.Lines()[before:]
 	}
-	if lines := requests(); len(lines) != 4 {
-		t.Errorf("%d log entries, want one each for items, written items, properties and their namespace:\n%s", len(lines), strings.Join(lines[:min(6, len(lines))], "\n"))
+	// One each for the item and the written item, and for the first
+	// properties and all the others, whose values and namespaces are wrong.
+	const want = 2 + 2*(repeated.MaxSubjects+1)
+	if lines := requests(); len(lines) != want {
+		t.Errorf("%d log entries, want %d:\n%s", len(lines), want, strings.Join(lines, "\n"))
 	}
 	fake.Advance(repeated.LogInterval)
-	if lines := requests(); len(lines) != 4 || !strings.Contains(strings.Join(lines, "\n"), "sinceLastEntry 1000") {
-		t.Errorf("later: want one more of each, with the number since the first:\n%s", strings.Join(lines[:min(6, len(lines))], "\n"))
+	// The same again, but for each of these the number since then.
+	lines := requests()
+	if len(lines) != want || !strings.Contains(strings.Join(lines, "\n"), fmt.Sprint("count ", 2*n-1, " ")) {
+		t.Errorf("later: %d log entries, want %d with the number since the first:\n%s", len(lines), want, strings.Join(lines, "\n"))
+	}
+	before := len(log.Lines())
+	h.BeginShutdown()
+	if lines := log.Lines()[before:]; len(lines) != want {
+		t.Errorf("shutdown: %d log entries, want %d", len(lines), want)
 	}
 }
 
@@ -258,17 +269,18 @@ func TestAlteredTexts_LogIsBounded(t *testing.T) {
 	browse()
 	browse()
 	lines := log.Lines()
-	if len(lines) != 2 { // ItemName and Name
-		t.Fatalf("%d log entries, want one for each kind of text:\n%s", len(lines), strings.Join(lines[:min(5, len(lines))], "\n"))
+	const want = 2 * (repeated.MaxSubjects + 1) // ItemName and Name
+	if len(lines) != want {
+		t.Fatalf("%d log entries, want some for each kind of text:\n%s", len(lines), strings.Join(lines[:min(5, len(lines))], "\n"))
 	}
 	if !strings.Contains(lines[0], `K\xf6ln 0`) {
 		t.Errorf("the entry does not name the item: %s", lines[0])
 	}
 	fake.Advance(repeated.LogInterval)
 	browse()
-	lines = log.Lines()[2:]
-	if len(lines) != 2 || !strings.Contains(lines[0], " 2000") {
-		t.Errorf("later: want one more entry for each kind, with the number of texts since the first:\n%s", strings.Join(lines, "\n"))
+	lines = log.Lines()[want:]
+	if len(lines) != want || !strings.Contains(strings.Join(lines, "\n"), fmt.Sprint("count ", 2*(1000-repeated.MaxSubjects)-1, " ")) {
+		t.Errorf("later: want as many entries again, with the number of texts since the first:\n%s", strings.Join(lines, "\n"))
 	}
 
 	before := len(log.Lines())
@@ -380,5 +392,35 @@ func TestUnsendableContinuationPoint(t *testing.T) {
 		if logged := strings.Join(log.Lines(), "\n"); !strings.Contains(logged, "ContinuationPoint") || strings.Contains(logged, "page") {
 			t.Errorf("%q: want an entry about the ContinuationPoint without its content:\n%s", cursor, logged)
 		}
+	}
+}
+
+// TestItemProblems_DoNotHideEachOther: the first item with a value that cannot
+// be sent was the only one in the log for an hour, and if clients then
+// stopped to ask for it, for good.
+func TestItemProblems_DoNotHideEachOther(t *testing.T) {
+	r := newTestReader()
+	be := backend.Backend{Status: newTestStatus(), Reader: r}
+	for _, name := range []string{"PumpA", "ReactorB"} {
+		r.Set(backend.ItemRef{ItemName: name}, xmlda.NewString(name+"\x00"))
+	}
+	log := &recordingLogger{}
+	h := newTestHandler(t, be, Config{}, clocktest.New(testEpoch))
+	h.log = log
+	read := func(name string) { postSOAP(t, h, readRequestBody([]string{name})) }
+	for range 5 {
+		read("PumpA")
+	}
+	for range 3 {
+		read("ReactorB")
+	}
+	if lines := log.Lines(); len(lines) != 2 || !strings.Contains(lines[0], "PumpA") || !strings.Contains(lines[1], "ReactorB") {
+		t.Errorf("want an entry for each item:\n%s", strings.Join(lines, "\n"))
+	}
+	if err := h.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if last := strings.Join(log.Lines()[2:], "\n"); !strings.Contains(last, `subject "PumpA" count 4 `) || !strings.Contains(last, `subject "ReactorB" count 2 `) {
+		t.Errorf("the other events were never reported:\n%s", last)
 	}
 }

@@ -242,6 +242,8 @@ type Manager struct {
 	// stopped by BeginShutdown (see reaper.go).
 	reapTimer clock.Timer
 
+	// problems limits what is logged about single items.
+	problems     repeated.Events
 	shutdownOnce sync.Once
 }
 
@@ -388,9 +390,6 @@ type subState struct {
 
 	returnValuesOnReply bool
 
-	// brokenWatches limits what handlePushEvent logs.
-	brokenWatches repeated.Events
-
 	mu           sync.Mutex
 	items        []*itemState
 	pingRate     time.Duration
@@ -522,11 +521,13 @@ func (m *Manager) BeginShutdown() {
 			s.stopPolling()
 		}
 	})
+	m.problems.Flush(m.clock.Now())
 }
 
 // Wait blocks until every background goroutine this Manager started has
 // exited, or ctx is done first.
 func (m *Manager) Wait(ctx context.Context) error {
+	defer func() { m.problems.Flush(m.clock.Now()) }()
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()

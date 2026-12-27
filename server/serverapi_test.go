@@ -401,10 +401,18 @@ func TestServer_ConnectionProblemsAreLogged(t *testing.T) {
 		_, _ = io.ReadAll(c)
 	}
 	waitFor(t, "an entry", eventually, func() bool { return handshakes() > 0 })
+	// Among them, a client that does not accept the certificate.
+	for range 3 {
+		if c, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: x509.NewCertPool()}); err == nil {
+			_ = c.Close()
+			t.Fatal("the certificate was accepted")
+		}
+	}
+	waitFor(t, "an entry about the certificate", eventually, func() bool { return handshakes() > 1 })
 	srv.httpServer.ErrorLog.Print("http: Accept error: too many open files")
 	srv.httpServer.ErrorLog.Print("http: Accept error: too many open files")
 	lines := strings.Join(logger.Lines(), "\n")
-	if n := handshakes(); n != 1 || strings.Count(lines, "Accept error") != 2 {
-		t.Errorf("%d entries about handshakes, want 1, and both others in:\n%s", n, lines)
+	if n := handshakes(); n != 2 || strings.Count(lines, "Accept error") != 2 {
+		t.Errorf("%d entries about handshakes, want one for each reason, and both others in:\n%s", n, lines)
 	}
 }

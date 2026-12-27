@@ -132,7 +132,7 @@ func (h *Handler) finishWrittenValue(v *writtenValue, ref backend.ItemRef, writt
 		return
 	}
 	if what, err := unencodable(v.sample); err != nil {
-		h.logItemProblem(h.log.Error, "written "+what, "the backend's "+what+" for a written item cannot be encoded; replying without it",
+		h.logItemProblem(h.log.Error, "written "+what, subjectOf(ref), "the backend's "+what+" for a written item cannot be encoded; replying without it",
 			"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 		*v = writtenValue{problem: "the item was written, but its " + what + " cannot be represented: " + xmlda.ClientErrorText(err)}
 		return

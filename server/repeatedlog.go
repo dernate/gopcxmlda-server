@@ -3,18 +3,25 @@ package server
 import (
 	"strconv"
 
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 // logItemProblem logs what the backend did wrong for one of many items or
 // properties, or a client for one of many connections. That tends to happen
-// for all of them and again and again, so there is one entry for the first of
-// a kind, which comes from a fixed set, and then at most one per
-// repeated.LogInterval, with the number since.
-func (h *Handler) logItemProblem(log func(msg string, args ...any), kind, msg string, args ...any) {
-	if since, due := h.itemProblems.Add(kind, h.clk.Now()); due {
-		log(msg+" (further ones are only counted)", append(args, "sinceLastEntry", since)...)
+// for all of them and again and again, so entries are limited for each kind,
+// which comes from a fixed set, and each subject; see repeated.Events.
+func (h *Handler) logItemProblem(log repeated.LogFunc, kind, subject, msg string, args ...any) {
+	h.problems.Log(h.clk.Now(), log, kind, subject, msg, args...)
+}
+
+// subjectOf returns what tells ref from other items in repeated.Events.
+func subjectOf(ref backend.ItemRef) string {
+	if ref.ItemPath == "" {
+		return ref.ItemName
 	}
+	return ref.ItemPath + " " + ref.ItemName
 }
 
 // logAlteredText tells the operator that a text from the backend or the
@@ -26,19 +33,13 @@ func (h *Handler) logItemProblem(log func(msg string, args ...any), kind, msg st
 // field is the kind of text, one of a fixed set, and subject the name of what
 // it belongs to. The text itself is not logged, only its length: it can
 // contain process data. As one backend tends to do this for all of its names
-// and in every reply, there is one entry for the first text of a kind and
-// then at most one per repeated.LogInterval, with the number since.
+// and in every reply, entries are limited as for logItemProblem.
 func (h *Handler) logAlteredText(field, subject, text string) {
 	if xmlda.ValidText(text) {
 		return
 	}
-	since, due := h.alteredTexts.Add(field, h.clk.Now())
-	if !due {
-		return
-	}
-	h.log.Error("a text from the backend is not valid in XML; clients get it with U+FFFD in place of some characters "+
-		"(further ones are only counted; see xmlda.ValidText)",
-		"field", field, "of", quotedName(subject), "bytes", len(text), "textsSinceLastEntry", since)
+	h.logItemProblem(h.log.Error, "text: "+field, subject, "a text from the backend is not valid in XML; clients get it with U+FFFD in place of some characters "+
+		"(see xmlda.ValidText)", "field", field, "of", quotedName(subject), "bytes", len(text))
 }
 
 // logAlteredCode is logAlteredText for a result code, which is a qualified
@@ -53,14 +54,9 @@ func (h *Handler) logAlteredCode(field, subject string, code xmlda.ErrorCode) {
 // request is served, but names with other characters than ASCII do not mean
 // what the client wanted, and all it sees is that there is no such item.
 func (h *Handler) logDoubtfulCharset(doc *xmlda.Document) {
-	charset := doc.DoubtfulCharset()
-	if charset == "" {
-		return
-	}
-	if since, due := h.doubtfulCharsets.Add(charset, h.clk.Now()); due {
-		h.log.Warn("a request was read in the encoding its Content-Type header names, but seems to be in another one; "+
-			"names in it will not match (further ones are only counted)",
-			"charset", charset, "requestsSinceLastEntry", since)
+	if charset := doc.DoubtfulCharset(); charset != "" {
+		h.logItemProblem(h.log.Warn, "charset", charset, "a request was read in the encoding its Content-Type header names, "+
+			"but seems to be in another one; names in it will not match", "charset", charset)
 	}
 }
 

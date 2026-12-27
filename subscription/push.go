@@ -343,11 +343,9 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	if ev.Err != nil {
 		resultID = backend.ErrorCodeFor(ev.Err)
 		// One lost device can break the watch of every item, again and again.
-		if since, due := s.brokenWatches.Add("", m.clock.Now()); due {
-			m.log.Warn("subscription: item watch broke (further ones of this subscription are only counted)",
-				"handle", string(s.handle), "itemPath", ev.Ref.ItemPath, "itemName", ev.Ref.ItemName,
-				"resultID", resultID.Local, "error", ev.Err.Error(), "sinceLastEntry", since)
-		}
+		m.problems.Log(m.clock.Now(), m.log.Warn, "watch", ev.Ref.ItemPath+" "+ev.Ref.ItemName, "subscription: item watch broke",
+			"handle", s.handle.Short(), "itemPath", ev.Ref.ItemPath, "itemName", ev.Ref.ItemName,
+			"resultID", resultID.Local, "error", ev.Err.Error())
 	}
 	changed := false
 	for _, it := range its {

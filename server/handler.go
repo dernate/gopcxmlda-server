@@ -78,12 +78,9 @@ type Handler struct {
 	// droppedValueWarnOnce does the same for values that are not sent
 	// because of their quality.
 	droppedValueWarnOnce sync.Once
-	// alteredTexts limits what logAlteredText writes.
-	alteredTexts repeated.Events
-	// itemProblems does the same for logItemProblem.
-	itemProblems repeated.Events
-	// doubtfulCharsets does the same for logDoubtfulCharset.
-	doubtfulCharsets repeated.Events
+	// problems limits what logItemProblem and the functions that use it
+	// write.
+	problems repeated.Events
 	// created stands in for a StartTime the backend does not report.
 	created time.Time
 	// invalidState holds the undefined ServerState the backend last
@@ -499,8 +496,15 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 // own http.Server must call this before http.Server.Shutdown — see
 // docs/architecture/subscription-model.md.
 func (h *Handler) Shutdown(ctx context.Context) error {
-	h.shuttingDown.Store(true)
-	return h.subs.Shutdown(ctx)
+	h.BeginShutdown()
+	return h.wait(ctx)
+}
+
+// wait waits for the background goroutines of the subscriptions, and then
+// logs what has only been counted so far.
+func (h *Handler) wait(ctx context.Context) error {
+	defer func() { h.problems.Flush(h.clk.Now()) }()
+	return h.subs.Wait(ctx)
 }
 
 // BeginShutdown cancels every subscription without waiting for
@@ -508,6 +512,7 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 func (h *Handler) BeginShutdown() {
 	h.shuttingDown.Store(true)
 	h.subs.BeginShutdown()
+	h.problems.Flush(h.clk.Now())
 }
 
 // errBackendPanicked is what statusFor's waiters get when the fetch they

@@ -494,4 +494,13 @@ func TestPush_BrokenWatches_LogIsBounded(t *testing.T) {
 	if n := log.count("item watch broke"); n != 2 {
 		t.Errorf("%d log entries after another interval, want 2", n)
 	}
+	m.handlePushEvent(s, backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "b"}, Err: errors.New("no such item")},
+		map[backend.ItemRef][]*itemState{{ItemName: "b"}: s.items})
+	if n := log.count("item watch broke"); n != 3 {
+		t.Errorf("%d log entries with one about another item, want 3", n)
+	}
+	m.BeginShutdown() // 1000 events have only been counted
+	if n := log.count("item watch broke"); n != 4 {
+		t.Errorf("%d log entries after the shutdown, want 4", n)
+	}
 }

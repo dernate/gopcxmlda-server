@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -118,14 +119,20 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 
 // connectionLog passes on what net/http reports about connections, which
 // would go to standard error. Failed TLS handshakes are limited: every port
-// scan and every health check that only connects causes one.
+// scan and every health check that only connects causes one. They are told
+// apart by the reason, so that these do not hide a certificate that clients
+// do not accept.
 type connectionLog struct{ h *Handler }
+
+// addresses finds the parts of net/http's messages that differ from one
+// connection to the next.
+var addresses = regexp.MustCompile(`\S*:\d+`)
 
 func (l connectionLog) Write(p []byte) (int, error) {
 	const msg = "net/http reports a problem with a connection"
 	text := strings.TrimSpace(string(p))
 	if strings.Contains(text, "TLS handshake error") {
-		l.h.logItemProblem(l.h.log.Warn, "TLS handshake", msg, "problem", text)
+		l.h.logItemProblem(l.h.log.Warn, "TLS handshake", addresses.ReplaceAllString(text, ""), msg, "problem", text)
 	} else {
 		l.h.log.Warn(msg, "problem", text)
 	}
@@ -293,6 +300,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// error of closing them adds nothing.
 		_ = s.httpServer.Close()
 	}
-	subErr := s.handler.subs.Wait(ctx)
+	subErr := s.handler.wait(ctx)
 	return errors.Join(httpErr, subErr)
 }
