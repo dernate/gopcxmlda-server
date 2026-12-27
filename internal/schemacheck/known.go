@@ -9,11 +9,13 @@ import (
 	"strings"
 )
 
-// finding is a known reason for invalid responses that is still open. It
-// covers a response only if each of xmllint's messages about it matches one
-// and all tests that got it are listed. What it covers is printed with every
-// run, and the run fails if a listed test does not get such a response any
-// more: then the entry has to go.
+// finding is a known reason for which xmllint objects to a response that the
+// server is to send nevertheless. It covers a response only if each of
+// xmllint's messages about it matches one and all tests that got it are listed.
+// What it covers is printed with every run, and the run fails if a listed test
+// does not get such a response any more: then the entry has to go.
+//
+// This is not the place for defects of the server. Those stay failures.
 type finding struct {
 	name    string
 	reason  string
@@ -21,35 +23,20 @@ type finding struct {
 	tests   []string // without the path of the module
 }
 
-// known are the open findings, the more specific ones first.
+// known are the findings, the more specific ones first.
 var known = []finding{
 	{
-		name: "nil value",
-		reason: "The text of the specification asks for a Value of type xsi:nil (§3.3.2 p.49, §3.4.1 p.52, §3.5.2 p.60), " +
-			"but its schema does not declare Value nillable (Appendix B, p.86). The library follows the text; see xmlda.NewNil.",
-		message: regexp.MustCompile(`\}Value': (The element is not 'nillable'\.|'' is not a valid value of the atomic type 'xs:(int|double)'\.)$`),
-		tests: []string{
-			"server.TestEveryResultIDHasItsErrorsEntry",
-			"server.TestHandleSubscribe_ImpossibleReqTypeRejectsTheItem",
-			"server.TestHandleSubscribe_UntypedNilDoesNotDecideReqType",
-			"server.TestHandleWrite_ReadBackIsReportedAsRead",
-			"server.testWriteOnlyItem",
-		},
-	},
-	{
-		name: "undefined type in the OPC namespace",
-		reason: "A client writes a value whose xsi:type names a type that the specification's namespace does not have. " +
-			"The server hands it to the backend like a vendor's type, and returns it when it is read.",
-		message: regexp.MustCompile(`type': The QName value '\{http://opcfoundation\.org/webservices/XMLDA/1\.0/\}t' of the xsi:type attribute does not resolve to a type definition\.$`),
-		tests:   []string{"server.TestWrite_ValueTypeNamespacesAreIdentifiers"},
-	},
-	{
+		// The tests write or return values of a made-up vendor's type. The
+		// namespaces in the pattern are theirs, so that an undefined type in
+		// that of OPC XML-DA or XML Schema is not covered.
 		name: "vendor type",
-		reason: "A value of a type from a vendor's namespace, which the library passes on as it is. " +
-			"Only the vendor's schema, which there is none of here, could make it valid.",
-		message: regexp.MustCompile(`type': The QName value '\{(urn:v|n+)\}[Ttn]+' of the xsi:type attribute does not resolve to a type definition\.$`),
+		reason: "\"Servers may support values of a type other than those specified above\" (§2.7.1, p.24). " +
+			"A value of a vendor's type is passed on as it is, and only the vendor's schema could say whether it is valid.",
+		message: regexp.MustCompile(`type': The QName value '\{(urn:(v|own|vendor)|n+)\}[A-Za-z]+' of the xsi:type attribute does not resolve to a type definition\.$`),
 		tests: []string{
 			"server.TestReqType_ItemsOwnType",
+			"server.TestTypesOfValues",
+			"server.TestUndefinedTypeOfTheProtocol",
 			"server.TestVendorValue_CannotBreakOtherClientsResponses",
 			"server.TestVendorValue_ChangeOfNamespaceIsReported",
 			"server.TestVendorValue_NamespacesCountAgainstTheResponseLimit",
@@ -57,9 +44,12 @@ var known = []finding{
 		},
 	},
 	{
+		// The test has a backend that puts "bad\x01" in every text. The schema
+		// does not object to the reply; xmllint's parser does.
 		name: "altered namespace name",
 		reason: "A backend gives a result code or property a namespace with a character XML does not allow. " +
-			"The server replaces it by U+FFFD, which makes the reply well-formed, but the name is not a URI.",
+			"The server replaces it by U+FFFD, as in every text, and logs that as an error (logAlteredText). " +
+			"The reply is well-formed and valid by the schema, but the name is not a URI, which the backend's was not either.",
 		message: regexp.MustCompile(`^\d+: namespace error : xmlns:ext\d*: '(urn:)?bad\x{FFFD}' is not a valid URI$`),
 		tests:   []string{"server.TestAlteredTexts_EveryBackendString"},
 	},
@@ -116,7 +106,7 @@ func (l *ledger) unused() []string {
 }
 
 func (l *ledger) print(out io.Writer) {
-	fmt.Fprintf(out, "\n== invalid responses due to known, open findings (internal/schemacheck/known.go)\n")
+	fmt.Fprintf(out, "\n== responses xmllint objects to for a known reason (internal/schemacheck/known.go)\n")
 	for _, k := range l.findings {
 		kinds := map[string]int{}
 		for _, f := range l.covered[k.name] {
