@@ -22,8 +22,9 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 	}
 	req := env.Body.Content
 
-	now := h.clk.Now()
-	if deadlinePassed(req.Options, now) {
+	// Once the request has arrived in time, "HoldTime and WaitTime control the
+	// server behavior" alone (§3.6.1, p.62).
+	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "deadline_exceeded")
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
@@ -31,6 +32,7 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 	if h.rejectOverlongOptions(w, doc, "SubscriptionPolledRefresh", req.Options) {
 		return
 	}
+	now := h.clk.Now()
 	holdTime, code, bad := h.resolveHoldTime(req.HoldTime, now)
 	if bad {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "invalid_hold_time")

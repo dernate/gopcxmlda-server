@@ -787,6 +787,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
 	}
+	if opName == "SubscriptionPolledRefresh" {
+		// Its RequestDeadline "is only applicable for the condition of RcvTime
+		// being after the RequestDeadline" (§3.6.1, p.62).
+		opts.RequestDeadline = nil
+	}
 	status, err := h.statusByDeadline(ctx, opName, opts)
 	if errors.Is(err, errRequestDeadline) {
 		h.log.Debug("RequestDeadline passed while the server state was fetched", "operation", opName)

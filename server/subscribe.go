@@ -88,6 +88,18 @@ func representatives(v xmlda.Value) []xmlda.Value {
 	return nil
 }
 
+// timedOutItems is the outcome of items that were not processed by the
+// RequestDeadline: "E_TIMEDOUT errors for unprocessed items" (§3.1.6, p.34).
+// They are rejected, so there is no subscription (§3.5.2, p.60).
+func timedOutItems(items []subscription.CreateItemRequest) []subscription.CreateItemResult {
+	out := make([]subscription.CreateItemResult, len(items))
+	for i, it := range items {
+		out[i] = subscription.CreateItemResult{ClientItemHandle: it.ClientItemHandle, ResultID: xmlda.ErrTimedOut,
+			DiagnosticInfo: "the item could not be checked by the RequestDeadline"}
+	}
+	return out
+}
+
 func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
 	var env soap.Envelope[xmlda.SubscribeRequest]
 	if err := doc.Decode(&env); err != nil {
@@ -97,7 +109,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	}
 	req := env.Body.Content
 
-	if deadlinePassed(req.Options, h.clk.Now()) {
+	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Subscribe", "deadline_exceeded")
 		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
@@ -207,9 +219,15 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// empty — the same outcome REQ-SUBSCRIPTION-002 defines for a request
 	// whose every item the backend rejected.
 	var res subscription.CreateResult
-	if len(items) > 0 {
+	createCtx, cancel := h.withRequestDeadline(ctx, req.Options)
+	defer cancel()
+	switch {
+	case len(items) == 0:
+	case requestDeadlineExpired(createCtx):
+		res.Items = timedOutItems(items)
+	default:
 		var err error
-		res, err = h.subs.Create(ctx, subscription.CreateRequest{
+		res, err = h.subs.Create(createCtx, subscription.CreateRequest{
 			Items:                items,
 			ReturnValuesOnReply:  req.ReturnValuesOnReply,
 			SubscriptionPingRate: msToDuration(req.SubscriptionPingRate),
@@ -233,8 +251,12 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 				writeFault(w, soapVersion(doc), fault(xmlda.ErrServerState, xmlda.StandardErrorText(xmlda.ErrServerState)))
 				return
 			}
-			h.backendFailed(w, soapVersion(doc), "Subscribe", err)
-			return
+			if !requestDeadlineExpired(createCtx) {
+				h.backendFailed(w, soapVersion(doc), "Subscribe", err)
+				return
+			}
+			h.log.Debug("RequestDeadline passed while reading", "operation", "Subscribe", "items", len(items))
+			res = subscription.CreateResult{Items: timedOutItems(items)}
 		}
 	}
 	// Until the client has the handle, the subscription is of no use to

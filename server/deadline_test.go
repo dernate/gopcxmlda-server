@@ -484,3 +484,112 @@ func TestRequestDeadline_PassedAtReceipt_WhateverTheState(t *testing.T) {
 		}
 	}
 }
+
+// TestRequestDeadline_Subscribe: after receipt, the deadline is about the
+// items, "Then E_TIMEDOUT errors for unprocessed items" (§3.1.6, p.34). As
+// those are rejected, there is no subscription (§3.5.2, p.60).
+func TestRequestDeadline_Subscribe(t *testing.T) {
+	list := `<ItemList>` + writeItem("A", "") + `<Items ItemName="bad" ClientItemHandle="bad" RequestedSamplingRate="soon"/></ItemList>`
+	check := func(t *testing.T, h *Handler, resp *http.Response, timedOut bool) {
+		t.Helper()
+		got := decodeResponse[xmlda.SubscribeResponse](t, resp)
+		codes := map[string]xmlda.ErrorCode{}
+		for _, it := range got.RItemList.Items {
+			codes[it.ItemValue.ClientItemHandle] = it.ItemValue.ResultID
+		}
+		if (codes["A"] == xmlda.ErrTimedOut) != timedOut || !codes["bad"].IsError() || codes["bad"] == xmlda.ErrTimedOut {
+			t.Errorf("codes %v, want E_TIMEDOUT for A: %v, and its own condition for the malformed item", codes, timedOut)
+		}
+		if n := h.subs.Count(); (got.ServerSubHandle == "") != timedOut || (n == 0) != timedOut {
+			t.Errorf("handle %q and %d subscriptions, want none: %v", got.ServerSubHandle, n, timedOut)
+		}
+	}
+	for name, tc := range map[string]struct {
+		statusTakes time.Duration
+		timedOut    bool
+	}{
+		"passed by now": {deadlineIn + time.Second, true},
+		"still ahead":   {deadlineIn - time.Second, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := clocktest.New(testEpoch)
+			b := &countingBackend{}
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: b}, Config{StatusCacheTTL: -1}, clk)
+			postSOAP(t, h, getStatusRequestBody("c")) // a state to report is known
+			h.backend.Status = slowStatus{newTestStatus(), clk, tc.statusTakes}
+			check(t, h, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, deadlineOptions(deadlineIn)+list)), tc.timedOut)
+			if (b.items == 0) != tc.timedOut {
+				t.Errorf("%d items reached the backend", b.items)
+			}
+		})
+	}
+	t.Run("during the read", func(t *testing.T) {
+		clk := clocktest.New(testEpoch)
+		entered, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		r := funcReader(func(ctx context.Context, items []backend.ReadRequestItem) (readResults, error) {
+			if d, ok := ctx.Deadline(); !ok || d.After(testEpoch.Add(deadlineIn)) {
+				t.Errorf("the backend sees the deadline %v, %v; want the client's", d, ok)
+			}
+			close(entered)
+			<-release
+			return make(readResults, len(items)), nil
+		})
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{}, clk)
+		go func() { <-entered; clk.Advance(deadlineIn) }()
+		check(t, h, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, deadlineOptions(deadlineIn)+list)), true)
+	})
+}
+
+// TestRequestDeadline_PolledRefresh: here the "RequestDeadline is only
+// applicable for the condition of RcvTime being after the RequestDeadline.
+// For all other cases, HoldTime and WaitTime control the server behavior
+// after the initial receipt" (§3.6.1, p.62).
+func TestRequestDeadline_PolledRefresh(t *testing.T) {
+	const second = time.Second
+	hold := func(d time.Duration) string { return `HoldTime="` + testEpoch.Add(d).Format(time.RFC3339Nano) + `" ` }
+	for name, tc := range map[string]struct {
+		statusTakes time.Duration
+		attrs       string
+		advance     []time.Duration // while the request waits
+	}{
+		"passed before processing": {statusTakes: 11 * second},
+		"passed during the hold":   {attrs: hold(20 * second), advance: []time.Duration{20 * second}},
+		"passed during the wait":   {attrs: hold(5*second) + `WaitTime="10000"`, advance: []time.Duration{5 * second, 10 * second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := clocktest.New(testEpoch)
+			r := newTestReader()
+			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+				Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour, DefaultSamplingRate: 12 * time.Hour}, clk)
+			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "", `<ItemList><Items ItemName="A"/></ItemList>`)))
+			h.backend.Status = slowStatus{newTestStatus(), clk, tc.statusTakes}
+			const timers = 2 // the reaper's and the poll's
+			if !clk.WaitForPending(timers, eventually) {
+				t.Fatal("the subscription is not polled")
+			}
+			done := make(chan *http.Response, 1)
+			go func() {
+				done <- postSOAP(t, h, opElement("SubscriptionPolledRefresh", tc.attrs, deadlineOptions(deadlineIn)+
+					`<ServerSubHandles>`+sub.ServerSubHandle+`</ServerSubHandles>`))
+			}()
+			for _, d := range tc.advance {
+				if !clk.WaitForPending(timers+1, eventually) {
+					t.Fatal("the request does not wait")
+				}
+				select {
+				case <-done:
+					t.Fatal("answered before the end of HoldTime and WaitTime")
+				default:
+				}
+				clk.Advance(d)
+			}
+			// A WaitTime of 0 is a timer as well.
+			waitFor(t, "the answer", eventually, func() bool { clk.Advance(0); return len(done) == 1 })
+			if got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, <-done); len(got.InvalidServerSubHandles) != 0 || len(got.Errors) != 0 {
+				t.Errorf("got %+v, want an ordinary reply", got)
+			}
+		})
+	}
+}
