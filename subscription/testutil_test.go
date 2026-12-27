@@ -8,6 +8,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/logtest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -126,8 +127,10 @@ func (p *pushReader) Push(ev backend.ChangeEvent) {
 	}
 }
 
+func TestMain(m *testing.M) { logtest.Main(m) }
+
 func newTestManager(r backend.Reader, fake *clocktest.Fake, cfg Config) *Manager {
-	return NewManager(backend.Backend{Reader: r}, fake, telemetry.NoopLogger(), telemetry.NoopMetrics(), cfg)
+	return NewManager(backend.Backend{Reader: r}, fake, logtest.Logger{}, telemetry.NoopMetrics(), cfg)
 }
 
 // shutdownManager shuts m down and fails the test if Shutdown reports an

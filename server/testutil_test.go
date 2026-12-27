@@ -15,6 +15,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/logtest"
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -176,9 +177,11 @@ func (p *testProperties) GetProperties(ctx context.Context, reqs []backend.Prope
 	return out, nil
 }
 
+func TestMain(m *testing.M) { logtest.Main(m) }
+
 func newTestHandler(t *testing.T, be backend.Backend, cfg Config, clk clock.Clock) *Handler {
 	t.Helper()
-	h, err := New(Deps{Backend: be, Clock: clk}, cfg)
+	h, err := New(Deps{Backend: be, Clock: clk, Logger: logtest.Logger{}}, cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

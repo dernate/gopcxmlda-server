@@ -476,11 +476,11 @@ func (m *Manager) applyPoll(s *subState, items []*itemState, results []backend.R
 	case !changed:
 		// Logged as a problem when the condition appears, not again on every
 		// tick for as long as it lasts.
-		m.log.Debug("subscription poll failed", "handle", string(s.handle), "resultID", failed.ResultID.Local, "error", err.Error())
+		m.log.Debug("subscription poll failed", "handle", s.handle.Short(), "resultID", failed.ResultID.Local, "error", err.Error())
 	case miscounted:
 		m.logResultCount(opPoll, len(items), len(results))
 	default:
-		m.log.Warn("subscription poll failed", "handle", string(s.handle), "resultID", failed.ResultID.Local, "error", err.Error())
+		m.log.Warn("subscription poll failed", "handle", s.handle.Short(), "resultID", failed.ResultID.Local, "error", err.Error())
 	}
 	if changed {
 		s.notifyChanged()

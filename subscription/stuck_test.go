@@ -208,6 +208,12 @@ func (l *logCounter) Error(msg string, kv ...any) {
 
 func (l *logCounter) Warn(msg string, kv ...any) { l.Error(msg, kv...) }
 
+// everyLevel also counts the entries of the levels logCounter leaves out.
+type everyLevel struct{ *logCounter }
+
+func (l everyLevel) Info(msg string, kv ...any)  { l.Error(msg, kv...) }
+func (l everyLevel) Debug(msg string, kv ...any) { l.Error(msg, kv...) }
+
 func (l *logCounter) count(substr string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

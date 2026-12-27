@@ -50,7 +50,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		stopWatch()
 		// startPolling is a no-op if the reason is a shutdown.
 		m.log.Warn("subscription: WatchItems not attempted, falling back to polling",
-			"handle", string(s.handle), "error", err.Error())
+			"handle", s.handle.Short(), "error", err.Error())
 		m.startPolling(s)
 		return
 	}
@@ -100,7 +100,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	case res := <-resCh:
 		if res.err != nil {
 			stopWatch()
-			m.log.Warn("subscription: WatchItems failed, falling back to polling", "handle", string(s.handle), "error", res.err.Error())
+			m.log.Warn("subscription: WatchItems failed, falling back to polling", "handle", s.handle.Short(), "error", res.err.Error())
 			m.startPolling(s)
 			return
 		}
@@ -115,7 +115,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		}
 		return
 	case <-timeout.C():
-		m.log.Warn("subscription: WatchItems did not respond in time, falling back to polling", "handle", string(s.handle))
+		m.log.Warn("subscription: WatchItems did not respond in time, falling back to polling", "handle", s.handle.Short())
 	case <-s.ctx.Done():
 		// The subscription was cancelled, or the server began shutting
 		// down, while waiting on the backend. Not falling through to
@@ -133,7 +133,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		// still valid and the handle was already issued — so fall back to
 		// poll mode rather than leaving it with no refresh source at all.
 		m.log.Warn("subscription: Subscribe request ended while awaiting WatchItems, falling back to polling",
-			"handle", string(s.handle))
+			"handle", s.handle.Short())
 	}
 	stopWatch()
 	call.giveUp()
@@ -198,7 +198,7 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 		case ev, ok := <-ch:
 			if !ok {
 				if s.ctx.Err() == nil {
-					m.log.Warn("subscription: push channel closed unexpectedly, falling back to polling", "handle", string(s.handle))
+					m.log.Warn("subscription: push channel closed unexpectedly, falling back to polling", "handle", s.handle.Short())
 					m.startPolling(s)
 				}
 				return
@@ -251,7 +251,7 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 		return nil
 	}
 	if err != nil {
-		m.log.Debug("subscription: reading the watched items failed", "handle", string(s.handle), "error", err.Error())
+		m.log.Debug("subscription: reading the watched items failed", "handle", s.handle.Short(), "error", err.Error())
 		return nil
 	}
 	return results

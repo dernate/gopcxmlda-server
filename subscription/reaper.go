@@ -105,7 +105,7 @@ func (m *Manager) reapOnce() {
 		if m.terminateIfStillAbandoned(handle, now) {
 			reaped++
 			m.metrics.IncSubscriptionError("abandoned")
-			m.log.Info("subscription abandoned and reaped", "handle", string(handle))
+			m.log.Info("subscription abandoned and reaped", "handle", handle.Short())
 		}
 	}
 	if reaped > 0 {
