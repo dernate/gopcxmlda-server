@@ -235,12 +235,17 @@ type Config struct {
 	// times this number, whichever is more, altogether.
 	//
 	// This is about polls only. Calls made for Subscribe, Read, Write,
-	// Browse and GetProperties are bounded by MaxConcurrentRequests alone,
-	// and that has to leave room for every waiting
-	// SubscriptionPolledRefresh. No setting limits all calls to a device
-	// together: a backend whose device needs that, above all one that does
-	// a single request at a time, must queue them itself, with a mutex or
-	// semaphore that stops waiting when the call's context ends.
+	// Browse and GetProperties are bounded by MaxConcurrentRequests, as long
+	// as the request waits for them, and that has to leave room for every
+	// waiting SubscriptionPolledRefresh. Of those that a backend goes on with
+	// after that, Subscribe can leave 1024 reads behind, as many calls for
+	// sampling rates and watches, and 128 for the engineering unit ranges that
+	// a Deadband needs; what the others leave has no limit.
+	//
+	// No setting limits all calls to a device together: a backend whose device
+	// needs that, above all one that does a single request at a time, must
+	// queue them itself, with a mutex or semaphore that stops waiting when the
+	// call's context ends.
 	MaxConcurrentPolls int
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
