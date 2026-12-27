@@ -1278,9 +1278,9 @@ const faultStatus = http.StatusInternalServerError
 // A code that does not tell is a Receiver's, because the other answer would
 // blame a request that may be in order: E_FAIL is "Unspecified error", and
 // E_OUTOFMEMORY and E_TIMEDOUT stand both for a request that is too large or
-// too late and for a busy server. Where the server knows that it is the
-// request, it says so itself, see sendersFault. The same goes for vendor codes and for
-// success codes, which are no faults.
+// too late and for a busy server. Vendor codes do not tell either, nor do
+// success codes, which are no faults. Where the server knows that it is the
+// request, it says so itself, see sendersFault.
 func isSenderFault(code soap.QName) bool {
 	switch code.Space {
 	case soap.NS11, soap.NS12:
