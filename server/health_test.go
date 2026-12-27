@@ -174,10 +174,8 @@ func TestSoapVersionHelpers(t *testing.T) {
 	}
 }
 
-// TestIsSenderFault pins the status code a SOAP 1.2 client gets. §7 of
-// SOAP 1.2 splits what 1.1 fixed at 500: a fault the SENDER caused is a
-// 400, everything else a 500. Answering 500 for a client's own malformed
-// request is not wrong enough to break anything, but it is wrong.
+// TestIsSenderFault pins which codes make a fault the sender's, which SOAP 1.2
+// says in its Code/Value.
 func TestIsSenderFault(t *testing.T) {
 	for _, tc := range []struct {
 		code soap.QName
@@ -185,14 +183,13 @@ func TestIsSenderFault(t *testing.T) {
 	}{
 		{soap.QName{Space: soap.NS11, Local: "Client"}, true},
 		{soap.QName{Space: soap.NS12, Local: "Sender"}, true},
-		{soap.QName{Space: soap.NS11, Local: "MustUnderstand"}, true},
-		{soap.QName{Space: soap.NS11, Local: "VersionMismatch"}, true},
+		{soap.QName{Space: soap.NS11, Local: "MustUnderstand"}, false},
+		{soap.QName{Space: soap.NS11, Local: "VersionMismatch"}, false},
 		{soap.QName{Space: soap.NS11, Local: "Server"}, false},
 		{soap.QName{Space: soap.NS12, Local: "Receiver"}, false},
-		// An OPC XML-DA result code is not a SOAP-defined fault: the
-		// server produced it, so it is a 500 either way.
+		// For the OPC XML-DA result codes see TestFault12_EveryCode.
 		{soap.QName{Space: xmlda.Namespace, Local: "E_FAIL"}, false},
-		{soap.QName{Space: xmlda.Namespace, Local: "E_BADTYPE"}, false},
+		{soap.QName{Space: xmlda.Namespace, Local: "E_BADTYPE"}, true},
 		{soap.QName{}, false},
 	} {
 		if got := isSenderFault(tc.code); got != tc.want {

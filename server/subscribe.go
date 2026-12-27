@@ -117,7 +117,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	}
 	if len(req.ItemList.Items) == 0 {
 		h.metrics.IncRequestError("Subscribe", "empty_item_list")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrFail, "at least one item is required"))
+		writeFault(w, soapVersion(doc), sendersFault(fault(xmlda.ErrFail, "at least one item is required")))
 		return
 	}
 	// Both limits, not just the per-subscription one: MaxItemsPerRequest is
@@ -126,7 +126,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// Subscribe too.
 	if !h.checkItemCount(len(req.ItemList.Items)) || !h.checkSubscriptionItemCount(len(req.ItemList.Items)) {
 		h.metrics.IncRequestError("Subscribe", "limit_exceeded")
-		writeFault(w, soapVersion(doc), limitExceededFault("too many items in one Subscribe request"))
+		writeFault(w, soapVersion(doc), sendersFault(limitExceededFault("too many items in one Subscribe request")))
 		return
 	}
 	if h.rejectOverlongOptions(w, doc, "Subscribe", req.Options,

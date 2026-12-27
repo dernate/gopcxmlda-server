@@ -1,8 +1,8 @@
 // Package soap implements generic SOAP 1.1/1.2 envelope and fault
 // handling, with no OPC XML-DA vocabulary of its own — see
 // docs/architecture/package-structure.md for why this is split from
-// package xmlda. Output is always the spec-conformant SOAP 1.1 shape
-// (see ADR-004); input tolerates SOAP 1.1, SOAP 1.2, and the
+// package xmlda. Output is the spec-conformant shape of the SOAP version
+// asked for, 1.1 by default (see ADR-004); input tolerates SOAP 1.1, SOAP 1.2, and the
 // non-conformant legacy fault shapes observed in testdata/faults/.
 //
 // Receivers on the wire types in this package are deliberately mixed:
@@ -29,7 +29,7 @@ import (
 )
 
 // NS11 and NS12 are the SOAP 1.1 and SOAP 1.2 envelope namespace URIs.
-// This package's own output always uses NS11; both are accepted on input.
+// Both are accepted on input; Envelope.Version selects the one for output.
 const (
 	NS11 = "http://schemas.xmlsoap.org/soap/envelope/"
 	NS12 = "http://www.w3.org/2003/05/soap-envelope"
@@ -106,13 +106,12 @@ func (q QName) String() string {
 // matched by local element name only, regardless of namespace or
 // prefix — encoding/xml's own default behavior for tag-less-of-namespace
 // struct tags — so the same Envelope decodes SOAP 1.1 and SOAP 1.2
-// envelopes interchangeably (see ADR-004). MarshalXML always emits the
-// SOAP 1.1 shape.
+// envelopes interchangeably (see ADR-004). MarshalXML emits the shape of
+// Version.
 type Envelope[T any] struct {
 	// Name is the resolved root element name observed on decode ({},
 	// "Envelope" for a well-formed SOAP envelope of either version). It
-	// is informational only; MarshalXML does not use it — this package's
-	// own output always uses the SOAP 1.1 envelope shape.
+	// is informational only; MarshalXML does not use it, but Version.
 	Name QName
 	// Header carries the envelope's header content verbatim (OPC XML-DA
 	// defines no header content this package acts on).
@@ -136,8 +135,8 @@ type Envelope[T any] struct {
 	ExtraNamespaces map[string]string
 }
 
-// MarshalXML implements xml.Marshaler, always emitting the SOAP 1.1
-// envelope shape (ADR-004): an empty Header, then Body.
+// MarshalXML implements xml.Marshaler, emitting the envelope of e.Version
+// (ADR-004): a Header, empty except for Fault.NotUnderstood, then Body.
 func (e Envelope[T]) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
 	start.Name = xml.Name{Local: "SOAP-ENV:Envelope"}
 	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:SOAP-ENV"}, Value: e.Version.NS()})
@@ -179,6 +178,11 @@ func (e Envelope[T]) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 	headerStart := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:Header"}}
 	if err := enc.EncodeToken(headerStart); err != nil {
 		return err
+	}
+	if e.Version == Version12 && e.Body.Fault != nil {
+		if err := e.Body.Fault.NotUnderstood.encodeBlocks(enc); err != nil {
+			return err
+		}
 	}
 	if err := enc.EncodeToken(headerStart.End()); err != nil {
 		return err
@@ -242,23 +246,79 @@ func (e *Envelope[T]) checkMustUnderstand() error {
 	if e.Header == nil {
 		return nil
 	}
-	var names []string
+	var refused MustUnderstandError
 	for _, b := range e.Header.Blocks {
 		if b.MustUnderstand() && b.ForUltimateReceiver() {
-			names = append(names, QName{Space: b.XMLName.Space, Local: b.XMLName.Local}.String())
+			name := QName{Space: b.XMLName.Space, Local: b.XMLName.Local}
+			refused.Names = append(refused.Names, name)
+			refused.Blocks = append(refused.Blocks, name.String())
 		}
 	}
-	if len(names) == 0 {
+	if len(refused.Names) == 0 {
 		return nil
 	}
-	return &MustUnderstandError{Blocks: names}
+	return &refused
 }
 
 // MustUnderstandError reports header blocks flagged mustUnderstand that
 // this package does not understand. The server layer turns it into a
 // SOAP-ENV:MustUnderstand fault (§4.2.3, §4.4).
 type MustUnderstandError struct {
-	Blocks []string
+	Blocks []string // as text, a long namespace shortened
+	Names  []QName
+}
+
+// The namespaces that Namespaces in XML reserves (§3).
+const (
+	nsXML   = "http://www.w3.org/XML/1998/namespace"
+	nsXMLNS = "http://www.w3.org/2000/xmlns/"
+)
+
+// encodeBlocks writes one NotUnderstood header block for each name (SOAP 1.2
+// Part 1, §5.4.8). It ends at some 4 KB of names, since a namespace that a
+// request declares once is repeated with each: a node may stop at any block it
+// does not understand, so the list does not have to be complete.
+//
+// Two namespaces must not be declared for a prefix of ours (Namespaces in XML,
+// §3). That of xml belongs to the prefix xml, which needs no declaration, so
+// the block uses it. That of xmlns can have no prefix at all, so no qname can
+// give such a name, and the block is left out.
+func (e *MustUnderstandError) encodeBlocks(enc *xml.Encoder) error {
+	if e == nil {
+		return nil
+	}
+	seen := map[QName]bool{}
+	room := 4096
+	for _, name := range e.Names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if name.Space == nsXMLNS || name.Space == "xmlns" { // the latter from <xmlns:foo>, see encoding/xml
+			continue
+		}
+		if room -= len(name.Space) + len(name.Local); room < 0 {
+			return nil
+		}
+		start := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:NotUnderstood"}}
+		value := name.Local
+		switch name.Space {
+		case "":
+		case nsXML:
+			value = "xml:" + value
+		default:
+			start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:h"}, Value: name.Space})
+			value = "h:" + value
+		}
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "qname"}, Value: value})
+		if err := enc.EncodeToken(start); err != nil {
+			return err
+		}
+		if err := enc.EncodeToken(start.End()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *MustUnderstandError) Error() string {
@@ -269,7 +329,7 @@ func (e *MustUnderstandError) Error() string {
 // defines no header content this package acts on; InnerXML is captured
 // for completeness/round-trip on decode only (encoding/xml does not
 // support re-emitting a ",innerxml" field on Marshal) — Envelope's own
-// MarshalXML always emits an empty header instead of round-tripping this
+// MarshalXML does not round-trip this
 // field, which is correct for this library's own output but means a
 // decoded Header's content should not be assumed to survive a
 // decode-then-encode round trip.

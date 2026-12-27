@@ -15,8 +15,8 @@ import (
 // faultcode/faultstring/detail; a generic SOAP 1.1 transport-level fault
 // (e.g. an XML parse error) with a standard faultcode and no OPC content;
 // and SOAP 1.2's Code/Reason/Detail structure. Producing code always
-// builds this; MarshalXML always renders the spec-conformant SOAP 1.1
-// shape (ADR-004).
+// builds this; MarshalXML renders the spec-conformant shape of the SOAP
+// version of the Envelope around it (ADR-004).
 type Fault struct {
 	// Code is the fault's symbolic code. Zero Space means either no
 	// meaningful namespace was resolvable (see resolveLenient) or this is
@@ -29,6 +29,16 @@ type Fault struct {
 	// Only SOAP 1.2 has a place for it, and requires one. Decoding a fault
 	// does not set it.
 	Lang string
+	// Sender says that the message itself is at fault and will fail again
+	// unless it is changed. In SOAP 1.2 a Code of the application, such as an
+	// OPC result code, is then a Subcode of Sender instead of Receiver. It has
+	// no effect on a Code that SOAP defines, nor in SOAP 1.1. Decoding a fault
+	// does not set it.
+	Sender bool
+	// NotUnderstood names the header blocks a MustUnderstand fault is about. A
+	// SOAP 1.2 envelope lists them in its header; SOAP 1.1 has no place for
+	// them. Decoding a fault does not set it.
+	NotUnderstood *MustUnderstandError
 	// Detail is the <detail> element's content, carried through verbatim.
 	//
 	// It is an XML FRAGMENT, not plain text: decode captures it with
@@ -82,10 +92,10 @@ func wellFormedFragment(s string) bool {
 // than generated.
 const FaultCodePrefix = "q0"
 
-// MarshalXML implements xml.Marshaler, always emitting the spec-conformant
-// SOAP 1.1 shape: a QName-qualified faultcode (via a locally-declared
-// "q0" prefix) when Code has a namespace, faultstring, and an (empty, if
-// Detail=="") detail element.
+// MarshalXML implements xml.Marshaler, emitting the spec-conformant shape of
+// the fault's SOAP version (for 1.2 see marshalXML12). That of SOAP 1.1 is a
+// QName-qualified faultcode (via a locally-declared "q0" prefix) when Code
+// has a namespace, faultstring, and an (empty, if Detail=="") detail element.
 func (f Fault) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if f.version == Version12 {
 		return f.marshalXML12(e, start)
@@ -353,10 +363,13 @@ func resolveLenient(attrs []xml.Attr, raw string) QName {
 	return QName{Local: raw}
 }
 
-// marshalXML12 writes the SOAP 1.2 fault shape (§5.4): Code/Value and
-// Reason/Text instead of 1.1's faultcode/faultstring, with the code
-// carried as a QName in a Value element rather than as the Fault's own
-// text.
+// marshalXML12 writes the SOAP 1.2 fault shape (Part 1, §5.4): Code/Value and
+// Reason/Text instead of 1.1's faultcode/faultstring.
+//
+// Code/Value holds one of the five codes SOAP 1.2 defines and nothing else
+// (§5.4.1.1). A code of the application, such as an OPC result code, is the
+// Subcode/Value (§5.4.1.2, §5.4.1.3) below Sender or Receiver; see
+// Fault.Sender.
 //
 // The two versions do not share a shape, so answering a SOAP 1.2 request
 // with a 1.1 fault handed a strict 1.2 stack a document it discards —
@@ -369,35 +382,40 @@ func (f Fault) marshalXML12(e *xml.Encoder, start xml.StartElement) error {
 		return err
 	}
 
-	codeStart := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:Code"}}
-	if err := e.EncodeToken(codeStart); err != nil {
-		return err
+	type subcode struct {
+		Value struct {
+			Declaration string `xml:"xmlns:q0,attr,omitempty"` // of FaultCodePrefix
+			Code        string `xml:",chardata"`
+		} `xml:"SOAP-ENV:Value"`
 	}
-	valueStart := xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:Value"}}
-	valueText := f.Code.Local
+	var code struct {
+		Value   string   `xml:"SOAP-ENV:Value"`
+		Subcode *subcode `xml:"SOAP-ENV:Subcode"`
+	}
+	var defined string
+	if f.Code.Space == NS11 || f.Code.Space == NS12 {
+		defined = soap12CodeName(f.Code.Local)
+	}
 	switch {
-	case f.Code.Space == NS11 || f.Code.Space == NS12:
-		// A SOAP-defined code (Client/Sender, Server/Receiver,
-		// MustUnderstand, VersionMismatch) belongs in the 1.2 envelope
-		// namespace, and two of them were renamed.
-		valueText = "SOAP-ENV:" + soap12CodeName(f.Code.Local)
-	case f.Code.Space != "":
-		valueStart.Attr = append(valueStart.Attr,
-			xml.Attr{Name: xml.Name{Local: "xmlns:" + FaultCodePrefix}, Value: f.Code.Space})
-		valueText = FaultCodePrefix + ":" + f.Code.Local
+	case defined != "":
+		code.Value = "SOAP-ENV:" + defined
+	case f.Sender, f.Code.Space == NS11 && strings.HasPrefix(f.Code.Local, "Client."):
+		// In SOAP 1.1 what stands before a dot is the class (§4.4.1).
+		code.Value = "SOAP-ENV:Sender"
+	default:
+		// Also for a fault without any code: the Value is not optional.
+		code.Value = "SOAP-ENV:Receiver"
 	}
-	if err := e.EncodeToken(valueStart); err != nil {
-		return err
-	}
-	if valueText != "" {
-		if err := e.EncodeToken(xml.CharData(valueText)); err != nil {
-			return err
+	if defined == "" && f.Code.Local != "" {
+		code.Subcode = new(subcode)
+		code.Subcode.Value.Code = f.Code.Local
+		if f.Code.Space != "" {
+			// Also declared on the envelope; see Envelope.MarshalXML.
+			code.Subcode.Value.Declaration = f.Code.Space
+			code.Subcode.Value.Code = FaultCodePrefix + ":" + f.Code.Local
 		}
 	}
-	if err := e.EncodeToken(valueStart.End()); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(codeStart.End()); err != nil {
+	if err := e.EncodeElement(code, xml.StartElement{Name: xml.Name{Local: "SOAP-ENV:Code"}}); err != nil {
 		return err
 	}
 
@@ -438,16 +456,19 @@ func (f Fault) marshalXML12(e *xml.Encoder, start xml.StartElement) error {
 	return e.EncodeToken(start.End())
 }
 
-// soap12CodeName maps SOAP 1.1's fault code names to their SOAP 1.2
-// equivalents. Only two were renamed; the rest are identical.
+// soap12CodeName maps the name of a code SOAP 1.1 or 1.2 defines to its SOAP
+// 1.2 name; two were renamed. It is "" for a name that SOAP 1.2 does not
+// define, which has no place in Code/Value.
 func soap12CodeName(local string) string {
 	switch local {
 	case "Client":
 		return "Sender"
 	case "Server":
 		return "Receiver"
-	default:
+	case "Sender", "Receiver", "MustUnderstand", "VersionMismatch", "DataEncodingUnknown":
 		return local
+	default:
+		return ""
 	}
 }
 

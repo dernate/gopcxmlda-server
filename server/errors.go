@@ -24,6 +24,15 @@ func fault(code xmlda.ErrorCode, text string) *soap.Fault {
 	return &soap.Fault{Code: toSoapQName(code), Text: text}
 }
 
+// sendersFault marks f as the fault of the message, which is "not to be resent
+// without change" (SOAP 1.2 Part 1, §5.4.6). It is for faults whose cause says
+// so although the code does not; see isSenderFault. SOAP 1.1 has no place for
+// it beside an OPC code.
+func sendersFault(f *soap.Fault) *soap.Fault {
+	f.Sender = true
+	return f
+}
+
 // backendErrorFault maps a whole-operation error from a backend call (or
 // from subscription.Manager, which surfaces the same kind of plain Go
 // errors for whole-operation failures) to a soap.Fault, per ADR-005.
@@ -114,8 +123,8 @@ func checkedResults[T any](h *Handler, opName string, results []backend.Result[T
 	return failed
 }
 
-// soapClientFault is a plain SOAP-standard fault (namespace soap.NS11,
-// this library always emits SOAP 1.1 — testing-strategy.md), used for
+// soapClientFault is a plain SOAP-standard fault (in the terms of SOAP 1.1;
+// package soap writes it as env:Sender in SOAP 1.2), used for
 // transport/decode-level failures that are the client's own malformed
 // input rather than an OPC XML-DA condition: matches the real-world
 // fault_soap11_xml_syntax_error.response.xml (SOAP-ENV:Client) and
@@ -134,8 +143,9 @@ func soapClientFault(text string) *soap.Fault {
 // it carries the SOAP namespace, like soapClientFault.
 func mustUnderstandFault(err *soap.MustUnderstandError) *soap.Fault {
 	return &soap.Fault{
-		Code: soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
-		Text: xmlda.ClientErrorText(err),
+		Code:          soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
+		Text:          xmlda.ClientErrorText(err),
+		NotUnderstood: err,
 	}
 }
 
