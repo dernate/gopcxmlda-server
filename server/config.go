@@ -88,8 +88,22 @@ type Config struct {
 	// specification's own loose guidance ("generally no more than a
 	// minute or two", §3.1.6) to give headroom.
 	MaxPolledRefreshWait time.Duration
-	// MaxConcurrentPolls bounds concurrent poll-mode backend calls
-	// across all subscriptions (forwarded to subscription.Config).
+	// MaxConcurrentPolls bounds how many reads for polled subscriptions run
+	// at once, across all of them (forwarded to subscription.Config, which
+	// has the details). Zero applies the built-in default (32).
+	//
+	// While reads run into their timeout, up to three times as many run at
+	// once. So for a device that takes n requests at once, polls stay
+	// within that with n/3, rounded down, if n is 3 or more. For n = 1 or 2,
+	// set 1, not 0; that still allows 3 at once while something hangs.
+	//
+	// This is about polls only. Calls made for Subscribe, Read, Write,
+	// Browse and GetProperties are bounded by MaxConcurrentRequests alone,
+	// and that has to leave room for every waiting
+	// SubscriptionPolledRefresh. No setting limits all calls to a device
+	// together: a backend whose device needs that, above all one that does
+	// a single request at a time, must queue them itself, with a mutex or
+	// semaphore that stops waiting when the call's context ends.
 	MaxConcurrentPolls int
 	// ReapInterval and ReapGraceMultiplier control abandonment cleanup
 	// (forwarded to subscription.Config).
