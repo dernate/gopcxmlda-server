@@ -12,6 +12,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -191,7 +192,7 @@ func eventually(t *testing.T, within time.Duration, what string, ok func() bool)
 	}
 }
 
-// logCounter counts log lines by message.
+// logCounter counts log lines of level Error and Info by message.
 type logCounter struct {
 	telemetry.Logger
 	mu    sync.Mutex
@@ -199,6 +200,8 @@ type logCounter struct {
 }
 
 func newLogCounter() *logCounter { return &logCounter{Logger: telemetry.NoopLogger()} }
+
+func (l *logCounter) Info(msg string, kv ...any) { l.Error(msg, kv...) }
 
 func (l *logCounter) Error(msg string, kv ...any) {
 	l.mu.Lock()
@@ -424,6 +427,61 @@ func TestCallGate_ReservesRoomForFirstCalls(t *testing.T) {
 	}
 	if _, err := g.admit(k1, false, testEpoch, log); err != nil {
 		t.Errorf("after the calls returned: %v", err)
+	}
+}
+
+// TestCallGate_LogsTheHardLimit: when nothing is admitted any more, that is
+// logged as an error, once per outage, although the refusal of repeats has
+// been logged long before; and so is its end.
+func TestCallGate_LogsTheHardLimit(t *testing.T) {
+	log := newLogCounter()
+	g := newCallGate("test", 8, 4, 0, 0)
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	m.log = log
+	check := func(when string, repeats, full, over int) {
+		t.Helper()
+		if a, b, c := log.count("refusing backend calls"), log.count("limit of backend calls reached"), log.count("backend calls possible again"); a != repeats || b != full || c != over {
+			t.Errorf("%s: logged %d, %d and %d times, want %d, %d and %d", when, a, b, c, repeats, full, over)
+		}
+	}
+	var calls []*pendingCall
+	fill := func() {
+		for {
+			c, err := m.beginCall(callKey{}, false, nil, g)
+			if err != nil {
+				return
+			}
+			c.giveUp()
+			calls = append(calls, c)
+		}
+	}
+	finish := func(n int) {
+		for _, c := range calls[:n] {
+			c.finish()
+		}
+		calls = calls[n:]
+	}
+	for outage := range 2 {
+		for range 4 {
+			c, err := m.beginCall(callKey{}, false, nil, g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.giveUp()
+			calls = append(calls, c)
+		}
+		if _, err := m.beginCall(callKey{}, true, nil, g); err == nil {
+			t.Fatal("a repeat was admitted beyond its limit")
+		}
+		check("repeats refused", outage+1, outage, outage)
+		fill()
+		check("full", outage+1, outage+1, outage)
+		finish(1)
+		fill()
+		check("full again after a single call returned", outage+1, outage+1, outage)
+		finish(8)
+		check("over", outage+1, outage+1, outage+1)
 	}
 }
 

@@ -93,7 +93,9 @@ type callGate struct {
 	stuckBy  map[callKey]int // stuck, by what the call was for
 	wait     time.Duration
 	repeatAt time.Time
-	refused  bool // a refusal has been logged and is not over yet
+	// refused and full say that refusing repeats and reaching limit have been
+	// logged, and are not over yet.
+	refused, full bool
 }
 
 func newCallGate(name string, limit, repeatLimit, rationed int, base time.Duration) *callGate {
@@ -127,14 +129,39 @@ func (g *callGate) admit(key callKey, repeat bool, now time.Time, log telemetry.
 		g.mu.Unlock()
 		return repeat, nil
 	}
-	first, running := !g.refused, g.running
-	g.refused = true
+	logged := &g.full
+	if repeat {
+		logged = &g.refused
+	}
+	first, running := !*logged, g.running
+	*logged = true
 	g.mu.Unlock()
-	if first { // once per outage
-		log.Error("subscription: refusing backend calls, too many earlier ones have not returned",
+	switch { // once per outage each
+	case !first:
+	case repeat:
+		log.Error("subscription: refusing backend calls that repeat stuck ones, too many have not returned",
+			"calls", g.name, "running", running, "limit", limit)
+	default:
+		log.Error("subscription: limit of backend calls reached, none is made until earlier ones return",
 			"calls", g.name, "running", running, "limit", limit)
 	}
 	return repeat, errCallRefused
+}
+
+// logEnd logs that calls are possible again, if reaching the limit has been
+// logged. Not before a quarter of the calls has returned, or it could be
+// logged with every one. It is not part of leave, which is called with locks
+// held that a Logger must not wait for.
+func (g *callGate) logEnd(log telemetry.Logger) {
+	g.mu.Lock()
+	over, running := g.full && g.running <= g.limit-g.limit/4, g.running
+	if over {
+		g.full = false
+	}
+	g.mu.Unlock()
+	if over {
+		log.Info("subscription: backend calls possible again", "calls", g.name, "running", running, "limit", g.limit)
+	}
 }
 
 // abandon records that the caller of an admitted call has given up on it.
@@ -271,6 +298,9 @@ func (c *pendingCall) finish() {
 		a.gate.leave(c.key, a.repeated, late)
 	}
 	c.mu.Unlock()
+	for _, a := range c.gates {
+		a.gate.logEnd(c.m.log)
+	}
 	if late && c.onLate != nil {
 		c.onLate()
 	}
