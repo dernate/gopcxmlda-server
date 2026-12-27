@@ -189,10 +189,9 @@ func TestIsSenderFault(t *testing.T) {
 		{soap.QName{Space: soap.NS11, Local: "VersionMismatch"}, true},
 		{soap.QName{Space: soap.NS11, Local: "Server"}, false},
 		{soap.QName{Space: soap.NS12, Local: "Receiver"}, false},
-		// An OPC XML-DA result code is not a SOAP-defined fault: the
-		// server produced it, so it is a 500 either way.
+		// For the OPC XML-DA result codes see TestFault12_EveryCode.
 		{soap.QName{Space: xmlda.Namespace, Local: "E_FAIL"}, false},
-		{soap.QName{Space: xmlda.Namespace, Local: "E_BADTYPE"}, false},
+		{soap.QName{Space: xmlda.Namespace, Local: "E_BADTYPE"}, true},
 		{soap.QName{}, false},
 	} {
 		if got := isSenderFault(tc.code); got != tc.want {

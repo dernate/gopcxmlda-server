@@ -1,0 +1,334 @@
+package server
+
+import (
+	"encoding/xml"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/soap"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// fault12 is what a client that goes by SOAP 1.2 finds in a fault.
+type fault12 struct {
+	value   string     // local name of Code/Value
+	subcode soap.QName // zero if there is none
+	text    string
+}
+
+// xmlNode is an element with the namespace declarations in scope.
+type xmlNode struct {
+	name     xml.Name
+	attrs    []xml.Attr
+	scope    map[string]string
+	children []*xmlNode
+	text     string
+}
+
+func parseNode(d *xml.Decoder, start xml.StartElement, outer map[string]string) (*xmlNode, error) {
+	n := &xmlNode{name: start.Name, attrs: start.Attr, scope: map[string]string{}}
+	for prefix, uri := range outer {
+		n.scope[prefix] = uri
+	}
+	for _, a := range start.Attr {
+		if a.Name.Space == "xmlns" {
+			n.scope[a.Name.Local] = a.Value
+		}
+	}
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch tok := tok.(type) {
+		case xml.StartElement:
+			child, err := parseNode(d, tok, n.scope)
+			if err != nil {
+				return nil, err
+			}
+			n.children = append(n.children, child)
+		case xml.CharData:
+			n.text += string(tok)
+		case xml.EndElement:
+			return n, nil
+		}
+	}
+}
+
+// take returns the children of n if they are exactly the named ones, in this
+// order and in the SOAP 1.2 namespace; a name ending in "?" may be missing.
+func (n *xmlNode) take(t *testing.T, names ...string) map[string]*xmlNode {
+	t.Helper()
+	rest, found := n.children, map[string]*xmlNode{}
+	for _, name := range names {
+		name, optional := strings.CutSuffix(name, "?")
+		if len(rest) > 0 && rest[0].name == (xml.Name{Space: soap.NS12, Local: name}) {
+			found[name], rest = rest[0], rest[1:]
+		} else if !optional {
+			t.Fatalf("<%s> has no <%s> where SOAP 1.2 wants it", n.name.Local, name)
+		}
+	}
+	if len(rest) > 0 {
+		t.Fatalf("<%s> has a <%s>, which SOAP 1.2 does not allow there", n.name.Local, rest[0].name.Local)
+	}
+	return found
+}
+
+// qname resolves the content of n, which has to have a declared prefix.
+func (n *xmlNode) qname(t *testing.T) soap.QName {
+	t.Helper()
+	prefix, local, ok := strings.Cut(n.text, ":")
+	if !ok || local == "" || n.scope[prefix] == "" {
+		t.Fatalf("%q is no qualified name with a declared prefix", n.text)
+	}
+	return soap.QName{Space: n.scope[prefix], Local: local}
+}
+
+// parseFault12 reads a response as SOAP 1.2 Part 1, §5.4 defines a fault, and
+// fails the test at whatever that does not allow. It shares no code with
+// package soap, whose decoder is lenient.
+func parseFault12(t *testing.T, raw string) fault12 {
+	t.Helper()
+	d := xml.NewDecoder(strings.NewReader(raw))
+	var root *xmlNode
+	for root == nil {
+		tok, err := d.Token()
+		if err != nil {
+			t.Fatalf("%v in %s", err, raw)
+		}
+		if start, ok := tok.(xml.StartElement); ok {
+			if root, err = parseNode(d, start, nil); err != nil {
+				t.Fatalf("%v in %s", err, raw)
+			}
+		}
+	}
+	if root.name != (xml.Name{Space: soap.NS12, Local: "Envelope"}) {
+		t.Fatalf("no SOAP 1.2 envelope: %s", raw)
+	}
+	fault := root.take(t, "Header?", "Body")["Body"].take(t, "Fault")["Fault"].take(t, "Code", "Reason", "Node?", "Role?", "Detail?")
+
+	code := fault["Code"].take(t, "Value", "Subcode?")
+	value := code["Value"].qname(t)
+	if value.Space != soap.NS12 || !slices.Contains([]string{"VersionMismatch", "MustUnderstand", "DataEncodingUnknown", "Sender", "Receiver"}, value.Local) {
+		t.Fatalf("Code/Value is %v, which SOAP 1.2 does not define", value)
+	}
+	out := fault12{value: value.Local}
+	if sub := code["Subcode"]; sub != nil {
+		out.subcode = sub.take(t, "Value")["Value"].qname(t)
+	}
+
+	text := fault["Reason"].take(t, "Text")["Text"]
+	if !slices.ContainsFunc(text.attrs, func(a xml.Attr) bool {
+		return a.Name == xml.Name{Space: "http://www.w3.org/XML/1998/namespace", Local: "lang"} && a.Value != ""
+	}) {
+		t.Fatalf("Reason/Text has no xml:lang: %s", raw)
+	}
+	out.text = text.text
+	return out
+}
+
+// codesInSource returns every result code that is written down in the
+// library, so that a new one cannot be missing from a test by oversight.
+func codesInSource(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob("../*/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	isCode := regexp.MustCompile(`^[ES]_[A-Z_]+$`)
+	var codes []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if s, err := strconv.Unquote(lit.Value); err == nil && isCode.MatchString(s) {
+					codes = append(codes, s)
+				}
+			}
+			return true
+		})
+	}
+	slices.Sort(codes)
+	return slices.Compact(codes)
+}
+
+// TestFault12_EveryCode holds, for every code there is, whether a fault with
+// it is the sender's or the receiver's; see isSenderFault for the rule. The
+// SOAP 1.1 fault with the same code says nothing about that.
+func TestFault12_EveryCode(t *testing.T) {
+	const sender, receiver = "Sender", "Receiver"
+	want := map[string]string{
+		// What the request names or asks for is at fault.
+		"E_ACCESS_DENIED":            sender,
+		"E_BADTYPE":                  sender,
+		"E_INVALIDCONTINUATIONPOINT": sender,
+		"E_INVALIDFILTER":            sender,
+		"E_INVALIDHOLDTIME":          sender,
+		"E_INVALIDITEMID":            sender,
+		"E_INVALIDITEMNAME":          sender,
+		"E_INVALIDITEMPATH":          sender,
+		"E_INVALIDPID":               sender,
+		"E_NOSUBSCRIPTION":           sender,
+		"E_NOTSUPPORTED":             sender,
+		"E_RANGE":                    sender,
+		"E_READONLY":                 sender,
+		"E_UNKNOWNITEMNAME":          sender,
+		"E_UNKNOWNITEMPATH":          sender,
+		"E_WRITEONLY":                sender,
+		// The state of the server is.
+		"E_BUSY":        receiver,
+		"E_SERVERSTATE": receiver,
+		// The code does not tell.
+		"E_FAIL":        receiver,
+		"E_OUTOFMEMORY": receiver,
+		"E_TIMEDOUT":    receiver,
+		// These are no faults.
+		"S_CLAMP":             receiver,
+		"S_DATAQUEUEOVERFLOW": receiver,
+		"S_UNSUPPORTEDRATE":   receiver,
+	}
+	codes := codesInSource(t)
+	if len(codes) != len(want) {
+		t.Errorf("%d codes in the source, %d in this test", len(codes), len(want))
+	}
+	check := func(code soap.QName, value string) {
+		t.Run(code.Local, func(t *testing.T) {
+			status := map[string]int{sender: http.StatusBadRequest, receiver: http.StatusInternalServerError}[value]
+			w := httptest.NewRecorder()
+			writeFault(w, soap.Version12, &soap.Fault{Code: code, Text: "text"})
+			if got := parseFault12(t, w.Body.String()); got != (fault12{value, code, "text"}) || w.Code != status {
+				t.Errorf("status %d, %+v; want %d, %s with the subcode %v", w.Code, got, status, value, code)
+			}
+
+			w = httptest.NewRecorder()
+			writeFault(w, soap.Version11, &soap.Fault{Code: code, Text: "text"})
+			want := xml.Header + `<SOAP-ENV:Envelope xmlns:SOAP-ENV="` + soap.NS11 + `" xmlns:q0="` + code.Space + `">` +
+				`<SOAP-ENV:Header></SOAP-ENV:Header><SOAP-ENV:Body><SOAP-ENV:Fault>` +
+				`<faultcode xmlns:q0="` + code.Space + `">q0:` + code.Local + `</faultcode><faultstring>text</faultstring><detail></detail>` +
+				`</SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>`
+			if got := w.Body.String(); got != want || w.Code != http.StatusInternalServerError {
+				t.Errorf("SOAP 1.1: status %d, got\n%s\nwant\n%s", w.Code, got, want)
+			}
+		})
+	}
+	for _, code := range codes {
+		value, ok := want[code]
+		if !ok {
+			t.Errorf("%s: is a fault with it the sender's or the receiver's?", code)
+			continue
+		}
+		check(soap.QName{Space: xmlda.Namespace, Local: code}, value)
+	}
+	// Whatever a vendor means by its code, the name of a standard one included.
+	check(soap.QName{Space: "urn:vendor", Local: "E_BROKEN"}, receiver)
+	check(soap.QName{Space: "urn:vendor", Local: "E_RANGE"}, receiver)
+}
+
+// TestFault12_OnTheWire has the server refuse requests in each way it knows
+// and reads the answers as a SOAP 1.2 client does.
+func TestFault12_OnTheWire(t *testing.T) {
+	opc := func(code xmlda.ErrorCode) soap.QName { return toSoapQName(code) }
+	ask := func(t *testing.T, h *Handler, body, value string, subcode soap.QName) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.ReplaceAll(body, soap.NS11, soap.NS12)))
+		r.Header.Set("Content-Type", "application/soap+xml")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		got := parseFault12(t, w.Body.String())
+		if got.value != value || got.subcode != subcode {
+			t.Errorf("%s with the subcode %v, want %s with %v", got.value, got.subcode, value, subcode)
+		}
+		if got.text == "" {
+			t.Error("no text")
+		}
+	}
+
+	requests := map[string]string{
+		"GetStatus":                 getStatusRequestBody("c"),
+		"Read":                      readRequestBody([]string{"A"}),
+		"Write":                     writeRequestBody("A", "int", "1", false),
+		"Browse":                    browseRequestBody(),
+		"GetProperties":             getPropertiesRequestBody("A"),
+		"Subscribe":                 subscribeRequestBody("A", "h", true),
+		"SubscriptionPolledRefresh": polledRefreshRequestBody("x", "", 0, true),
+		"SubscriptionCancel":        subscriptionCancelRequestBody("x"),
+	}
+	for op, body := range requests {
+		t.Run("panic/"+op, func(t *testing.T) {
+			b := newPanicBackend("GetStatus")
+			h := newTestHandler(t, b.backend(b), Config{StatusCacheTTL: -1}, nil)
+			ask(t, h, body, "Receiver", opc(xmlda.ErrFail))
+		})
+		t.Run("unreadable/"+op, func(t *testing.T) {
+			h := newTestHandler(t, amplifyingBackend(), Config{}, nil)
+			ask(t, h, strings.Replace(body, "</SOAP-ENV:Body>", "", 1), "Sender", soap.QName{})
+		})
+	}
+
+	old := `<Options RequestDeadline="2001-01-01T00:00:00Z"/>`
+	list := `<ItemList><Items ItemName="A"/></ItemList>`
+	for name, tc := range map[string]struct {
+		body    string
+		value   string
+		subcode soap.QName
+	}{
+		"mustUnderstand": {strings.Replace(getStatusRequestBody("c"), "<SOAP-ENV:Body>",
+			`<SOAP-ENV:Header><x:h xmlns:x="urn:x" SOAP-ENV:mustUnderstand="1"/></SOAP-ENV:Header><SOAP-ENV:Body>`, 1), "MustUnderstand", soap.QName{}},
+		"no operation":        {soapBody(""), "Sender", soap.QName{}},
+		"unknown operation":   {opElement("Reed", "", ""), "Sender", opc(xmlda.ErrNotSupported)},
+		"no items":            {opElement("Read", "", ""), "Receiver", opc(xmlda.ErrFail)},
+		"too many items":      {readRequestBody([]string{"A", "B", "C"}), "Receiver", opc(xmlda.ErrOutOfMemory)},
+		"deadline, Read":      {opElement("Read", "", old+list), "Receiver", opc(xmlda.ErrTimedOut)},
+		"deadline, Write":     {opElement("Write", "", old+list), "Receiver", opc(xmlda.ErrTimedOut)},
+		"deadline, Subscribe": {opElement("Subscribe", "", old+list), "Receiver", opc(xmlda.ErrTimedOut)},
+		"unknown handle":      {polledRefreshRequestBody("x", "", 0, true), "Sender", opc(xmlda.ErrNoSubscription)},
+		"hold time":           {polledRefreshRequestBody("x", "2999-01-01T00:00:00Z", 0, true), "Sender", opc(xmlda.ErrInvalidHoldTime)},
+		"filter":              {opElement("Browse", `BrowseFilter="none"`, ""), "Sender", opc(xmlda.ErrInvalidFilter)},
+		"continuation point":  {opElement("Browse", `ContinuationPoint="x"`, ""), "Sender", opc(xmlda.ErrInvalidContinuationPoint)},
+		"too large":           {getStatusRequestBody(strings.Repeat("x", 5000)), "Receiver", opc(xmlda.ErrOutOfMemory)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHandler(t, amplifyingBackend(), Config{MaxItemsPerRequest: 2, MaxRequestBodyBytes: 4000, StrictHoldTime: true}, nil)
+			ask(t, h, tc.body, tc.value, tc.subcode)
+		})
+	}
+
+	t.Run("overload", func(t *testing.T) {
+		h := newTestHandler(t, amplifyingBackend(), Config{MaxConcurrentRequests: 2}, nil)
+		for range 2 {
+			release, ok := h.acquireRequestSlot()
+			if !ok {
+				t.Fatal("no slot")
+			}
+			defer release()
+		}
+		ask(t, h, getStatusRequestBody("c"), "Receiver", opc(xmlda.ErrOutOfMemory))
+	})
+	for fault, value := range map[backend.FaultCode]string{
+		backend.FaultBusy: "Receiver", backend.FaultServerState: "Receiver", backend.FaultTimedOut: "Receiver",
+		backend.FaultAccessDenied: "Sender", backend.FaultNotSupported: "Sender",
+	} {
+		t.Run("backend/"+string(fault), func(t *testing.T) {
+			b := &testBrowser{err: &backend.BackendError{Fault: fault, Err: errors.New("x")}}
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Browser: b}, Config{}, nil)
+			ask(t, h, browseRequestBody(), value, opc(fault.ErrorCode()))
+		})
+	}
+}

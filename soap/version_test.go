@@ -99,6 +99,8 @@ func TestSoap12CodeName(t *testing.T) {
 		"Server":          "Receiver",
 		"MustUnderstand":  "MustUnderstand",
 		"VersionMismatch": "VersionMismatch",
+		"Sender":          "Sender",
+		"Client.Login":    "", // SOAP 1.1 allows this (§4.4), 1.2 does not
 	} {
 		if got := soap12CodeName(in); got != want {
 			t.Errorf("soap12CodeName(%q) = %q, want %q", in, got, want)
@@ -212,5 +214,75 @@ func TestEnvelope_MustUnderstandRejection(t *testing.T) {
 	}
 	if err := decode(``); err != nil {
 		t.Errorf("an envelope with no header at all was rejected: %v", err)
+	}
+}
+
+// TestFault_12CodeStructure pins where a code goes in SOAP 1.2: Code/Value is
+// one of the codes SOAP defines, as in the captured
+// testdata/faults/fault_soap12_invalid_datetime.response.xml, and any other
+// code is its Subcode (Part 1, §5.4.1).
+func TestFault_12CodeStructure(t *testing.T) {
+	const opc = "http://opcfoundation.org/webservices/XMLDA/1.0/"
+	for _, tc := range []struct {
+		code           QName
+		sender         bool
+		value, subcode string
+	}{
+		{QName{opc, "E_FAIL"}, false, "SOAP-ENV:Receiver", "q0:E_FAIL"},
+		{QName{opc, "E_NOSUBSCRIPTION"}, true, "SOAP-ENV:Sender", "q0:E_NOSUBSCRIPTION"},
+		{QName{"", "Vendor"}, false, "SOAP-ENV:Receiver", "Vendor"},
+		{QName{}, false, "SOAP-ENV:Receiver", ""},
+		{QName{}, true, "SOAP-ENV:Sender", ""},
+		{QName{NS11, "Client"}, false, "SOAP-ENV:Sender", ""},
+		{QName{NS11, "Server"}, true, "SOAP-ENV:Receiver", ""},
+		{QName{NS12, "MustUnderstand"}, false, "SOAP-ENV:MustUnderstand", ""},
+		{QName{NS11, "Client.Login"}, true, "SOAP-ENV:Sender", "q0:Client.Login"},
+	} {
+		f := Fault{Code: tc.code, Sender: tc.sender, Text: "x"}
+		out, err := xml.Marshal(Envelope[struct{}]{Version: Version12, Body: Body[struct{}]{Fault: &f}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Value   string `xml:"Body>Fault>Code>Value"`
+			Subcode string `xml:"Body>Fault>Code>Subcode>Value"`
+		}
+		if err := xml.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Value != tc.value || got.Subcode != tc.subcode {
+			t.Errorf("%v: Value %q, Subcode %q; want %q, %q\n%s", tc.code, got.Value, got.Subcode, tc.value, tc.subcode, out)
+		}
+		var back Envelope[struct{}]
+		if err := xml.Unmarshal(out, &back); err != nil {
+			t.Fatal(err)
+		}
+		if tc.code.Space == opc && back.Body.Fault.Code != tc.code {
+			t.Errorf("%v reads back as %v", tc.code, back.Body.Fault.Code)
+		}
+
+		// Sender is of no consequence in SOAP 1.1.
+		with, err := xml.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Sender = !f.Sender
+		if without, err := xml.Marshal(f); err != nil || string(with) != string(without) {
+			t.Errorf("%v: the SOAP 1.1 fault depends on Sender: %s, %s, %v", tc.code, with, without, err)
+		}
+	}
+}
+
+// TestFault_12CodeInValueIsRead: earlier versions of this library, and other
+// servers, put the application's code into Code/Value itself.
+func TestFault_12CodeInValueIsRead(t *testing.T) {
+	const doc = `<e:Envelope xmlns:e="` + NS12 + `"><e:Body><e:Fault><e:Code><e:Value xmlns:q0="urn:opc">q0:E_BUSY</e:Value></e:Code>` +
+		`<e:Reason><e:Text xml:lang="en">busy</e:Text></e:Reason></e:Fault></e:Body></e:Envelope>`
+	var env Envelope[struct{}]
+	if err := xml.Unmarshal([]byte(doc), &env); err != nil {
+		t.Fatal(err)
+	}
+	if f := env.Body.Fault; f == nil || f.Code != (QName{"urn:opc", "E_BUSY"}) || f.Text != "busy" {
+		t.Errorf("read as %+v", f)
 	}
 }

@@ -1200,9 +1200,8 @@ const resetWait = 250 * time.Millisecond
 // writeFault encodes f as a SOAP Fault response body. The w of ServeHTTP
 // replaces the text with the localized one; see faultWriter.
 //
-// The status is always 500, as the SOAP 1.1 HTTP binding requires (§6.2:
-// a response carrying a SOAP Fault "MUST" use 500) — and this library
-// always emits the SOAP 1.1 shape (ADR-004). Distinguishing
+// In SOAP 1.1 the status is always 500, as its HTTP binding requires (§6.2:
+// a response carrying a SOAP Fault "MUST" use 500). Distinguishing
 // client-input faults with a 400 reads as more informative, but it makes
 // the response non-conformant, and a strict SOAP 1.1 client is entitled
 // to treat a 4xx as a transport failure and never parse the Fault body
@@ -1223,6 +1222,12 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 		short.Text = truncateText(f.Text, maxFaultTextLen)
 		f = &short
 	}
+	sender := f != nil && isSenderFault(f.Code)
+	if sender {
+		blamed := *f
+		blamed.Sender = true
+		f = &blamed
+	}
 	env := soap.Envelope[struct{}]{Version: version, Body: soap.Body[struct{}]{Fault: f}}
 	var buf bytes.Buffer
 	buf.WriteString(xml.Header)
@@ -1238,30 +1243,50 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 		return
 	}
 	setBodyHeader(w, version, buf.Len())
-	// SOAP 1.1's HTTP binding fixes a fault at 500 (§6.2). SOAP 1.2 §7
-	// splits it: a Sender fault — the client's own malformed input — is a
-	// 400, everything else a 500. Answering a 1.2 client with 500 for its
-	// own mistake is not wrong enough to matter, but it is wrong.
+	// SOAP 1.1's HTTP binding fixes a fault at 500 (§6.2). That of SOAP 1.2
+	// (Part 2, §7.5.2.2) has 400 for a Sender fault and 500 for a Receiver.
 	status := http.StatusInternalServerError
-	if version == soap.Version12 && f != nil && isSenderFault(f.Code) {
+	if version == soap.Version12 && sender {
 		status = http.StatusBadRequest
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
 
-// isSenderFault reports whether code names a fault SOAP 1.2 classifies as
-// the sender's, which its HTTP binding answers with 400 rather than 500.
+// isSenderFault reports whether a fault with this code is the sender's, which
+// SOAP 1.2 says in its Code/Value and in the HTTP status.
+//
+// SOAP 1.2 (Part 1, §5.4.6) separates the two by what a repetition is good
+// for. Sender: the message "did not contain the appropriate information in
+// order to succeed" and "is not to be resent without change". Receiver: the
+// reasons are "attributable to the processing of the message rather than to
+// the contents of the message itself", and it could succeed if resent later. So
+// an OPC code is the sender's if its definition (§3.1.9, p.37) is about what
+// the request names or asks for.
+//
+// A code that does not tell is a Receiver's, because the other answer would
+// blame a request that may be in order: E_FAIL is "Unspecified error", and
+// E_OUTOFMEMORY and E_TIMEDOUT stand both for a request that is too large or
+// too late and for a busy server. The same goes for vendor codes and for
+// success codes, which are no faults.
 func isSenderFault(code soap.QName) bool {
-	if code.Space != soap.NS11 && code.Space != soap.NS12 {
-		return false
+	switch code.Space {
+	case soap.NS11, soap.NS12:
+		switch code.Local {
+		case "Client", "Sender", "MustUnderstand", "VersionMismatch":
+			return true
+		}
+	case xmlda.Namespace:
+		switch (xmlda.ErrorCode{QName: xmlda.QName{Space: code.Space, Local: code.Local}}) {
+		case xmlda.ErrAccessDenied, xmlda.ErrBadType, xmlda.ErrInvalidContinuationPoint,
+			xmlda.ErrInvalidFilter, xmlda.ErrInvalidHoldTime, xmlda.ErrInvalidItemID,
+			xmlda.ErrInvalidItemName, xmlda.ErrInvalidItemPath, xmlda.ErrInvalidPID,
+			xmlda.ErrNoSubscription, xmlda.ErrNotSupported, xmlda.ErrRange, xmlda.ErrReadOnly,
+			xmlda.ErrUnknownItemName, xmlda.ErrUnknownItemPath, xmlda.ErrWriteOnly:
+			return true
+		}
 	}
-	switch code.Local {
-	case "Client", "Sender", "MustUnderstand", "VersionMismatch":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 // checkItemCount rejects a request whose item count exceeds

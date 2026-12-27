@@ -683,17 +683,16 @@ func strPtr(s string) *string { return &s }
 
 func ptr[T any](v T) *T { return &v }
 
-// TestFault_SOAP12Bytes holds the SOAP 1.2 fault as it has always been: the
-// OPC code is the Value of the Code itself. SOAP 1.2 has a Subcode for such
-// codes (Part 1, §5.4.1); changing it is pending the owner's decision, and this
-// test is to be changed with it, not before.
+// TestFault_SOAP12Bytes holds the SOAP 1.2 fault byte for byte: Code/Value is
+// a code of SOAP itself, and the OPC code is its Subcode (Part 1, §5.4.1).
 func TestFault_SOAP12Bytes(t *testing.T) {
 	h := newTestHandler(t, amplifyingBackend(), Config{}, nil)
 	raw := string(readBody(t, postSOAP(t, h, strings.ReplaceAll(opElement("Reed", "", ""), soap.NS11, soap.NS12))))
 	const want = `<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
 		`<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:q0="http://opcfoundation.org/webservices/XMLDA/1.0/">` +
 		`<SOAP-ENV:Header></SOAP-ENV:Header><SOAP-ENV:Body><SOAP-ENV:Fault>` +
-		`<SOAP-ENV:Code><SOAP-ENV:Value xmlns:q0="http://opcfoundation.org/webservices/XMLDA/1.0/">q0:E_NOTSUPPORTED</SOAP-ENV:Value></SOAP-ENV:Code>` +
+		`<SOAP-ENV:Code><SOAP-ENV:Value>SOAP-ENV:Sender</SOAP-ENV:Value>` +
+		`<SOAP-ENV:Subcode><SOAP-ENV:Value xmlns:q0="http://opcfoundation.org/webservices/XMLDA/1.0/">q0:E_NOTSUPPORTED</SOAP-ENV:Value></SOAP-ENV:Subcode></SOAP-ENV:Code>` +
 		`<SOAP-ENV:Reason><SOAP-ENV:Text xml:lang="en">The requested operation or combination of options is not supported.</SOAP-ENV:Text></SOAP-ENV:Reason>` +
 		`</SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>`
 	if raw != want {

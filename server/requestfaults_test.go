@@ -95,7 +95,11 @@ func TestRequestFaults(t *testing.T) {
 					t.Errorf("not a %s envelope: %s", answered.NS(), raw)
 				}
 
-				sender := tc.code == client || tc.code == "MustUnderstand"
+				if answered == soap.Version12 {
+					parseFault12(t, raw)
+				}
+
+				sender := tc.code == client || tc.code == "MustUnderstand" || tc.code == "E_NOTSUPPORTED"
 				status := http.StatusInternalServerError
 				if sender && answered == soap.Version12 {
 					status = http.StatusBadRequest
