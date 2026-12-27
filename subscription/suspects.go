@@ -50,6 +50,24 @@ import (
 //	    healthy ones for 140 T, and with more for no longer than the
 //	    search. After that, only the return of a call helps.
 //	(f) At most maxCallsPerSubscription calls are inside the backend.
+//
+// What this does not give:
+//
+//   - Until an item has had its turn it reports E_TIMEDOUT, healthy or not.
+//     That is about one read per item, one after the other, and T for each
+//     dead one: 1000 items take 100 T if a read takes 0.1 T. If no call is
+//     stuck, reading several at once shortens it to about 15 T.
+//   - An item that comes and goes does that to the items read together with
+//     it every time.
+//   - Calls that never return are used up over the whole life of the
+//     subscription, not per outage. An item that hangs now and then costs
+//     two to four each time, so that after about six times nothing can be
+//     tested any more: the next read that hangs leaves all its items
+//     E_TIMEDOUT, though every device is well, until a call returns or the
+//     client subscribes again. The same goes for (c): it assumes that
+//     none have been used before.
+//   - All subscriptions share Manager.pollGate. When as many calls are stuck
+//     as that allows, nothing is polled any more until some return.
 const (
 	// searchCalls is how many calls may be stuck before the first test of an
 	// item has to wait as well. The rest up to callGate.repeatLimit is then
