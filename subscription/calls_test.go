@@ -218,6 +218,12 @@ func TestGates_Limits(t *testing.T) {
 		{"Subscribe reads", m.createGate, 512, 1024},
 		{"Subscribe rates and watches", m.optionalGate, 512, 1024},
 	} {
+		// Subscribe's own call counts until its goroutine is gone, which can
+		// be a moment after Create has returned.
+		eventually(t, 10*time.Second, "the gate to be empty", func() bool {
+			running, _ := tc.gate.counts()
+			return running == 0
+		})
 		now, admitted := testEpoch, 0
 		fill := func(repeat bool) {
 			for refused := 0; refused < 3; {
