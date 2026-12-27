@@ -226,6 +226,9 @@ type Manager struct {
 	// budget needs no map scan under the lock. Guarded by mu.
 	totalItems int
 
+	// waits numbers the items that begin to wait (itemState.waitsSince).
+	waits atomic.Uint64
+
 	cfg     Config
 	clock   clock.Clock
 	backend backend.Backend
@@ -373,9 +376,11 @@ type itemState struct {
 	lastResultID xmlda.ErrorCode
 	buffer       []update // pending, undelivered changes; oldest first
 	overflowed   bool     // changes have been purged from buffer since the last delivery
-	// owed says that the client was subscribed without the item's value, and
-	// that not everything recorded since then has been delivered.
-	owed bool
+	// waitsSince is not 0 if the client was subscribed without the item's
+	// value, or a reply had no room for any of its changes, and not everything
+	// recorded since then has been delivered. It is from Manager.waits: the
+	// item with the smallest has waited longest.
+	waitsSince uint64
 	// released reports that this item's subscription has been terminated
 	// and its buffered samples already returned to the server-wide budget
 	// (releaseBuffers). An applyUpdate whose s.ctx check passed just

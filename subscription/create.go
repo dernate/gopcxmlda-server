@@ -289,7 +289,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		// its own, it would never hear of it. Only now, because the slots of
 		// the sample budget are returned with the subscription.
 		for _, it := range items {
-			it.owe(m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
+			it.owe(m.waits.Add(1), m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
 		}
 	}
 

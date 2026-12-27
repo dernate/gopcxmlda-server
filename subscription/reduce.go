@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"cmp"
 	"container/heap"
 	"slices"
 
@@ -26,41 +27,72 @@ import (
 //
 // Items whose value the client was not given when it subscribed, and has not
 // got since, are different. All of them have something to report at once, and
-// no client asked for that much in one reply. They get what room the others
-// leave, and what does not fit waits for the next refresh. It is not lost, and
-// is no overflow.
+// no client asked for that much in one reply. What does not fit waits for the
+// next refresh. It is not lost, and is no overflow.
+//
+// What waits goes first: one entry, the oldest, of each such item, those that
+// have waited longest before the others. Only then come the changes of the rest,
+// and an item that gets no room for any then waits as well, instead of keeping
+// others waiting. So one of n items gets an entry in one of the next n replies
+// that are delivered, whatever the others do: every reply has at least the
+// first in line, who goes to the end, and nobody gets in ahead.
+//
+// That one is never left out, just as the last entry of an item where none
+// waits. If it does not fit into a reply of its own, there is no way to deliver
+// it, and the caller must answer with a fault until the item has a value that
+// fits.
 func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) bool {
 	items := make([][]*portion, len(r.Subscriptions)) // in their order
-	var subs portions
-	var owed []*portion
-	others := false // there is something besides them
+	var waiting []*portion
 	for i, s := range r.Subscriptions {
-		sub := &portion{}
 		for first := 0; first < len(s.Items); {
 			end := first + 1
 			for end < len(s.Items) && s.Items[end].item == s.Items[first].item {
 				end++
 			}
-			it := &portion{entries: s.Items[first:end], kept: 1}
-			if s.Items[first].owed {
-				it.kept = 0
-				owed = append(owed, it)
-				items[i] = append(items[i], it)
-				first = end
-				continue
-			}
-			others = true
-			newest := []RefreshItemResult{s.Items[end-1]}
-			if end-first > 1 {
-				markOverflow(newest) // for the room that the mark takes
-				sub.parts = append(sub.parts, it)
-			}
-			it.total = size(newest[0])
-			sub.total += it.total
+			it := &portion{entries: s.Items[first:end]}
 			items[i] = append(items[i], it)
+			if it.waits() {
+				waiting = append(waiting, it)
+			}
 			first = end
 		}
-		room -= sub.total
+	}
+	slices.SortStableFunc(waiting, func(a, b *portion) int {
+		return cmp.Compare(a.entries[0].waitsSince, b.entries[0].waitsSince)
+	})
+	inLine := waiting // not all of them had their turn
+	for ; len(inLine) > 0; inLine = inLine[1:] {
+		n := size(inLine[0].entries[0])
+		if n > room && len(inLine) < len(waiting) {
+			break
+		}
+		room -= n
+		inLine[0].kept = 1
+	}
+
+	var subs portions
+	for i := range items {
+		sub := &portion{}
+		for _, it := range items[i] {
+			if it.waits() {
+				continue
+			}
+			newest := []RefreshItemResult{it.entries[len(it.entries)-1]}
+			if len(it.entries) > 1 {
+				markOverflow(newest) // for the room that the mark takes
+			}
+			n := size(newest[0])
+			if n > room && len(waiting) > 0 {
+				continue
+			}
+			room -= n
+			it.kept, it.total = 1, n
+			sub.total += n
+			if len(it.entries) > 1 {
+				sub.parts = append(sub.parts, it)
+			}
+		}
 		heap.Init(&sub.parts)
 		subs = append(subs, sub)
 	}
@@ -92,56 +124,54 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 		heap.Fix(&subs, 0)
 	}
 
-	left := map[*itemState]int{}
-	for _, it := range owed {
-		for it.kept < len(it.entries) {
-			n := size(it.entries[it.kept])
-			if n > room {
-				left[it.entries[0].item] = len(it.entries) - it.kept
-				break
+	if len(inLine) == 0 {
+		for _, it := range waiting {
+			for ; it.kept < len(it.entries); it.kept++ {
+				n := size(it.entries[it.kept])
+				if n > room {
+					break
+				}
+				room -= n
 			}
-			room -= n
-			it.kept++
-			others = true
 		}
 	}
-	if !others {
-		return false
-	}
 
-	purged := 0
+	later, purged, purgedOf := map[*itemState]int{}, 0, map[*itemState]int{}
 	for i := range items {
 		var kept []RefreshItemResult
 		for _, it := range items[i] {
-			if it.entries[0].owed {
+			left := len(it.entries) - it.kept
+			switch {
+			case left == 0:
+				kept = append(kept, it.entries...)
+			case it.waits() || it.kept == 0:
 				kept = append(kept, it.entries[:it.kept]...)
-				continue
-			}
-			from := len(kept)
-			kept = append(kept, it.entries[len(it.entries)-it.kept:]...)
-			if it.kept < len(it.entries) {
-				purged += len(it.entries) - it.kept
+				later[it.entries[0].item] = left
+			default:
+				from := len(kept)
+				kept = append(kept, it.entries[left:]...)
 				markOverflow(kept[from:])
+				purged += left
+				purgedOf[it.entries[0].item] = left
 			}
 		}
 		r.Subscriptions[i].Items = kept
 	}
-	if len(left) > 0 {
-		r.DataBufferOverflow = r.purged > 0
-		for i := range r.sending {
-			si := &r.sending[i]
-			si.later += left[si.it]
-			if si.later == 0 || si.later < len(si.updates) {
-				r.DataBufferOverflow = r.DataBufferOverflow || si.overflowed
-			}
+	for i := range r.sending {
+		r.sending[i].later += later[r.sending[i].it]
+		r.sending[i].purged += purgedOf[r.sending[i].it]
+	}
+	r.purged += purged
+	if len(later) > 0 {
+		// Of what waits, the next refresh says whether changes are missing.
+		r.DataBufferOverflow = false
+		for _, si := range r.sending {
+			r.DataBufferOverflow = r.DataBufferOverflow || si.overflowed && (si.later == 0 || si.later+si.purged < len(si.updates))
 		}
 		r.Subscriptions = slices.DeleteFunc(r.Subscriptions, func(s RefreshSubscriptionResult) bool { return len(s.Items) == 0 })
 	}
-	if purged > 0 {
-		r.purged += purged
-		r.DataBufferOverflow = true
-	}
-	return purged > 0 || len(left) > 0
+	r.DataBufferOverflow = r.DataBufferOverflow || r.purged > 0
+	return purged > 0 || len(later) > 0
 }
 
 // markOverflow marks one of an item's entries with S_DATAQUEUEOVERFLOW: the
@@ -168,6 +198,9 @@ type portion struct {
 	kept    int
 	parts   portions
 }
+
+// waits reports whether p is an item with entries that go first.
+func (p *portion) waits() bool { return p.entries[0].waitsSince != 0 }
 
 // portions is a heap.Interface with the smallest portion on top.
 type portions []*portion

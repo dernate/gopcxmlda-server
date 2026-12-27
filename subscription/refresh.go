@@ -63,7 +63,10 @@ type RefreshItemResult struct {
 	DiagnosticInfo string
 
 	item *itemState // whose entry this is; an item's entries are adjacent
-	owed bool       // Reduce may leave it for the next refresh
+	// waitsSince is that of the item, but 0 for ReturnAllItems, which has to
+	// report all of them. If it is not 0, Reduce may leave the entry for the
+	// next refresh.
+	waitsSince uint64
 }
 
 // RefreshSubscriptionResult is one polled subscription's changed (or, if
@@ -302,8 +305,9 @@ type sendingItem struct {
 	// present value whether or not that counts as a change.
 	current *backend.ItemSample
 	// later is how many of the updates, counted from the newest, Reduce has
-	// left for the next refresh.
-	later int
+	// left for the next refresh, and purged how many of them, counted from the
+	// oldest, it has left out for good.
+	later, purged int
 }
 
 // settle ends the delivery of si.
@@ -317,14 +321,17 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 	defer it.mu.Unlock()
 	if delivered {
 		if si.later == 0 {
-			it.owed = false
+			it.waitsSince = 0
 		} else {
 			sent := len(si.updates) - si.later
+			if it.waitsSince == 0 || sent > si.purged {
+				it.waitsSince = m.waits.Add(1) // behind those that got nothing
+			}
 			if it.enableBuffering {
 				m.budget.release(int64(sent))
 			}
 			// What is left is put back like after a loss.
-			si.updates, si.overflowed, delivered = si.updates[sent:], si.overflowed && sent == 0, false
+			si.updates, si.overflowed, delivered = si.updates[sent:], sent == si.purged && (si.overflowed || sent > 0), false
 		}
 	}
 	held := 0 // budget slots of si.updates
@@ -496,6 +503,10 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 			if len(it.buffer) > 0 || returnAllItems {
 				result.sending = append(result.sending, si)
 			}
+			waitsSince := it.waitsSince
+			if returnAllItems {
+				waitsSince = 0
+			}
 			unmarked := it.overflowed
 			for _, u := range updates {
 				if unmarked && u.resultID.IsZero() {
@@ -516,7 +527,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 					ResultID:         u.resultID,
 					DiagnosticInfo:   u.diagnosticInfo,
 					item:             it,
-					owed:             it.owed && !returnAllItems,
+					waitsSince:       waitsSince,
 				})
 			}
 			it.buffer = nil

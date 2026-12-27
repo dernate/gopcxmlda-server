@@ -611,11 +611,12 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	return true
 }
 
-// owe records the item's present value as a change, whatever it is.
-func (it *itemState) owe(maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) {
+// owe records the item's present value as a change, whatever it is. since is
+// from Manager.waits.
+func (it *itemState) owe(since uint64, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	it.owed, it.haveLast = true, false
+	it.waitsSince, it.haveLast = since, false
 	it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, maxBuffer, budget, metrics)
 }
 

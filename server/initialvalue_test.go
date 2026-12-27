@@ -155,8 +155,8 @@ func TestHandlePolledRefresh_InitialValuesInSeveralReplies(t *testing.T) {
 			if len(first) != 3 {
 				t.Errorf("the first refresh has %v, want the three that fit", first)
 			}
-			// A change of an item the client already has comes at once, one of
-			// another that it has not in its turn, and a lost reply is repeated.
+			// What waits comes before a change of an item the client already has,
+			// which has no room until the last reply, and a lost one is repeated.
 			set("i0", "b", 1000)
 			set("i9", "b", 1000)
 			clk.Advance(time.Second)
@@ -164,8 +164,8 @@ func TestHandlePolledRefresh_InitialValuesInSeveralReplies(t *testing.T) {
 			got := first
 			for n := 0; ; n++ {
 				next := take()
-				if n == 0 && (len(next) != 3 || next[0] != "i0 b") {
-					t.Errorf("the second refresh has %v, want the change and two initial values", next)
+				if n == 0 && strings.Join(next, ",") != "i3 a,i4 a,i5 a" {
+					t.Errorf("the second refresh has %v, want the next three initial values", next)
 				}
 				got = append(got, next...)
 				if len(next) == 0 {
@@ -175,9 +175,9 @@ func TestHandlePolledRefresh_InitialValuesInSeveralReplies(t *testing.T) {
 					t.Fatalf("no end: %v", got)
 				}
 			}
-			want := "i0 a,i1 a,i2 a,i0 b,i3 a,i4 a,i5 a,i6 a,i7 a,i8 a,i9 b"
+			want := "i0 a,i1 a,i2 a,i3 a,i4 a,i5 a,i6 a,i7 a,i8 a,i0 b,i9 b"
 			if buffering {
-				want = "i0 a,i1 a,i2 a,i0 b,i3 a,i4 a,i5 a,i6 a,i7 a,i8 a,i9 a,i9 b"
+				want = "i0 a,i1 a,i2 a,i3 a,i4 a,i5 a,i6 a,i7 a,i8 a,i0 b,i9 a,i9 b"
 			}
 			if s := strings.Join(got, ","); s != want {
 				t.Errorf("got  %s\nwant %s", s, want)
@@ -186,29 +186,85 @@ func TestHandlePolledRefresh_InitialValuesInSeveralReplies(t *testing.T) {
 	}
 }
 
+// TestHandlePolledRefresh_InitialValuesAreNotStarved: changes of the other items
+// that fill every reply do not keep a value waiting that the client has not had
+// yet. What waits comes first the next time, so with n items it is there after n
+// refreshes at the latest, and what had to give way for it is not lost either.
+func TestHandlePolledRefresh_InitialValuesAreNotStarved(t *testing.T) {
+	const items, refreshes = 6, 100
+	clk, r := clocktest.New(testEpoch), newTestReader()
+	change := func(v int) {
+		for i := range items {
+			if i < items-1 || v == 0 { // the last one never changes
+				r.Set(backend.ItemRef{ItemName: fmt.Sprint(i)}, xmlda.NewString(fmt.Sprintf("%0900d", v)))
+			}
+		}
+	}
+	var list strings.Builder
+	for i := range items {
+		fmt.Fprintf(&list, `<Items ItemName="%d" ClientItemHandle="%d"/>`, i, i)
+	}
+	change(0)
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+		Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
+	handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
+		`<ItemList>`+list.String()+`</ItemList>`))).ServerSubHandle
+	seen := map[string][]int{} // the refreshes with the item
+	for n := range refreshes {
+		raw := readBody(t, postSOAP(t, h, refreshBody("false", handle)))
+		got := decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+		if len(got.RItemList) != 1 || got.DataBufferOverflow {
+			t.Fatalf("refresh %d: %s", n, raw)
+		}
+		for _, it := range got.RItemList[0].Items {
+			seen[it.ClientItemHandle] = append(seen[it.ClientItemHandle], n)
+		}
+		change(n + 1)
+		clk.Advance(time.Second)
+	}
+	for i := range items {
+		last := -1
+		for _, n := range append(seen[fmt.Sprint(i)], refreshes) {
+			if (i < items-1 || last < 0) && n-last > items {
+				t.Errorf("item %d waited from refresh %d to %d, want at most %d", i, last, n, items)
+			}
+			last = n
+		}
+	}
+	if n := len(seen[fmt.Sprint(items-1)]); n != 1 {
+		t.Errorf("the item that never changes was sent %d times", n)
+	}
+}
+
 // TestHandlePolledRefresh_InitialValueThatNeverFits: one that is too large on
-// its own does not keep the others and their changes from the client, and is a
-// fault only when it is all there is, or the client would never learn of it.
+// its own is what a change of that size is: a fault with every refresh, for the
+// client would not learn of it otherwise. It is over when the value is smaller,
+// and nothing is lost by then.
 func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
 	clk, r := clocktest.New(testEpoch), newTestReader()
 	r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString(strings.Repeat("h", 9000)))
 	r.Set(backend.ItemRef{ItemName: "small"}, xmlda.NewString("a"))
-	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
-		Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
-	handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
-		`<ItemList><Items ItemName="huge"/><Items ItemName="small"/></ItemList>`))).ServerSubHandle
-	for _, want := range []string{"a", "", "b", ""} {
-		if want == "b" {
-			r.Set(backend.ItemRef{ItemName: "small"}, xmlda.NewString("b"))
-			clk.Advance(time.Second)
+	for _, returned := range []string{"false", "true"} { // "true": huge becomes so by a change
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+			Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
+		huge := strings.Repeat("h", 9000)
+		if returned == "true" {
+			r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString("h"))
 		}
-		resp := postSOAP(t, h, refreshBody("false", handle))
-		if want == "" {
-			if f := decodeFault(t, resp); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
-				t.Errorf("with only the huge value left: %+v, want E_OUTOFMEMORY", f)
+		handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="`+returned+`"`,
+			`<ItemList><Items ItemName="huge"/><Items ItemName="small"/></ItemList>`))).ServerSubHandle
+		r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString(huge))
+		for _, small := range []string{"b", "c", "d"} {
+			r.Set(backend.ItemRef{ItemName: "small"}, xmlda.NewString(small))
+			clk.Advance(time.Second)
+			if f := decodeFault(t, postSOAP(t, h, refreshBody("false", handle))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+				t.Errorf("ReturnValuesOnReply=%s, with the huge value: %+v, want E_OUTOFMEMORY", returned, f)
 			}
-		} else if s := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, resp)); s != want {
-			t.Errorf("got %q, want %q", s, want)
+		}
+		r.Set(backend.ItemRef{ItemName: "huge"}, xmlda.NewString("i"))
+		clk.Advance(time.Second)
+		if s := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))); s != "id" {
+			t.Errorf("ReturnValuesOnReply=%s: got %q, want both present values", returned, s)
 		}
 	}
 }
