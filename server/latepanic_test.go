@@ -19,7 +19,11 @@ func TestBackendPanic_AfterItWasGivenUp(t *testing.T) {
 		<-release
 		panic("driver gone")
 	})
-	h := newTestHandler(t, be, Config{BackendTimeout: 20 * time.Millisecond}, clock.Real{})
+	h := newTestHandler(t, be, Config{StatusCacheTTL: time.Hour}, clock.Real{})
+	// BackendTimeout is for the server state as well. If fetching that took
+	// too long, the answer would be the same, but there would be no Read.
+	postSOAP(t, h, getStatusRequestBody("c"))
+	h.cfg.BackendTimeout = 20 * time.Millisecond
 	log := &recordingLogger{}
 	h.log = log
 	if f := decodeFault(t, postSOAP(t, h, readRequestBody([]string{"A"}))); f == nil || f.Code.Local != "E_TIMEDOUT" {

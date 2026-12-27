@@ -273,14 +273,24 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 		cfg     Config
 		options string
 	}{
-		"RequestTimeout": {interrupted, Config{RequestTimeout: 20 * time.Millisecond}, ""},
-		"RequestTimeout before the RequestDeadline": {interrupted, Config{RequestTimeout: 20 * time.Millisecond}, deadlineOptions(time.Hour)},
+		// Long enough to get to the write on a busy machine.
+		"RequestTimeout": {interrupted, Config{RequestTimeout: time.Second}, ""},
+		"RequestTimeout before the RequestDeadline": {interrupted, Config{RequestTimeout: time.Second}, deadlineOptions(time.Hour)},
 		"BackendTimeout":    {never, Config{BackendTimeout: 20 * time.Millisecond}, ""},
 		"the backend's own": {itsOwn, Config{}, ""},
 		"with a hook":       {itsOwn, Config{ErrorText: german}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: tc.w}, tc.cfg, clocktest.New(testEpoch))
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: tc.w}, Config{ErrorText: tc.cfg.ErrorText}, clocktest.New(testEpoch))
+			// The limits must not end the request while it fetches the
+			// server state, before the write.
+			postSOAP(t, h, getStatusRequestBody("c"))
+			if tc.cfg.RequestTimeout > 0 {
+				h.cfg.RequestTimeout = tc.cfg.RequestTimeout
+			}
+			if tc.cfg.BackendTimeout > 0 {
+				h.cfg.BackendTimeout = tc.cfg.BackendTimeout
+			}
 			log := &recordingLogger{}
 			h.log = log
 			f := decodeFault(t, postSOAP(t, h, writeBody("true", tc.options, writeItem("A", intValue))))
