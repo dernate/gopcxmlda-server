@@ -29,6 +29,11 @@ func (v Value) CheckEncodable() error {
 	if !isNCName(v.typeName.Local) || !v.possibleNamespace(v.typeName.Space) {
 		return fmt.Errorf("xmlda: %s is not a possible name of a type", v.typeName)
 	}
+	if v.kind == KindUnknown && v.typeName.Space == Namespace {
+		// A type of a vendor has a namespace of the vendor. With a name that
+		// the specification does not define in its own, no document is valid.
+		return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", v.typeName.Local)
+	}
 	if v.isNil {
 		return nil
 	}

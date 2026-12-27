@@ -61,10 +61,10 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 	long, fits := strings.Repeat("n", 65), strings.Repeat("n", 64)
 	values := map[string]string{
 		"xsi:type":              `<Value xsi:type="v:t">1</Value>`,
-		"content prefix":        `<Value xsi:type="opc:t"><v:inner/></Value>`,
+		"content prefix":        `<Value xsi:type="own:t"><v:inner/></Value>`,
 		"QName value":           `<Value xsi:type="xsd:QName">v:t</Value>`,
 		"array element type":    `<Value xsi:type="opc:ArrayOfAnyType"><anyType xsi:type="v:t">1</anyType></Value>`,
-		"array element content": `<Value xsi:type="opc:ArrayOfAnyType"><anyType xsi:type="opc:t"><v:inner/></anyType></Value>`,
+		"array element content": `<Value xsi:type="opc:ArrayOfAnyType"><anyType xsi:type="own:t"><v:inner/></anyType></Value>`,
 	}
 	for name, value := range values {
 		t.Run(name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 						return w.Write(ctx, items)
 					})}, Config{MaxIdentifierLength: limit, MaxResponseBytes: -1, MaxBufferedBytes: -1}, nil)
 				return postSOAP(t, h, opElement("Write",
-					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="`+ns+`"`,
+					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:own="urn:own" xmlns:v="`+ns+`"`,
 					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`)), w
 			}
 			resp, w := write(long, 64)
@@ -123,4 +123,47 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 			t.Errorf("a long value was refused: %+v", got.RItemList.Items[0])
 		}
 	})
+}
+
+// TestUndefinedTypeOfTheProtocol: a type of a vendor is passed through as it
+// is, but one that OPC XML-DA does not define in its own namespace is no
+// vendor's, and no reply with it is valid. It is an E_BADTYPE wherever a client
+// names one, and is not written.
+func TestUndefinedTypeOfTheProtocol(t *testing.T) {
+	const (
+		undefined = `xmlns:opc="` + xmlda.Namespace + `"`
+		vendors   = `xmlns:opc="urn:vendor" xmlns:o="` + xmlda.Namespace + `"`
+	)
+	post := func(ns, op, attrs, item string) (string, *storingWriter) {
+		r := newTestReader()
+		r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
+		w := &storingWriter{r: r}
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r, Writer: w}, Config{}, nil)
+		return readBody(t, postSOAP(t, h, opElement(op, attrs+" "+ns, `<ItemList>`+item+`</ItemList>`))), w
+	}
+	for name, value := range map[string]string{
+		"simple":       `<Value xsi:type="opc:t">1</Value>`,
+		"complex":      `<Value xsi:type="opc:t"><f:inner xmlns:f="urn:f"/></Value>`,
+		"nil":          `<Value xsi:type="opc:t" xsi:nil="true"/>`,
+		"no array":     `<Value xsi:type="opc:ArrayOfDuration"/>`,
+		"in lowercase": `<Value xsi:type="opc:arrayOfInt"/>`,
+	} {
+		for ns, want := range map[string]xmlda.ErrorCode{undefined: xmlda.ErrBadType, vendors: {}} {
+			for where, v := range map[string]string{
+				"value":            value,
+				"element of array": `<Value xmlns:p="` + xmlda.Namespace + `" xsi:type="p:ArrayOfAnyType">` + strings.NewReplacer("<Value", "<anyType", "</Value", "</anyType").Replace(value) + `</Value>`,
+			} {
+				raw, w := post(ns, "Write", `ReturnValuesOnReply="true"`, writeItem("A", v))
+				got := decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items[0].ResultID
+				if got != want || (w.items != 0) != want.IsZero() {
+					t.Errorf("%s as %s, %s: ResultID %v and %d items written, want %v", name, where, ns, got, w.items, want)
+				}
+			}
+		}
+	}
+	for _, op := range []string{"Read", "Subscribe"} {
+		if raw, _ := post(undefined, op, "", `<Items ItemName="A" ReqType="opc:t"/>`); !strings.Contains(raw, "E_BADTYPE") {
+			t.Errorf("%s with such a ReqType: %s", op, raw)
+		}
+	}
 }

@@ -2107,8 +2107,9 @@ var arrayElemTypesByQName = map[QName]ScalarType{
 // legitimate OPC XML-DA message would plausibly nest.
 const maxAnyTypeArrayDepth = 64
 
-// UnmarshalXML implements xml.Unmarshaler. It never fails on an
-// unrecognized xsi:type — see ADR-003 — and never panics on malformed
+// UnmarshalXML implements xml.Unmarshaler. It does not fail on the xsi:type
+// of a vendor — see ADR-003 — but on one that names a type in the namespace of
+// OPC XML-DA that is none (see CheckEncodable). It never panics on malformed
 // input; all failures are returned as errors.
 //
 // Whatever it returns, it leaves the decoder positioned immediately after
