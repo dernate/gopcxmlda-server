@@ -599,8 +599,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Transport-level rejections below emit no SOAP envelope at all, so
 	// they use the HTTP status code that actually describes them. Every
-	// response that *does* carry a SOAP Fault goes through writeFault,
-	// which is fixed at 500 per the SOAP 1.1 HTTP binding.
+	// response that *does* carry a SOAP Fault goes through writeFault and
+	// has faultStatus.
 	if r.Method != http.MethodPost {
 		// RFC 9110 §15.5.6 makes the Allow header mandatory on a 405.
 		w.Header().Set("Allow", http.MethodPost)
@@ -1200,12 +1200,6 @@ const resetWait = 250 * time.Millisecond
 // writeFault encodes f as a SOAP Fault response body. The w of ServeHTTP
 // replaces the text with the localized one; see faultWriter.
 //
-// In SOAP 1.1 the status is always 500, as its HTTP binding requires (§6.2:
-// a response carrying a SOAP Fault "MUST" use 500). Distinguishing
-// client-input faults with a 400 reads as more informative, but it makes
-// the response non-conformant, and a strict SOAP 1.1 client is entitled
-// to treat a 4xx as a transport failure and never parse the Fault body
-// at all — losing the very error code the fault existed to convey.
 // Failures that emit no SOAP envelope (wrong HTTP method or media type, a
 // body that does not arrive) are not SOAP faults and keep their own status
 // codes; see ServeHTTP.
@@ -1222,8 +1216,7 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 		short.Text = truncateText(f.Text, maxFaultTextLen)
 		f = &short
 	}
-	sender := f != nil && isSenderFault(f.Code)
-	if sender {
+	if f != nil && isSenderFault(f.Code) {
 		blamed := *f
 		blamed.Sender = true
 		f = &blamed
@@ -1243,18 +1236,22 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 		return
 	}
 	setBodyHeader(w, version, buf.Len())
-	// SOAP 1.1's HTTP binding fixes a fault at 500 (§6.2). That of SOAP 1.2
-	// (Part 2, §7.5.2.2) has 400 for a Sender fault and 500 for a Receiver.
-	status := http.StatusInternalServerError
-	if version == soap.Version12 && sender {
-		status = http.StatusBadRequest
-	}
-	w.WriteHeader(status)
+	w.WriteHeader(faultStatus)
 	_, _ = w.Write(buf.Bytes())
 }
 
+// faultStatus is the HTTP status of every SOAP fault. For SOAP 1.1 that is
+// what its HTTP binding requires (§6.2).
+//
+// For env:Sender in SOAP 1.2 it is a deliberate deviation, in the status only:
+// Part 2, §7.5.2.2, Table 20 has 400 there. With a 400, .NET's
+// System.ServiceModel.Http gives up with "(400) Bad Request" and never shows
+// the fault to the application, which so cannot tell an E_NOSUBSCRIPTION from
+// a wrong address. With a 500 it reads the whole fault.
+const faultStatus = http.StatusInternalServerError
+
 // isSenderFault reports whether a fault with this code is the sender's, which
-// SOAP 1.2 says in its Code/Value and in the HTTP status.
+// SOAP 1.2 says in its Code/Value.
 //
 // SOAP 1.2 (Part 1, §5.4.6) separates the two by what a repetition is good
 // for. Sender: the message "did not contain the appropriate information in
@@ -1272,10 +1269,7 @@ func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
 func isSenderFault(code soap.QName) bool {
 	switch code.Space {
 	case soap.NS11, soap.NS12:
-		switch code.Local {
-		case "Client", "Sender", "MustUnderstand", "VersionMismatch":
-			return true
-		}
+		return code.Local == "Client" || code.Local == "Sender"
 	case xmlda.Namespace:
 		switch (xmlda.ErrorCode{QName: xmlda.QName{Space: code.Space, Local: code.Local}}) {
 		case xmlda.ErrAccessDenied, xmlda.ErrBadType, xmlda.ErrInvalidContinuationPoint,

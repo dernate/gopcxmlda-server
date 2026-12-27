@@ -210,11 +210,10 @@ func TestFault12_EveryCode(t *testing.T) {
 	}
 	check := func(code soap.QName, value string) {
 		t.Run(code.Local, func(t *testing.T) {
-			status := map[string]int{sender: http.StatusBadRequest, receiver: http.StatusInternalServerError}[value]
 			w := httptest.NewRecorder()
 			writeFault(w, soap.Version12, &soap.Fault{Code: code, Text: "text"})
-			if got := parseFault12(t, w.Body.String()); got != (fault12{value, code, "text"}) || w.Code != status {
-				t.Errorf("status %d, %+v; want %d, %s with the subcode %v", w.Code, got, status, value, code)
+			if got := parseFault12(t, w.Body.String()); got != (fault12{value, code, "text"}) || w.Code != http.StatusInternalServerError {
+				t.Errorf("status %d, %+v; want %s with the subcode %v", w.Code, got, value, code)
 			}
 
 			w = httptest.NewRecorder()
@@ -330,5 +329,37 @@ func TestFault12_OnTheWire(t *testing.T) {
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Browser: b}, Config{}, nil)
 			ask(t, h, browseRequestBody(), value, opc(fault.ErrorCode()))
 		})
+	}
+}
+
+// TestFaultStatus_Is500ByDecision names a decision of the project's owner:
+// every fault is answered with 500, a Sender's in SOAP 1.2 as well, for which
+// Part 2, §7.5.2.2, Table 20 has 400. It is not an oversight to be corrected;
+// the reason is at faultStatus.
+func TestFaultStatus_Is500ByDecision(t *testing.T) {
+	for _, tc := range []struct {
+		code  soap.QName
+		value string // of the SOAP 1.2 fault
+	}{
+		{soap.QName{Space: soap.NS12, Local: "VersionMismatch"}, "VersionMismatch"},
+		{soap.QName{Space: soap.NS12, Local: "MustUnderstand"}, "MustUnderstand"},
+		{soap.QName{Space: soap.NS12, Local: "DataEncodingUnknown"}, "DataEncodingUnknown"},
+		{soap.QName{Space: soap.NS12, Local: "Sender"}, "Sender"},
+		{soap.QName{Space: soap.NS12, Local: "Receiver"}, "Receiver"},
+		{toSoapQName(xmlda.ErrNoSubscription), "Sender"},
+		{toSoapQName(xmlda.ErrBusy), "Receiver"},
+	} {
+		for _, version := range []soap.Version{soap.Version11, soap.Version12} {
+			w := httptest.NewRecorder()
+			writeFault(w, version, &soap.Fault{Code: tc.code, Text: "text"})
+			if w.Code != 500 {
+				t.Errorf("%v in %s: status %d", tc.code, version.NS(), w.Code)
+			}
+			if version == soap.Version12 {
+				if got := parseFault12(t, w.Body.String()); got.value != tc.value {
+					t.Errorf("%v: Code/Value %s, want %s", tc.code, got.value, tc.value)
+				}
+			}
+		}
 	}
 }

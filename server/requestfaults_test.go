@@ -16,9 +16,8 @@ import (
 // request cannot be served as a whole: which fault, with which HTTP status,
 // in the shape of the SOAP version it spoke.
 //
-// SOAP 1.1 §6.2 has every fault answered with 500. SOAP 1.2 (Part 2, §7.5.2)
-// has 400 for one that is the sender's and 500 for the rest, and a 1.2
-// client discards a reply in the 1.1 envelope, fault included.
+// The status is 500 in both versions, see faultStatus. A SOAP 1.2 client
+// discards a reply in the 1.1 envelope, fault included.
 func TestRequestFaults(t *testing.T) {
 	const (
 		read = `<Read xmlns="` + xmlda.Namespace + `"><ItemList><Items ItemName="A"/></ItemList></Read>`
@@ -99,13 +98,8 @@ func TestRequestFaults(t *testing.T) {
 					parseFault12(t, raw)
 				}
 
-				sender := tc.code == client || tc.code == "MustUnderstand" || tc.code == "E_NOTSUPPORTED"
-				status := http.StatusInternalServerError
-				if sender && answered == soap.Version12 {
-					status = http.StatusBadRequest
-				}
-				if resp.StatusCode != status {
-					t.Errorf("status %d, want %d", resp.StatusCode, status)
+				if resp.StatusCode != http.StatusInternalServerError {
+					t.Errorf("status %d, want 500", resp.StatusCode)
 				}
 
 				// The code as text: a client of the version reads it so.
