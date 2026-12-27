@@ -42,9 +42,9 @@ type Config struct {
 	//
 	// Calls that were given up at their timeout and are still inside the
 	// backend come on top. They exist only if the backend ignores its
-	// context. There are at most 128 times this many altogether, however
-	// long it stays stuck, and at most 24 for one subscription; what cannot
-	// be read for that reason reports E_TIMEDOUT.
+	// context. There are at most 128 times this many altogether, or 4096
+	// if that is more, however long it stays stuck, and at most 24 for one
+	// subscription; what cannot be read for that reason reports E_TIMEDOUT.
 	MaxConcurrentPolls int
 	// ReapInterval is how often the abandonment reaper sweeps.
 	ReapInterval time.Duration
@@ -257,7 +257,7 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 	gate := func(name string, limit int) *callGate {
 		return newCallGate(name, limit, limit/2, lastRepeats, cfg.callTimeout())
 	}
-	m.pollGate = gate("polls", callsPerPollSlot*cfg.MaxConcurrentPolls)
+	m.pollGate = gate("polls", max(minPollCalls, callsPerPollSlot*cfg.MaxConcurrentPolls))
 	m.createGate = gate("Subscribe reads", maxCreateCalls)
 	m.optionalGate = gate("Subscribe rates and watches", maxCreateCalls)
 	m.startReaper()

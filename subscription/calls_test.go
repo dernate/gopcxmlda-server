@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,7 +200,12 @@ func TestCallBackend_ExpiredCallIsNotMade(t *testing.T) {
 // and in calls.go as a Manager really sets them up, by filling them with
 // calls that never return.
 func TestGates_Limits(t *testing.T) {
-	const polls = 3
+	for polls, all := range map[int]int{1: 4096, 32: 4096, 40: 128 * 40} {
+		t.Run(fmt.Sprintf("MaxConcurrentPolls=%d", polls), func(t *testing.T) { testGateLimits(t, polls, all) })
+	}
+}
+
+func testGateLimits(t *testing.T, polls, allPolls int) {
 	r := newFakeReader()
 	r.Set(tableRef, xmlda.NewInt32(1))
 	m := newTestManager(r, clocktest.New(testEpoch), Config{ReapInterval: time.Hour, MaxConcurrentPolls: polls})
@@ -214,7 +220,7 @@ func TestGates_Limits(t *testing.T) {
 		repeats, calls int
 	}{
 		{"one subscription", s.callGate, 18, 24},
-		{"all polls", m.pollGate, 64 * polls, 128 * polls},
+		{"all polls", m.pollGate, allPolls / 2, allPolls},
 		{"Subscribe reads", m.createGate, 512, 1024},
 		{"Subscribe rates and watches", m.optionalGate, 512, 1024},
 	} {

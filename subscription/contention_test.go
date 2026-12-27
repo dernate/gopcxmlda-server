@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/telemetry"
+	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 // These tests are about suspects of several subscriptions, which share the
@@ -58,5 +62,102 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 			}
 			t.Logf("cleared after %.1f timeouts", float64(time.Since(start))/float64(timeout))
 		})
+	}
+}
+
+// TestSuspects_ManySubscriptionsWithADeadItem: the calls never return. More
+// of them are stuck than one subscription may have, but the healthy items
+// of every subscription are cleared, and nothing changes that for them
+// later.
+func TestSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
+	const timeout = 50 * time.Millisecond
+	const subs = 25
+	r := newStuckReader()
+	m := newStuckManager(t, r, nil, timeout, 1)
+	dead := map[string]bool{}
+	var names []string
+	var handles []Handle
+	for i := range subs {
+		var items []CreateItemRequest
+		for j := range 100 {
+			items = append(items, item(fmt.Sprintf("%d-%d", i, j), 5*timeout))
+		}
+		handles = append(handles, subscribe(t, m, items...))
+		names = append(names, fmt.Sprintf("%d-37", i))
+		dead[names[i]] = true
+	}
+	r.kill(names...)
+	eventually(t, 400*timeout, "every dead item to be told apart", func() bool {
+		return r.stuck.Load() >= 3*subs && healthyFailing(t, m, dead, handles...) == 0
+	})
+	for range 10 {
+		time.Sleep(5 * timeout)
+		if n := healthyFailing(t, m, dead, handles...); n > 25 {
+			t.Errorf("%d healthy items are failing again", n)
+		}
+	}
+}
+
+// TestSuspects_AtTheLimitOfAllPolls: retries of dead items may use half of
+// the calls of all subscriptions, first tests of the others all of them.
+// What is refused teaches nothing: it changes no item's state, and is not
+// asked again at once.
+func TestSuspects_AtTheLimitOfAllPolls(t *testing.T) {
+	fake := clocktest.New(testEpoch)
+	r := newStuckReader()
+	m := newTestManager(r, fake, Config{ReapInterval: time.Hour, PollTimeout: time.Second})
+	defer shutdownManager(t, m)
+	h := subscribe(t, m, item("dead", time.Second), item("untested", time.Second))
+	m.mu.RLock()
+	s := m.subs[h]
+	m.mu.RUnlock()
+	dead, untested := s.items[0], s.items[1]
+	m.pollGate = newCallGate("polls", 8, 4, 0, time.Second)
+	fill := func(n int) {
+		for {
+			if running, _ := m.pollGate.counts(); running >= n {
+				return
+			}
+			if _, err := m.pollGate.admit(callKey{}, false, testEpoch, telemetry.NoopLogger()); err != nil {
+				t.Fatal(err)
+			}
+			m.pollGate.abandon(callKey{})
+		}
+	}
+	suspects := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.suspects = suspects{queue: []*itemState{untested, dead}}
+		untested.suspect, untested.dead, untested.returned = true, false, false
+		dead.suspect, dead.dead, dead.returned = true, true, false
+	}
+	test := func(it *itemState) (read bool) {
+		before := r.count(it.ref.ItemName)
+		s.mu.Lock()
+		s.testing = true
+		s.mu.Unlock()
+		m.testSuspects(s, []*itemState{it})
+		return r.count(it.ref.ItemName) > before
+	}
+
+	suspects()
+	fill(4)
+	if test(dead) {
+		t.Error("a retry was made from the calls reserved for first tests")
+	}
+	if !dead.suspect || !dead.dead || dead.lastResultID != xmlda.ErrTimedOut {
+		t.Errorf("a refused retry changed the item: %+v", dead)
+	}
+	if _, due := s.nextTest(fake.Now()); due.Sub(fake.Now()) != time.Second {
+		t.Errorf("the next test is due in %v, want one timeout", due.Sub(fake.Now()))
+	}
+	if !test(untested) || untested.suspect {
+		t.Error("the first test of an item was refused like a retry")
+	}
+
+	suspects()
+	fill(8)
+	if test(untested) || !untested.suspect || untested.dead {
+		t.Errorf("beyond the limit: %+v, want an unchanged suspect", untested)
 	}
 }

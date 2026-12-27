@@ -382,7 +382,7 @@ func (m *Manager) pollItems(s *subState, items []*itemState) {
 	var results []backend.Result[backend.ItemSample]
 	release, err := m.pollSlot(s, m.pollSem, 3*m.cfg.callTimeout())
 	if err == nil {
-		results, hung, err = m.readForPoll(s, items, false)
+		results, hung, err = m.readForPoll(s, items, false, false)
 		release()
 	}
 	if s.ctx.Err() != nil {
@@ -397,10 +397,15 @@ func (m *Manager) pollItems(s *subState, items []*itemState) {
 // testSuspects reads items to find out whether they answer again, and
 // reports whether they did. The caller holds a slot for it.
 func (m *Manager) testSuspects(s *subState, items []*itemState) (answered bool) {
+	// Within the subscription, a test repeats the read of the item that is
+	// stuck. Across all of them only the retry of a dead item counts as a
+	// repeat: any other item may well be healthy, and as many subscriptions
+	// as there are with a dead item must be able to find that out.
 	s.mu.Lock()
-	repeat := false // an earlier read of one of them is stuck
+	repeat, retry := false, false
 	for _, it := range items {
 		repeat = repeat || !it.returned
+		retry = retry || it.dead && !it.returned
 	}
 	s.mu.Unlock()
 	defer func() {
@@ -410,7 +415,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) (answered bool) 
 	}()
 	defer m.recoverBackgroundPanic("pollOnce")
 
-	results, hung, err := m.readForPoll(s, items, repeat)
+	results, hung, err := m.readForPoll(s, items, repeat, retry)
 	if s.ctx.Err() != nil {
 		return false
 	}
