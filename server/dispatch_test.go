@@ -13,6 +13,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -76,7 +77,7 @@ func TestCheckSOAPAction(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			if got := decodeResponse[xmlda.ReadResponse](t, rec.Result()); got.RItemList.Items[0].Value == nil {
+			if got := decodeResponse[wire.ReadResponse](t, rec.Result()); got.RItemList.Items[0].Value == nil {
 				t.Error("the Read was not carried out")
 			}
 			lines := log.Lines()
@@ -158,7 +159,7 @@ func TestWriteResponse_EncodeFailure_FallsBackToFault(t *testing.T) {
 }
 
 // TestServeHTTP_RecognizedOperationBadFieldDecode_ClientFault exercises
-// bucket 3 of xmlda.IdentifyOperation's failure model: the operation is
+// bucket 3 of wire.IdentifyOperation's failure model: the operation is
 // recognized, but a field inside it fails to decode (an invalid dateTime
 // literal, mirroring testdata/faults/fault_soap12_invalid_datetime.response.xml).
 // Before this was fixed, requestDecodeFault built a Fault with no Code at
@@ -194,7 +195,7 @@ func TestServeHTTP_RecognizedOperationBadFieldDecode_ClientFault(t *testing.T) {
 // to decode (a *time.Time attribute, or a bool/uint parsed by hand) —
 // before this test, only Read's version of this branch was ever
 // exercised, even though every one of the 8 operation handlers has its
-// own copy of the identical "if err := xmlda.Decode(...); err != nil"
+// own copy of the identical "if err := wire.Decode(...); err != nil"
 // pattern in server/*.go, any one of which could silently diverge (a
 // different status code, a missing fault) without being caught. GetStatus
 // and SubscriptionCancel are not included: their request structs hold
@@ -208,7 +209,7 @@ func TestServeHTTP_RecognizedOperationBadFieldDecode_OtherOperations(t *testing.
 		{
 			"Write: invalid Options.RequestDeadline",
 			soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `"><Options ClientRequestHandle="CRH1" RequestDeadline="not-a-date"/>` +
-				`<ItemList><Items ItemName="Item1"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace + `" xsi:type="xsd:int">1</Value></Items></ItemList></Write>` + soapEnvelopeClose,
+				`<ItemList><Items ItemName="Item1"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace + `" xsi:type="xsd:int">1</Value></Items></ItemList></Write>` + soapEnvelopeClose,
 		},
 		{
 			"Subscribe: invalid Options.RequestDeadline",
@@ -410,7 +411,7 @@ func TestServeHTTP_MaxConcurrentPolledRefresh(t *testing.T) {
 	}
 	t.Cleanup(h.BeginShutdown)
 	poll := func() string {
-		handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "h", true))).ServerSubHandle
+		handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "h", true))).ServerSubHandle
 		return polledRefreshRequestBody(handle, time.Now().Add(time.Minute).UTC().Format(time.RFC3339), 0, false)
 	}
 	first, second := poll(), poll()
@@ -441,7 +442,7 @@ func TestServeHTTP_MaxConcurrentPolledRefresh_ExcessIsFault(t *testing.T) {
 	h := newTestHandler(t, be, Config{MaxConcurrentPolledRefresh: 1}, clock.Real{})
 	var handles [2]string
 	for i := range handles {
-		handles[i] = decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "C", false))).ServerSubHandle
+		handles[i] = decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "C", false))).ServerSubHandle
 	}
 	h.pollSem <- struct{}{} // another long poll
 	resp := postSOAP(t, h, polledRefreshRequestBody(handles[1], "", 0, true))

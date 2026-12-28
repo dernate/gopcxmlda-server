@@ -9,6 +9,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -126,7 +127,7 @@ func TestHandleSubscribe_HangingBackendIsBounded(t *testing.T) {
 			t.Errorf("%d subscriptions exist after failed Subscribes, want 0", n)
 		}
 		g.Set(false)
-		sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
+		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
 		if sub.ServerSubHandle == "" {
 			t.Error("Subscribe still fails after the backend recovered")
 		}
@@ -138,7 +139,7 @@ func TestHandleSubscribe_HangingBackendIsBounded(t *testing.T) {
 		r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, clock.Real{})
 		g.Set(true)
-		sub := decodeResponse[xmlda.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
+		sub := decodeResponse[wire.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
 			return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
 		}))
 		if sub.ServerSubHandle == "" {
@@ -155,18 +156,18 @@ func TestHandleSubscribe_HangingBackendIsBounded(t *testing.T) {
 		cfg.DefaultSamplingRate = 20 * time.Millisecond
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, clock.Real{})
 		g.Set(true)
-		sub := decodeResponse[xmlda.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
+		sub := decodeResponse[wire.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
 			return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
 		}))
 		r.Set(ref, xmlda.NewInt32(2))
-		waitForRefresh(t, h, sub.ServerSubHandle, "the polling fallback to deliver the change", func(iv xmlda.ItemValue) bool {
+		waitForRefresh(t, h, sub.ServerSubHandle, "the polling fallback to deliver the change", func(iv wire.ItemValue) bool {
 			return iv.Value != nil
 		})
 	})
 }
 
 // waitForRefresh polls handle until a reported item satisfies ok.
-func waitForRefresh(t *testing.T, h *Handler, handle, what string, ok func(xmlda.ItemValue) bool) {
+func waitForRefresh(t *testing.T, h *Handler, handle, what string, ok func(wire.ItemValue) bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -197,13 +198,13 @@ func TestHandlePolledRefresh_StuckPollsDoNotStarveOthers(t *testing.T) {
 	}, clock.Real{})
 	handles := make([]string, 5)
 	for i := range handles {
-		handles[i] = decodeResponse[xmlda.SubscribeResponse](t,
+		handles[i] = decodeResponse[wire.SubscribeResponse](t,
 			postSOAP(t, h, subscribeRequestBody("Item1", "c", true))).ServerSubHandle
 	}
 
 	g.Set(true)
 	for _, handle := range handles {
-		waitForRefresh(t, h, handle, "the stuck read to be reported", func(iv xmlda.ItemValue) bool {
+		waitForRefresh(t, h, handle, "the stuck read to be reported", func(iv wire.ItemValue) bool {
 			return iv.ResultID == xmlda.ErrTimedOut && iv.Value == nil
 		})
 	}
@@ -218,7 +219,7 @@ func TestHandlePolledRefresh_StuckPollsDoNotStarveOthers(t *testing.T) {
 	g.Set(false)
 	r.Set(ref, xmlda.NewInt32(2))
 	for _, handle := range handles {
-		waitForRefresh(t, h, handle, "polling to resume", func(iv xmlda.ItemValue) bool {
+		waitForRefresh(t, h, handle, "polling to resume", func(iv wire.ItemValue) bool {
 			return iv.ResultID.IsZero() && iv.Value != nil
 		})
 	}

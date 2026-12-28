@@ -7,6 +7,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -144,13 +145,13 @@ func soapClientFault(text string) *soap.Fault {
 func mustUnderstandFault(err *soap.MustUnderstandError) *soap.Fault {
 	return &soap.Fault{
 		Code:          soap.QName{Space: soap.NS11, Local: "MustUnderstand"},
-		Text:          xmlda.ClientErrorText(err),
+		Text:          wire.ClientErrorText(err),
 		NotUnderstood: err,
 	}
 }
 
 // requestDecodeFault builds the fault for bucket 3 of
-// xmlda.IdentifyOperation's documented failure model: the operation was
+// wire.IdentifyOperation's documented failure model: the operation was
 // recognized, but decoding its typed request body failed (e.g. an
 // invalid dateTime). This text is about the client's own malformed
 // input, not a server secret, so telling it what is wrong there is
@@ -169,11 +170,11 @@ func (h *Handler) requestDecodeFault(opName string, err error) *soap.Fault {
 }
 
 // unreadableFault answers a request that could not be read. The client is
-// told in its own terms (xmlda.ClientErrorText); the error as it is goes to
+// told in its own terms (wire.ClientErrorText); the error as it is goes to
 // the log.
 func (h *Handler) unreadableFault(opName, intro string, err error) *soap.Fault {
 	h.logUnreadable(opName, err)
-	return soapClientFault(intro + xmlda.ClientErrorText(err))
+	return soapClientFault(intro + wire.ClientErrorText(err))
 }
 
 func (h *Handler) logUnreadable(opName string, err error) {

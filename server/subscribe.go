@@ -12,6 +12,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/internal/subscription"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -110,8 +111,8 @@ func timedOutItems(items []subscription.CreateItemRequest) []subscription.Create
 	return out
 }
 
-func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
-	var env soap.Envelope[xmlda.SubscribeRequest]
+func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
+	var env soap.Envelope[wire.SubscribeRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Subscribe", "parse")
 		writeFault(w, soapVersion(doc), h.requestDecodeFault("Subscribe", err))
@@ -156,7 +157,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 
 	// An item whose own attributes could not be interpreted is never
 	// offered to the subscription engine: it resolves to a per-item
-	// ResultID directly (xmlda.ItemDecodeError), so one malformed
+	// ResultID directly (wire.ItemDecodeError), so one malformed
 	// Deadband or unresolvable ReqType costs the client that item instead
 	// of the whole subscription. engineIdx maps each engine request slot
 	// back to its position in req.ItemList.Items.
@@ -166,7 +167,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	clientHandles := make([]string, len(req.ItemList.Items))
 	decodeErrs := make([]error, len(req.ItemList.Items))
 	for i, it := range req.ItemList.Items {
-		p := xmlda.MergeItemParams(req.Params, req.ItemList.Params, it.Params)
+		p := wire.MergeItemParams(req.Params, req.ItemList.Params, it.Params)
 		ref := backend.ItemRef{ItemName: it.ItemName}
 		if p.ItemPath != nil {
 			ref.ItemPath = *p.ItemPath
@@ -196,7 +197,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			// told. Reported as this one item's condition, like every
 			// other unusable item attribute.
 			if deadband < 0 || deadband > 100 || math.IsNaN(deadband) {
-				decodeErrs[i] = &xmlda.ItemDecodeError{
+				decodeErrs[i] = &wire.ItemDecodeError{
 					Field: "Deadband",
 					Code:  xmlda.ErrRange,
 					Err:   fmt.Errorf("%v is outside the permitted range of 0-100 percent", deadband),
@@ -330,7 +331,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// the sentence excludes, and S_UNSUPPORTEDRATE in particular is how a
 	// revised sampling rate reaches the client at all.
 	keepValueless := req.ReturnValuesOnReply
-	listItems := make([]xmlda.SubscribeItemValue, 0, len(req.ItemList.Items))
+	listItems := make([]wire.SubscribeItemValue, 0, len(req.ItemList.Items))
 	codes := make([]xmlda.ErrorCode, 0, len(req.ItemList.Items))
 	// The list-level RevisedSamplingRate is the rate requested for the list,
 	// or the "Minimum (Fastest Supported Item Sampling Rates)" if that is
@@ -344,18 +345,18 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// should be submitting SubscriptionPolledRefresh requests" (p.15), and
 	// nothing can have changed any sooner than after these 5 s.
 	listRate := fastest
-	if r := xmlda.MergeItemParams(req.Params, req.ItemList.Params, xmlda.ItemParams{}).RequestedSamplingRate; r != nil && fastest > 0 {
+	if r := wire.MergeItemParams(req.Params, req.ItemList.Params, wire.ItemParams{}).RequestedSamplingRate; r != nil && fastest > 0 {
 		listRate = max(listRate, msToDuration(*r))
 	}
 	for i := range req.ItemList.Items {
 		if err := values.next(); err != nil {
 			undelivered = err
-			refuseResponse(h, w, "Subscribe", soapVersion(doc), xmlda.SubscribeResponse{}, err, "")
+			refuseResponse(h, w, "Subscribe", soapVersion(doc), wire.SubscribeResponse{}, err, "")
 			return
 		}
 		if decodeErrs[i] != nil {
 			iv, code := buildItemDecodeFailure(refs[i], clientHandles[i], decodeErrs[i], req.Options)
-			listItems = append(listItems, xmlda.SubscribeItemValue{ItemValue: iv})
+			listItems = append(listItems, wire.SubscribeItemValue{ItemValue: iv})
 			codes = append(codes, code)
 			continue
 		}
@@ -377,16 +378,16 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			iv.Quality = nil
 		}
 		codes = append(codes, iv.ResultID)
-		listItems = append(listItems, xmlda.SubscribeItemValue{
+		listItems = append(listItems, wire.SubscribeItemValue{
 			RevisedSamplingRate: msInt32(itemRes.RevisedSamplingRate),
 			ItemValue:           iv,
 		})
 	}
 
-	resp := xmlda.SubscribeResponse{
+	resp := wire.SubscribeResponse{
 		ServerSubHandle: string(res.Handle),
 		Result:          h.replyBase(oc, req.Options.ClientRequestHandle, req.Options),
-		RItemList: xmlda.SubscribeReplyItemList{
+		RItemList: wire.SubscribeReplyItemList{
 			RevisedSamplingRate: msInt32(listRate),
 			Items:               listItems,
 		},

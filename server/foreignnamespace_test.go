@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -61,7 +62,7 @@ func TestForeignElements_AreNotTheProtocols(t *testing.T) {
 				be := newPropertyHandler(t, namedProperties).backend
 				be.Reader, be.Writer = r, w
 				h := newTestHandler(t, be, Config{}, nil)
-				handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "", true))).ServerSubHandle
+				handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "", true))).ServerSubHandle
 
 				body := opElement(tc.op, tc.attrs, strings.ReplaceAll(tc.inner, "HANDLE", handle))
 				if tc.foreign == "" {
@@ -117,7 +118,7 @@ func TestForeignAttributes_AreNotTheProtocols(t *testing.T) {
 				be := newPropertyHandler(t, namedProperties).backend
 				be.Reader, be.Writer = r, &storingWriter{r: r}
 				h := newTestHandler(t, be, Config{}, nil)
-				handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "", true))).ServerSubHandle
+				handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("A", "", true))).ServerSubHandle
 				raw := readBody(t, postSOAP(t, h, opElement(tc.op, `xmlns:p="`+ns+`" `+strings.ReplaceAll(tc.attrs, "HANDLE", handle), strings.ReplaceAll(tc.inner, "HANDLE", handle))))
 				if own := strings.Contains(raw, tc.own); own != (ns == xmlda.Namespace) {
 					t.Errorf("namespace %q: %s in the reply: %v\n%s", ns, tc.own, own, raw)

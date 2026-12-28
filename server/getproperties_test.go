@@ -8,6 +8,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -36,7 +37,7 @@ func TestHandleGetProperties_ShortBackendResultSlice_NoPanic(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200 (no panic)", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, resp)
+	got := decodeResponse[wire.GetPropertiesResponse](t, resp)
 	if len(got.PropertyLists) != 2 {
 		t.Fatalf("got %d PropertyLists, want 2", len(got.PropertyLists))
 	}
@@ -59,7 +60,7 @@ func TestHandleGetProperties_RoundTrip(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, resp)
+	got := decodeResponse[wire.GetPropertiesResponse](t, resp)
 	if len(got.PropertyLists) != 1 {
 		t.Fatalf("got %d PropertyLists, want 1", len(got.PropertyLists))
 	}
@@ -78,7 +79,7 @@ func TestHandleGetProperties_UnknownItem(t *testing.T) {
 	be := backend.Backend{Status: status, Reader: reader, Properties: props}
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, getPropertiesRequestBody("Unknown")))
+	got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, getPropertiesRequestBody("Unknown")))
 	if got.PropertyLists[0].ResultID != xmlda.ErrUnknownItemName {
 		t.Fatalf("got %+v, want E_UNKNOWNITEMNAME", got.PropertyLists[0].ResultID)
 	}
@@ -105,7 +106,7 @@ func TestHandleGetProperties_ReturnErrorText_DefaultsFalse(t *testing.T) {
 	// therefore (§3.1.9) no Errors entries.
 	body := soapEnvelopeOpen + `<GetProperties xmlns="` + xmlda.Namespace + `" ReturnAllProperties="true">` +
 		`<ItemIDs ItemName="Unknown"/></GetProperties>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, body))
 	if len(got.Errors) != 0 {
 		t.Fatalf("GetProperties without ReturnErrorText produced %d Errors entries; "+
 			"the element's own schema default is false: %+v", len(got.Errors), got.Errors)
@@ -118,7 +119,7 @@ func TestHandleGetProperties_ReturnErrorText_DefaultsFalse(t *testing.T) {
 	// Explicit true turns the list on.
 	bodyTrue := soapEnvelopeOpen + `<GetProperties xmlns="` + xmlda.Namespace + `" ReturnAllProperties="true" ReturnErrorText="true">` +
 		`<ItemIDs ItemName="Unknown"/></GetProperties>` + soapEnvelopeClose
-	gotTrue := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, bodyTrue))
+	gotTrue := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, bodyTrue))
 	if len(gotTrue.Errors) != 1 || gotTrue.Errors[0].Text == "" {
 		t.Fatalf("expected one Errors entry with text when ReturnErrorText=true, got %+v", gotTrue.Errors)
 	}
@@ -147,7 +148,7 @@ func TestHandleGetProperties_UnknownPropertyName_InvalidPID(t *testing.T) {
 		`<ItemIDs ItemName="Item1"/>` +
 		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">totallyUnknownProperty</o:PropertyNames>` +
 		`</GetProperties>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, body))
 
 	if len(got.PropertyLists) != 1 {
 		t.Fatalf("got %d PropertyLists, want 1", len(got.PropertyLists))
@@ -182,7 +183,7 @@ func TestHandleGetProperties_UnknownPropertyName_IgnoredWhenReturnAllProperties(
 		`<ItemIDs ItemName="Item1"/>` +
 		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">totallyUnknownProperty</o:PropertyNames>` +
 		`</GetProperties>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, body))
 
 	if len(got.PropertyLists) != 1 || len(got.PropertyLists[0].Properties) != 1 {
 		t.Fatalf("got %+v, want exactly the one real property, no E_INVALIDPID entry", got.PropertyLists)
@@ -229,7 +230,7 @@ func TestHandleGetProperties_ValuelessPropertyDoesNotFailWholeResponse(t *testin
 		t.Fatalf("got HTTP %d, want 200 — a valueless property must not fault the whole operation.\n%s",
 			resp.StatusCode, body)
 	}
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, resp)
+	got := decodeResponse[wire.GetPropertiesResponse](t, resp)
 	if len(got.PropertyLists) != 1 {
 		t.Fatalf("got %d property lists, want 1", len(got.PropertyLists))
 	}
@@ -239,7 +240,7 @@ func TestHandleGetProperties_ValuelessPropertyDoesNotFailWholeResponse(t *testin
 	}
 	// The readable property keeps its value; the failing one reports its
 	// condition and simply carries no Value element.
-	var readable, failing *xmlda.ItemProperty
+	var readable, failing *wire.ItemProperty
 	for i := range props {
 		switch props[i].Name.Local {
 		case "description":
@@ -278,7 +279,7 @@ func TestHandleGetProperties_EchoesRequestLevelItemPath(t *testing.T) {
 	}}
 	h := newTestHandler(t, be, Config{}, nil)
 
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+	got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, soapEnvelopeOpen+
 		`<GetProperties xmlns="`+xmlda.Namespace+`" ItemPath="Plant/Line1" ReturnAllProperties="true">`+
 		`<ItemIDs ItemName="Item1"/></GetProperties>`+soapEnvelopeClose))
 

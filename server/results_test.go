@@ -12,6 +12,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/subscription"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -32,7 +33,7 @@ func TestHandleGetProperties_PropertyConditionsAppearInErrors(t *testing.T) {
 		Properties: &testProperties{props: map[backend.ItemRef][]backend.Property{{ItemName: "A"}: props}}}
 	h := newTestHandler(t, be, Config{}, nil)
 
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties",
+	got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties",
 		`ReturnAllProperties="true" ReturnErrorText="true"`, `<ItemIDs ItemName="A"/>`)))
 	texts := map[xmlda.ErrorCode]string{}
 	for _, e := range got.Errors {
@@ -89,7 +90,7 @@ func TestHandleWrite_SuccessCodeKeepsValue(t *testing.T) {
 			be := backend.Backend{Status: newTestStatus(), Reader: reader, Writer: outcomeWriter{tc.res}}
 			h := newTestHandler(t, be, Config{}, nil)
 
-			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("A", "int", "1000", true))).RItemList.Items[0]
+			got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("A", "int", "1000", true))).RItemList.Items[0]
 			if got.ResultID != tc.want {
 				t.Errorf("ResultID %v, want %v", got.ResultID, tc.want)
 			}
@@ -103,7 +104,7 @@ func TestHandleWrite_SuccessCodeKeepsValue(t *testing.T) {
 			}
 
 			// Not asked for: still no value, and no quality either.
-			got = decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("A", "int", "1000", false))).RItemList.Items[0]
+			got = decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("A", "int", "1000", false))).RItemList.Items[0]
 			if got.Value != nil || (tc.wantValue && got.Quality != nil) {
 				t.Errorf("ReturnValuesOnReply=false returned Value %v, Quality %v", got.Value, got.Quality)
 			}
@@ -175,7 +176,7 @@ func TestWrongResultCount_FailsEveryItem(t *testing.T) {
 		"Read": {
 			opElement("Read", "", `<ItemList><Items ItemName="A"/><Items `+badName+`/><Items ItemName="B"/></ItemList>`),
 			func(t *testing.T, r *http.Response) (codes []xmlda.ErrorCode) {
-				for _, it := range decodeResponse[xmlda.ReadResponse](t, r).RItemList.Items {
+				for _, it := range decodeResponse[wire.ReadResponse](t, r).RItemList.Items {
 					if it.Value != nil {
 						t.Errorf("a value of unknown origin was delivered: %+v", it)
 					}
@@ -188,7 +189,7 @@ func TestWrongResultCount_FailsEveryItem(t *testing.T) {
 			opElement("Write", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A">`+val+`</Items><Items `+
 				badName+`>`+val+`</Items><Items ItemName="B">`+val+`</Items></ItemList>`),
 			func(t *testing.T, r *http.Response) (codes []xmlda.ErrorCode) {
-				for _, it := range decodeResponse[xmlda.WriteResponse](t, r).RItemList.Items {
+				for _, it := range decodeResponse[wire.WriteResponse](t, r).RItemList.Items {
 					codes = append(codes, it.ResultID)
 				}
 				return codes
@@ -197,7 +198,7 @@ func TestWrongResultCount_FailsEveryItem(t *testing.T) {
 		"GetProperties": {
 			opElement("GetProperties", `ReturnAllProperties="true"`, `<ItemIDs ItemName="A"/><ItemIDs `+badName+`/><ItemIDs ItemName="B"/>`),
 			func(t *testing.T, r *http.Response) (codes []xmlda.ErrorCode) {
-				for _, l := range decodeResponse[xmlda.GetPropertiesResponse](t, r).PropertyLists {
+				for _, l := range decodeResponse[wire.GetPropertiesResponse](t, r).PropertyLists {
 					if len(l.Properties) != 0 {
 						t.Errorf("properties of unknown origin were delivered: %+v", l)
 					}
@@ -319,7 +320,7 @@ func TestInvalidServerState_IsTreatedAsFailed(t *testing.T) {
 		t.Errorf("Read: got %+v, want E_SERVERSTATE", f)
 	}
 	for _, attrs := range []string{"", `LocaleID="en-US"`} {
-		got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, opElement("GetStatus", attrs, "")))
+		got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, opElement("GetStatus", attrs, "")))
 		if got.Result.ServerState != xmlda.ServerStateFailed {
 			t.Errorf("GetStatus %s: ServerState %q, want %q", attrs, got.Result.ServerState, xmlda.ServerStateFailed)
 		}
@@ -332,7 +333,7 @@ func TestInvalidServerState_IsTreatedAsFailed(t *testing.T) {
 	// worth a new line.
 	for _, s := range []xmlda.ServerState{"running", "failed", "noConfig", "suspended", "test", "commFault"} {
 		st.SetState(s)
-		if got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("c"))); got.Result.ServerState != s {
+		if got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("c"))); got.Result.ServerState != s {
 			t.Errorf("state %q was reported as %q", s, got.Result.ServerState)
 		}
 	}
@@ -369,7 +370,7 @@ func TestGetStatus_MissingStartTimeAndVersion(t *testing.T) {
 			}
 			defer func() { _ = h.Shutdown(context.Background()) }()
 			for range 3 {
-				got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("c"))).Status
+				got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("c"))).Status
 				if !got.StartTime.Equal(tc.wantStart) || got.ProductVersion != tc.status.ProductVersion {
 					t.Errorf("StartTime %v, ProductVersion %q; want %v, %q", got.StartTime, got.ProductVersion, tc.wantStart, tc.status.ProductVersion)
 				}
@@ -427,7 +428,7 @@ func TestWrongResultCount_IsReportedAlikeEverywhere(t *testing.T) {
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, clk)
 		h.subs = subscription.NewManager(h.backend, clk, log, nil, subscription.Config{ReapInterval: time.Hour})
 		t.Cleanup(func() { _ = h.subs.Shutdown(context.Background()) })
-		handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "",
+		handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", "",
 			`<ItemList><Items ItemName="A"/><Items ItemName="A"/></ItemList>`))).ServerSubHandle
 		r.read = func(context.Context, int) (int, error) { return 1, nil }
 		for range 3 { // logged when it begins, not on every poll
@@ -475,11 +476,11 @@ func TestProperties_ValueOnlyWithAUsableOutcome(t *testing.T) {
 				{Name: "A", IsItem: true, Ref: &backend.ItemRef{ItemName: "A"}, Properties: props}}}},
 		}, Config{}, nil)
 		const all = `ReturnAllProperties="true" ReturnPropertyValues="true"`
-		got := map[string][]xmlda.ItemProperty{}
-		for _, l := range decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", all, `<ItemIDs ItemName="A"/>`))).PropertyLists {
+		got := map[string][]wire.ItemProperty{}
+		for _, l := range decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", all, `<ItemIDs ItemName="A"/>`))).PropertyLists {
 			got["GetProperties"] = l.Properties
 		}
-		for _, e := range decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(all))).Elements {
+		for _, e := range decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(all))).Elements {
 			got["Browse"] = e.Properties
 		}
 		for _, op := range []string{"GetProperties", "Browse"} {

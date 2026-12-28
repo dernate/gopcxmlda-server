@@ -6,6 +6,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -18,7 +19,7 @@ func TestHandleGetStatus_RoundTrip(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.GetStatusResponse](t, resp)
+	got := decodeResponse[wire.GetStatusResponse](t, resp)
 	if got.Result.ClientRequestHandle != "CRH1" {
 		t.Fatalf("got ClientRequestHandle=%q, want CRH1", got.Result.ClientRequestHandle)
 	}
@@ -40,8 +41,8 @@ func TestHandleGetStatus_StartTimeConstantAcrossCalls(t *testing.T) {
 	be, _, _ := newMinimalBackend()
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	got1 := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("CRH1")))
-	got2 := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("CRH2")))
+	got1 := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("CRH1")))
+	got2 := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("CRH2")))
 	if !got1.Status.StartTime.Equal(got2.Status.StartTime) {
 		t.Fatalf("StartTime changed across calls: %v vs %v", got1.Status.StartTime, got2.Status.StartTime)
 	}
@@ -63,7 +64,7 @@ func TestHandleGetStatus_LocaleRequested_RefetchesWithRevisedLocale(t *testing.T
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	body := soapEnvelopeOpen + `<GetStatus xmlns="` + xmlda.Namespace + `" LocaleID="de-DE"/>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, body))
 
 	if got.Result.RevisedLocaleID != "de-DE" {
 		t.Fatalf("got RevisedLocaleID=%q, want de-DE", got.Result.RevisedLocaleID)
@@ -92,7 +93,7 @@ func TestHandleGetStatus_UnsupportedLocale_RefetchesWithFallback(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	body := soapEnvelopeOpen + `<GetStatus xmlns="` + xmlda.Namespace + `" LocaleID="fr-FR"/>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, body))
 
 	if got.Result.RevisedLocaleID != "en-US" {
 		t.Fatalf("got RevisedLocaleID=%q, want the fallback en-US", got.Result.RevisedLocaleID)
@@ -115,7 +116,7 @@ func TestHandleGetStatus_NoLocaleRequested_NoRefetch(t *testing.T) {
 	status.SetLocales([]string{"en-US", "de-DE"})
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("CRH1")))
+	got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("CRH1")))
 	if got.Result.RevisedLocaleID != "en-US" {
 		t.Fatalf("got RevisedLocaleID=%q, want the default en-US", got.Result.RevisedLocaleID)
 	}
@@ -131,7 +132,7 @@ func TestHandleGetStatus_PassesVendorInfoOn(t *testing.T) {
 		StatusInfo: "all well", VendorInfo: "ACME <OPC>", SupportedLocaleIDs: []string{"en-US", "de-DE"}}
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: newTestReader()}, Config{}, nil)
 	for _, attrs := range []string{"", `LocaleID="de-DE"`} {
-		got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, opElement("GetStatus", attrs, ""))).Status
+		got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, opElement("GetStatus", attrs, ""))).Status
 		if got.VendorInfo != st.VendorInfo || got.StatusInfo != st.StatusInfo {
 			t.Errorf("%q: got VendorInfo %q and StatusInfo %q", attrs, got.VendorInfo, got.StatusInfo)
 		}

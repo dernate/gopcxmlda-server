@@ -10,6 +10,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -22,8 +23,8 @@ const (
 	writeNotStarted     = "The items were not written."
 )
 
-func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
-	var env soap.Envelope[xmlda.WriteRequest]
+func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
+	var env soap.Envelope[wire.WriteRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Write", "parse")
 		writeFault(w, soapVersion(doc), h.requestDecodeFault("Write", err))
@@ -83,7 +84,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		// the wrong (usually unknown) item. Write carries no
 		// request-level Params element, so the list is the outermost
 		// level here.
-		p := xmlda.MergeItemParams(req.ItemList.Params, xmlda.ItemParams{ItemPath: it.ItemPath})
+		p := wire.MergeItemParams(req.ItemList.Params, wire.ItemParams{ItemPath: it.ItemPath})
 		ref := backend.ItemRef{ItemName: it.ItemName}
 		if p.ItemPath != nil {
 			ref.ItemPath = *p.ItemPath
@@ -121,8 +122,8 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 			// it to fix the wrong thing.
 			if err := req.ItemList.Items[i].DecodeErr; err != nil {
 				results[i] = backend.Result[backend.WriteOutcome]{
-					ResultID:       xmlda.ItemResultIDFor(err),
-					DiagnosticInfo: xmlda.ItemDiagnosticFor(err),
+					ResultID:       wire.ItemResultIDFor(err),
+					DiagnosticInfo: wire.ItemDiagnosticFor(err),
 				}
 				continue
 			}
@@ -144,8 +145,8 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 			// item rather than the whole Write.
 			if it.DecodeErr != nil {
 				results[i] = backend.Result[backend.WriteOutcome]{
-					ResultID:       xmlda.ItemResultIDFor(it.DecodeErr),
-					DiagnosticInfo: xmlda.ItemDiagnosticFor(it.DecodeErr),
+					ResultID:       wire.ItemResultIDFor(it.DecodeErr),
+					DiagnosticInfo: wire.ItemDiagnosticFor(it.DecodeErr),
 				}
 				continue
 			}
@@ -263,7 +264,7 @@ func (h *Handler) writeRecovered(ctx context.Context, items []backend.WriteReque
 type writeReply struct {
 	h    *Handler
 	oc   opContext
-	req  *xmlda.WriteRequest
+	req  *wire.WriteRequest
 	refs []backend.ItemRef
 	// results and values belong to the request's items by position; values
 	// is nil if none were asked for.
@@ -280,8 +281,8 @@ type writeReply struct {
 }
 
 // response builds the response from what r holds.
-func (r writeReply) response() xmlda.WriteResponse {
-	items := make([]xmlda.ItemValue, len(r.results))
+func (r writeReply) response() wire.WriteResponse {
+	items := make([]wire.ItemValue, len(r.results))
 	codes := make([]xmlda.ErrorCode, len(r.results))
 	for i, res := range r.results {
 		var v writtenValue
@@ -337,9 +338,9 @@ func (r writeReply) response() xmlda.WriteResponse {
 			return plain(c)
 		}
 	}
-	resp := xmlda.WriteResponse{
+	resp := wire.WriteResponse{
 		Result:    r.h.replyBase(r.oc, r.req.Options.ClientRequestHandle, r.req.Options),
-		RItemList: xmlda.ItemValueList{Items: items},
+		RItemList: wire.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, textOf),
 	}
 	return resp
@@ -353,7 +354,7 @@ func (r writeReply) response() xmlda.WriteResponse {
 // client would write them again.
 func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 	h := r.h
-	var resp xmlda.WriteResponse
+	var resp wire.WriteResponse
 	var out *limitedBuffer
 	err := r.valuesErr
 	if err == nil {
@@ -394,7 +395,7 @@ func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 			out, err = encodeResponse(h, w, version, resp)
 		}
 	}
-	for _, reduce := range []func(*xmlda.WriteResponse){dropTexts, dropQualities, h.dropLongCodes} {
+	for _, reduce := range []func(*wire.WriteResponse){dropTexts, dropQualities, h.dropLongCodes} {
 		if err == nil {
 			break
 		}
@@ -416,7 +417,7 @@ func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 
 // dropTexts removes the texts, which have no bound. A DiagnosticInfo that was
 // asked for stays, as the "blank string" of §3.1.6 (p.34).
-func dropTexts(resp *xmlda.WriteResponse) {
+func dropTexts(resp *wire.WriteResponse) {
 	resp.Errors = nil
 	for i := range resp.RItemList.Items {
 		if d := &resp.RItemList.Items[i].DiagnosticInfo; *d != nil {
@@ -428,7 +429,7 @@ func dropTexts(resp *xmlda.WriteResponse) {
 // dropQualities leaves each item with its ResultID, like the reply to a Write
 // that asks for no values. The "bad" of a failed item repeats what its code
 // says, and takes three times the space.
-func dropQualities(resp *xmlda.WriteResponse) {
+func dropQualities(resp *wire.WriteResponse) {
 	for i := range resp.RItemList.Items {
 		iv := &resp.RItemList.Items[i]
 		iv.Value, iv.Quality, iv.Timestamp = nil, nil, nil
@@ -441,7 +442,7 @@ var longestCode = xmlda.ErrUnknownItemName
 
 // dropLongCodes replaces codes there may be no room for, the vendor's above
 // all, by what they say about the write: E_FAIL or nothing.
-func (h *Handler) dropLongCodes(resp *xmlda.WriteResponse) {
+func (h *Handler) dropLongCodes(resp *wire.WriteResponse) {
 	replaced := 0
 	for i := range resp.RItemList.Items {
 		id := &resp.RItemList.Items[i].ResultID

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -43,18 +44,18 @@ func newPropertyHandler(t *testing.T, answer func(all bool, names []xmlda.QName)
 
 // propertiesOf asks for item A's properties, with values and texts, in both
 // ways there are, and returns them with the codes in Errors.
-func propertiesOf(t *testing.T, h *Handler, attrs, names string) map[string][]xmlda.ItemProperty {
+func propertiesOf(t *testing.T, h *Handler, attrs, names string) map[string][]wire.ItemProperty {
 	t.Helper()
 	attrs = `ReturnPropertyValues="true" ReturnErrorText="true" ` + attrs
-	gp := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", attrs, `<ItemIDs ItemName="A"/>`+names)))
-	br := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, opElement("Browse", attrs, names)))
+	gp := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", attrs, `<ItemIDs ItemName="A"/>`+names)))
+	br := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, opElement("Browse", attrs, names)))
 	if len(br.Elements[1].Properties) != 0 {
 		t.Errorf("a branch that is no item has the properties %+v", br.Elements[1].Properties)
 	}
-	out := map[string][]xmlda.ItemProperty{"GetProperties": gp.PropertyLists[0].Properties, "Browse": br.Elements[0].Properties}
-	for op, errs := range map[string]xmlda.Errors{"GetProperties": gp.Errors, "Browse": br.Errors} {
+	out := map[string][]wire.ItemProperty{"GetProperties": gp.PropertyLists[0].Properties, "Browse": br.Elements[0].Properties}
+	for op, errs := range map[string]wire.Errors{"GetProperties": gp.Errors, "Browse": br.Errors} {
 		for _, p := range out[op] {
-			if !p.ResultID.IsZero() && !slices.ContainsFunc(errs, func(e xmlda.OPCError) bool { return e.ID == p.ResultID && e.Text != "" }) {
+			if !p.ResultID.IsZero() && !slices.ContainsFunc(errs, func(e wire.OPCError) bool { return e.ID == p.ResultID && e.Text != "" }) {
 				t.Errorf("%s: no text for the ResultID %v of %v", op, p.ResultID, p.Name)
 			}
 		}
@@ -65,7 +66,7 @@ func propertiesOf(t *testing.T, h *Handler, attrs, names string) map[string][]xm
 // describe shows properties as a client reads them. One without a namespace
 // has the OPC one then, the default namespace of the reply; Name="nope"
 // still is what the client sent.
-func describe(props []xmlda.ItemProperty) string {
+func describe(props []wire.ItemProperty) string {
 	var sb strings.Builder
 	for _, p := range props {
 		sb.WriteString(p.Name.String() + "=" + p.ResultID.Local)
@@ -113,11 +114,11 @@ func TestPropertyNames_NoDefaultNamespace(t *testing.T) {
 	h := newPropertyHandler(t, namedProperties)
 	want := "{" + xmlda.Namespace + "}description= {" + xmlda.Namespace + "}nope=E_INVALIDPID"
 	const names = `<n:PropertyNames> description </n:PropertyNames><n:PropertyNames>nope</n:PropertyNames>`
-	gp := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<n:GetProperties xmlns:n="`+xmlda.Namespace+`"><n:ItemIDs ItemName="A"/>`+names+`</n:GetProperties>`+soapEnvelopeClose))
+	gp := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<n:GetProperties xmlns:n="`+xmlda.Namespace+`"><n:ItemIDs ItemName="A"/>`+names+`</n:GetProperties>`+soapEnvelopeClose))
 	if got := describe(gp.PropertyLists[0].Properties); got != want {
 		t.Errorf("GetProperties: got %s, want %s", got, want)
 	}
-	br := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<n:Browse xmlns:n="`+xmlda.Namespace+`">`+names+`</n:Browse>`+soapEnvelopeClose))
+	br := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<n:Browse xmlns:n="`+xmlda.Namespace+`">`+names+`</n:Browse>`+soapEnvelopeClose))
 	if got := describe(br.Elements[0].Properties); got != want {
 		t.Errorf("Browse: got %s, want %s", got, want)
 	}

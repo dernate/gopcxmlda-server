@@ -11,6 +11,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -41,10 +42,10 @@ func (r *failableReader) Read(ctx context.Context, items []backend.ReadRequestIt
 
 // refresh posts one SubscriptionPolledRefresh without HoldTime and returns
 // both the raw reply and its decoded form.
-func refresh(t *testing.T, h *Handler, handle string, returnAllItems bool) (string, *xmlda.SubscriptionPolledRefreshResponse) {
+func refresh(t *testing.T, h *Handler, handle string, returnAllItems bool) (string, *wire.SubscriptionPolledRefreshResponse) {
 	t.Helper()
 	raw := readBody(t, postSOAP(t, h, polledRefreshRequestBody(handle, "", 0, returnAllItems)))
-	return raw, decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+	return raw, decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)
 }
 
 // TestHandlePolledRefresh_FailedPollIsReported: a poll whose Reader.Read
@@ -70,9 +71,9 @@ func TestHandlePolledRefresh_FailedPollIsReported(t *testing.T) {
 			r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(7))
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 				Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, fake)
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
+			sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 
-			assertFailed := func(raw string, got *xmlda.SubscriptionPolledRefreshResponse) {
+			assertFailed := func(raw string, got *wire.SubscriptionPolledRefreshResponse) {
 				t.Helper()
 				if len(got.RItemList) != 1 || len(got.RItemList[0].Items) != 1 {
 					t.Fatalf("want exactly one reported item, got %s", raw)
@@ -135,7 +136,7 @@ func TestHandlePolledRefresh_OverflowMarksTheAffectedItem(t *testing.T) {
 	r.Set(quiet, xmlda.NewInt32(0))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 		Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxBufferedSamplesPerItem: 3}, fake)
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, soapEnvelopeOpen+
 		`<Subscribe xmlns="`+xmlda.Namespace+`" ReturnValuesOnReply="true" SubscriptionPingRate="0">`+
 		`<ItemList EnableBuffering="true"><Items ItemName="Busy" ClientItemHandle="busy"/>`+
 		`<Items ItemName="Quiet" ClientItemHandle="quiet"/></ItemList></Subscribe>`+soapEnvelopeClose))
@@ -208,7 +209,7 @@ func TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality(t *testing.T) {
 	for _, returnValues := range []bool{false, true} {
 		raw := readBody(t, postSOAP(t, h, strings.Replace(subscribeRequestBody("Item1", "c", returnValues),
 			"<Items ", `<Items RequestedSamplingRate="1000" `, 1)))
-		got := decodeResponseFrom[xmlda.SubscribeResponse](t, raw)
+		got := decodeResponseFrom[wire.SubscribeResponse](t, raw)
 		if len(got.RItemList.Items) != 1 {
 			t.Fatalf("got %d items, want 1: %s", len(got.RItemList.Items), raw)
 		}
@@ -268,7 +269,7 @@ func TestHandleSubscribe_ImpossibleReqTypeRejectsTheItem(t *testing.T) {
 				raw := readBody(t, postSOAP(t, h, soapEnvelopeOpen+`<Subscribe xmlns="`+xmlda.Namespace+
 					`" xmlns:xsd="`+xmlda.XSDNamespace+`" ReturnValuesOnReply="`+returnValues+`"><ItemList>`+
 					tc.items+`</ItemList></Subscribe>`+soapEnvelopeClose))
-				got := decodeResponseFrom[xmlda.SubscribeResponse](t, raw)
+				got := decodeResponseFrom[wire.SubscribeResponse](t, raw)
 
 				reported := map[string]xmlda.ErrorCode{}
 				for _, it := range got.RItemList.Items {
@@ -311,7 +312,7 @@ func TestHandleSubscribe_UntypedNilDoesNotDecideReqType(t *testing.T) {
 	ref := backend.ItemRef{ItemName: "Item1"}
 	r.Set(ref, xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"}))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, fake)
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Subscribe xmlns="`+xmlda.Namespace+
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Subscribe xmlns="`+xmlda.Namespace+
 		`" xmlns:xsd="`+xmlda.XSDNamespace+`" ReturnValuesOnReply="true"><ItemList>`+
 		`<Items ItemName="Item1" ClientItemHandle="c" ReqType="xsd:int" RequestedSamplingRate="1000"/></ItemList></Subscribe>`+soapEnvelopeClose))
 	if sub.ServerSubHandle == "" || len(sub.RItemList.Items) != 1 || !sub.RItemList.Items[0].ItemValue.ResultID.IsZero() {
@@ -347,10 +348,10 @@ func TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry(t *testing.T) {
 	be, _, r := newMinimalBackend()
 	r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{ReapInterval: time.Hour}, nil)
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
 
-	post := func(options, handles string) *xmlda.SubscriptionPolledRefreshResponse {
-		return decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+	post := func(options, handles string) *wire.SubscriptionPolledRefreshResponse {
+		return decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, soapEnvelopeOpen+
 			`<SubscriptionPolledRefresh xmlns="`+xmlda.Namespace+`" WaitTime="0">`+options+handles+
 			`</SubscriptionPolledRefresh>`+soapEnvelopeClose))
 	}
@@ -393,7 +394,7 @@ func TestHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
 		r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 		h := newTestHandler(t, backend.Backend{Status: st, Reader: r},
 			Config{ReapInterval: time.Hour, StatusCacheTTL: time.Millisecond}, nil)
-		sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
+		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
 
 		hold := time.Now().Add(300 * time.Millisecond).UTC().Format(time.RFC3339Nano)
 		time.AfterFunc(100*time.Millisecond, func() {
@@ -401,7 +402,7 @@ func TestHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
 			st.gate.Set(hang)
 		})
 		start := time.Now()
-		got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t,
+		got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t,
 			postSOAP(t, h, polledRefreshRequestBody(sub.ServerSubHandle, hold, 0, true)))
 		want := xmlda.ServerStateCommFault
 		if hang {
@@ -442,16 +443,16 @@ func TestSubscribe_InitialConditionIsKept(t *testing.T) {
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, fake)
 	const options = `<Options ReturnDiagnosticInfo="true"/>`
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 		options+`<ItemList><Items ItemName="A"/></ItemList>`)))
-	poll := func(all string) *xmlda.SubscriptionPolledRefreshResponse {
-		return decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, opElement("SubscriptionPolledRefresh",
+	poll := func(all string) *wire.SubscriptionPolledRefreshResponse {
+		return decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, opElement("SubscriptionPolledRefresh",
 			`ReturnAllItems="`+all+`"`, options+`<ServerSubHandles>`+sub.ServerSubHandle+`</ServerSubHandles>`)))
 	}
 
 	inReply := sub.RItemList.Items[0].ItemValue
 	inRefresh := poll("true").RItemList[0].Items[0]
-	for what, iv := range map[string]xmlda.ItemValue{"Subscribe": inReply, "refresh": inRefresh} {
+	for what, iv := range map[string]wire.ItemValue{"Subscribe": inReply, "refresh": inRefresh} {
 		if iv.ResultID != vendorSuccess || iv.DiagnosticInfo == nil || *iv.DiagnosticInfo != "simulated" || iv.Value == nil {
 			t.Errorf("%s reports %+v, want the value with S_VENDOR and its diagnostic text", what, iv)
 		}

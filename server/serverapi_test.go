@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -98,7 +99,7 @@ func TestServer_TLS(t *testing.T) {
 	if resp.ProtoMajor != 1 {
 		t.Errorf("served over %s, want HTTP/1.1", resp.Proto)
 	}
-	handle := decodeResponseBody[xmlda.SubscribeResponse](t, resp).ServerSubHandle
+	handle := decodeResponseBody[wire.SubscribeResponse](t, resp).ServerSubHandle
 
 	type answer struct {
 		status int

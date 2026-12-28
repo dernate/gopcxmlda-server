@@ -11,6 +11,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/quality"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -48,7 +49,7 @@ func valueIsSent(sample backend.ItemSample) bool {
 //
 // The caller must take the item's result code from the returned ItemValue,
 // not from resultID, when it assembles the response's Errors list.
-func (r *replyValues) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
+func (r *replyValues) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts wire.RequestOptions) wire.ItemValue {
 	h := r.h
 	h.noteCode(resultID)
 	// A Value that was never constructed is not an error here:
@@ -62,7 +63,7 @@ func (r *replyValues) buildItemValue(ref backend.ItemRef, clientItemHandle strin
 			h.logItemProblem(h.log.Error, "item "+what, subjectOf(ref), "the backend's "+what+" for an item cannot be encoded; reporting E_FAIL for the item",
 				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrFail
-			reason := "the server's " + what + " cannot be represented: " + xmlda.ClientErrorText(err)
+			reason := "the server's " + what + " cannot be represented: " + wire.ClientErrorText(err)
 			if diagnosticInfo != "" {
 				reason = diagnosticInfo + "; " + reason
 			}
@@ -87,7 +88,7 @@ func (r *replyValues) unencodable(sample *backend.ItemSample) (what string, err 
 // sendableItemValue is buildItemValue for a sample without anything
 // unencodable. It tells the operator what a client does not get as the
 // backend supplied it.
-func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
+func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts wire.RequestOptions) wire.ItemValue {
 	if haveSample && !sample.Value.IsValid() && !sample.Quality.IsBad() {
 		// "Good" would claim that there is a value (§3.1.5, p.32), and it is
 		// what a sample that was left empty says.
@@ -125,8 +126,8 @@ func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string
 // identically (docs/architecture/data-flow.md). haveSample is false when
 // the backend produced no sample at all for this item (e.g. the item is
 // write-only, or the whole item was invalid).
-func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
-	iv := xmlda.ItemValue{
+func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts wire.RequestOptions) wire.ItemValue {
+	iv := wire.ItemValue{
 		ClientItemHandle: clientItemHandle,
 		ResultID:         resultID,
 	}
@@ -194,11 +195,11 @@ func buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend
 //
 // It exists so Read, Write and Subscribe all report a malformed item the
 // same way, and so that one malformed item costs the client that item
-// rather than the whole request (xmlda.ItemDecodeError).
-func buildItemDecodeFailure(ref backend.ItemRef, clientItemHandle string, decodeErr error, opts xmlda.RequestOptions) (xmlda.ItemValue, xmlda.ErrorCode) {
-	code := xmlda.ItemResultIDFor(decodeErr)
+// rather than the whole request (wire.ItemDecodeError).
+func buildItemDecodeFailure(ref backend.ItemRef, clientItemHandle string, decodeErr error, opts wire.RequestOptions) (wire.ItemValue, xmlda.ErrorCode) {
+	code := wire.ItemResultIDFor(decodeErr)
 	iv := buildItemValue(ref, clientItemHandle, backend.ItemSample{}, false, code,
-		xmlda.ItemDiagnosticFor(decodeErr), opts)
+		wire.ItemDiagnosticFor(decodeErr), opts)
 	return iv, code
 }
 
@@ -211,7 +212,7 @@ func buildItemDecodeFailure(ref backend.ItemRef, clientItemHandle string, decode
 // the server actually resolved for this request — the same locale it
 // reports in ReplyBase.RevisedLocaleID. Answering "de-DE" there and then
 // sending English text is the contradiction §2.6 asks servers to avoid.
-func (h *Handler) errorTextFunc(opts xmlda.RequestOptions, oc opContext) func(xmlda.ErrorCode) string {
+func (h *Handler) errorTextFunc(opts wire.RequestOptions, oc opContext) func(xmlda.ErrorCode) string {
 	if !opts.ReturnErrorTextOrDefault() {
 		// nil, not a function returning "": §3.1.9 states "For each
 		// OPCError there will be a Text element", so an OPCError without
@@ -235,11 +236,11 @@ func boolPtr(b bool) *bool { return &b }
 // empty one when the client switched the error text off — see
 // errorTextFunc for why "no text" means "no entry" rather than "an entry
 // without text".
-func buildErrors(codes []xmlda.ErrorCode, textOf func(xmlda.ErrorCode) string) xmlda.Errors {
+func buildErrors(codes []xmlda.ErrorCode, textOf func(xmlda.ErrorCode) string) wire.Errors {
 	if textOf == nil {
 		return nil
 	}
-	return xmlda.DedupeErrors(codes, textOf)
+	return wire.DedupeErrors(codes, textOf)
 }
 
 // msToDuration converts a millisecond count from the wire to a Duration,

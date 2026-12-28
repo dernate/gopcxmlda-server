@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -86,7 +87,7 @@ func TestHandleWrite_ReadsTheItemsBack(t *testing.T) {
 			writeItem("A", intValue)+writeItem("refused", intValue)+writeItem("B", intValue)+`</ItemList>`)
 	}
 
-	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, body("true", diagOptions))).RItemList.Items
+	got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, body("true", diagOptions))).RItemList.Items
 	if !slices.Equal(order, []string{"write", "read"}) {
 		t.Fatalf("backend calls %v, want one Write and then one Read", order)
 	}
@@ -112,7 +113,7 @@ func TestHandleWrite_ReadsTheItemsBack(t *testing.T) {
 	}
 
 	// "Timestamp is only present if ReturnItemTime was True" (p.54).
-	for _, iv := range decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, body("true", ""))).RItemList.Items {
+	for _, iv := range decodeResponse[wire.WriteResponse](t, postSOAP(t, h, body("true", ""))).RItemList.Items {
 		if iv.Timestamp != nil {
 			t.Errorf("%s: a Timestamp that was not asked for", iv.ClientItemHandle)
 		}
@@ -147,7 +148,7 @@ func TestHandleWrite_CompleteOutcomeNeedsNoRead(t *testing.T) {
 					return readResults{{Value: backend.ItemSample{Value: v, Quality: q, Timestamp: ts}}}, nil
 				})}
 			h := newTestHandler(t, be, Config{}, nil)
-			iv := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("true", diagOptions,
+			iv := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("true", diagOptions,
 				writeItem("A", `<Value xsi:type="xsd:int">1000</Value>`)))).RItemList.Items[0]
 			if reads != tc.reads {
 				t.Errorf("%d reads, want %d", reads, tc.reads)
@@ -191,7 +192,7 @@ func TestHandleWrite_ReadBackProblemIsNotAWriteFailure(t *testing.T) {
 		} {
 			t.Run(name+"/"+code, func(t *testing.T) {
 				h, log := newLoggedHandler(t, backend.Backend{Status: newTestStatus(), Reader: tc.read, Writer: outcomeWriter{res}})
-				got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("true", diagOptions, writeItem("A", intValue))))
+				got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("true", diagOptions, writeItem("A", intValue))))
 				iv := got.RItemList.Items[0]
 				want := xmlda.ErrorCode{}
 				if code == "clamped" {
@@ -235,7 +236,7 @@ func TestHandleWrite_ReturnedTypeIsTheWrittenOne(t *testing.T) {
 			r := newTestReader()
 			r.Set(backend.ItemRef{ItemName: "A"}, tc.has)
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r, Writer: echoWriter{}}, Config{}, nil)
-			iv := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("true", "", writeItem("A", tc.written)))).RItemList.Items[0]
+			iv := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("true", "", writeItem("A", tc.written)))).RItemList.Items[0]
 			if !iv.ResultID.IsZero() || iv.Value == nil || !iv.Value.Equal(tc.want) {
 				t.Errorf("ResultID %v, Value %v; want none and %v", iv.ResultID, iv.Value, tc.want)
 			}
@@ -272,7 +273,7 @@ func TestHandleWrite_ResponseTooLarge(t *testing.T) {
 
 	t.Run("values", func(t *testing.T) {
 		resp, log, metrics := run(t, echoWriter{}, writeBody("true", diagOptions, writeItem("A", intValue)))
-		iv := decodeResponse[xmlda.WriteResponse](t, resp).RItemList.Items[0]
+		iv := decodeResponse[wire.WriteResponse](t, resp).RItemList.Items[0]
 		if !iv.ResultID.IsZero() || iv.Value != nil || iv.Quality == nil || !iv.Quality.IsBad() ||
 			!strings.Contains(deref(iv.DiagnosticInfo), "too large") {
 			t.Errorf("got %+v, want a successful write without a value, and why", iv)
@@ -285,7 +286,7 @@ func TestHandleWrite_ResponseTooLarge(t *testing.T) {
 	t.Run("diagnostics", func(t *testing.T) {
 		resp, log, _ := run(t, outcomeWriter{backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrReadOnly, DiagnosticInfo: big}},
 			writeBody("false", diagOptions, writeItem("A", intValue)))
-		if iv := decodeResponse[xmlda.WriteResponse](t, resp).RItemList.Items[0]; iv.ResultID != xmlda.ErrReadOnly || deref(iv.DiagnosticInfo) != "" {
+		if iv := decodeResponse[wire.WriteResponse](t, resp).RItemList.Items[0]; iv.ResultID != xmlda.ErrReadOnly || deref(iv.DiagnosticInfo) != "" {
 			t.Errorf("got %+v, want E_READONLY and a blank DiagnosticInfo", iv)
 		}
 		logsLimit(t, log)
@@ -340,7 +341,7 @@ func TestWriteOnlyItem(t *testing.T) {
 	items := func(content string) string {
 		return writeItem("plain", content) + writeItem("typed", content) + writeItem("value", content)
 	}
-	check := func(op, raw string, got []xmlda.ItemValue, errs xmlda.Errors) {
+	check := func(op, raw string, got []wire.ItemValue, errs wire.Errors) {
 		t.Helper()
 		for _, iv := range got {
 			if iv.ResultID != xmlda.ErrWriteOnly || iv.Value != nil || iv.Quality == nil || !iv.Quality.IsBad() {
@@ -355,11 +356,11 @@ func TestWriteOnlyItem(t *testing.T) {
 		}
 	}
 	raw := readBody(t, postSOAP(t, h, opElement("Read", "", `<ItemList>`+items("")+`</ItemList>`)))
-	read := decodeResponseFrom[xmlda.ReadResponse](t, raw)
+	read := decodeResponseFrom[wire.ReadResponse](t, raw)
 	check("Read", raw, read.RItemList.Items, read.Errors)
 
 	raw = readBody(t, postSOAP(t, h, writeBody("true", diagOptions, items(intValue))))
-	write := decodeResponseFrom[xmlda.WriteResponse](t, raw)
+	write := decodeResponseFrom[wire.WriteResponse](t, raw)
 	check("Write", raw, write.RItemList.Items, write.Errors)
 	if written != 3 {
 		t.Errorf("%d items written, want 3", written)
@@ -437,7 +438,7 @@ func TestHandleWrite_SizeLimitIsSettledBeforeWriting(t *testing.T) {
 				if len(raw) > limit {
 					t.Fatalf("%d items: %d bytes", n, len(raw))
 				}
-				items := decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items
+				items := decodeResponseFrom[wire.WriteResponse](t, raw).RItemList.Items
 				if len(items) != n {
 					t.Fatalf("%d items written and %d reported", n, len(items))
 				}
@@ -491,7 +492,7 @@ func TestHandleWrite_ReadBackIsReportedAsRead(t *testing.T) {
 				Reader: funcReader(func(context.Context, []backend.ReadRequestItem) (readResults, error) {
 					return readResults{{ResultID: vendorSuccess, Value: goodSample(xmlda.NewInt32(3))}, {Value: goodSample(null)}}, nil
 				})}
-			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil),
+			got := decodeResponse[wire.WriteResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil),
 				writeBody("true", "", writeItem("A", intValue)+writeItem("null", intValue)))).RItemList.Items
 			if iv := itemByHandle(t, got, "A"); iv.ResultID != tc.want || iv.Value == nil || !iv.Value.Equal(xmlda.NewInt32(3)) {
 				t.Errorf("got %+v, want %v with the value", iv, tc.want)
@@ -511,7 +512,7 @@ func TestWriteOnlyItem_UnencodableType(t *testing.T) {
 			{ResultID: xmlda.ErrWriteOnly, Value: backend.ItemSample{Value: xmlda.NewNil(xmlda.QName{Space: "urn:x", Local: "a b<"})}}}, nil
 	})}
 	raw := readBody(t, postSOAP(t, newTestHandler(t, be, Config{}, nil), readRequestBody([]string{"fine", "write-only"})))
-	got := decodeResponseFrom[xmlda.ReadResponse](t, raw).RItemList.Items
+	got := decodeResponseFrom[wire.ReadResponse](t, raw).RItemList.Items
 	if len(got) != 2 || got[0].Value == nil || got[1].ResultID != xmlda.ErrWriteOnly || strings.Contains(raw, "a b") {
 		t.Errorf("got %s, want the value, and E_WRITEONLY without the type", raw)
 	}
@@ -539,7 +540,7 @@ func TestHandleWrite_LongTextsAreDropped(t *testing.T) {
 	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: outcomeWriter{backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrRange}}}
 	h := newTestHandler(t, be, Config{MaxResponseBytes: 10_000,
 		ErrorText: func(xmlda.ErrorCode, string) string { return strings.Repeat("t", 20_000) }}, nil)
-	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false", "", writeItem("A", intValue))))
+	got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("false", "", writeItem("A", intValue))))
 	iv := got.RItemList.Items[0]
 	if iv.ResultID != xmlda.ErrRange || iv.Quality == nil || !iv.Quality.IsBad() || len(got.Errors) != 0 {
 		t.Errorf("got %+v, Errors %d; want E_RANGE with bad quality, and no Errors", iv, len(got.Errors))

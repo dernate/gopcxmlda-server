@@ -9,6 +9,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -61,7 +62,7 @@ func TestHandleSubscribe_SamplingRateZeroIsTheFastest(t *testing.T) {
 			ref := backend.ItemRef{ItemName: "A"}
 			r.Set(ref, xmlda.NewInt32(1))
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{DefaultSamplingRate: def, MinSamplingRate: -1}, nil)
-			got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+			got := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 				`<ItemList `+tc.list+`><Items ItemName="A" `+tc.item+`/></ItemList>`)))
 			it := got.RItemList.Items[0]
 			if it.RevisedSamplingRate != tc.rate || it.ItemValue.ResultID != tc.code {
@@ -104,7 +105,7 @@ func TestHandleSubscribe_MinSamplingRate(t *testing.T) {
 			r := &cycleReader{testReader: newTestReader(), cycle: tc.cycle}
 			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, tc.cfg, nil)
-			got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+			got := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 				`<ItemList><Items ItemName="A" RequestedSamplingRate="`+tc.request+`"/></ItemList>`)))
 			it := got.RItemList.Items[0]
 			if it.RevisedSamplingRate != tc.rate || it.ItemValue.ResultID != tc.code {
@@ -146,7 +147,7 @@ func TestHandleSubscribe_ListSamplingRate(t *testing.T) {
 				if tc.list != "" {
 					list = `RequestedSamplingRate="` + tc.list + `"`
 				}
-				got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
+				got := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
 					`ReturnValuesOnReply="`+returned+`"`, `<ItemList `+list+`>`+tc.items+`</ItemList>`)))
 				if got.RItemList.RevisedSamplingRate != tc.want {
 					t.Errorf("ReturnValuesOnReply=%s: the list's rate is %d, want %d", returned, got.RItemList.RevisedSamplingRate, tc.want)
@@ -171,7 +172,7 @@ func TestHandleSubscribe_RevisedRateIsTheRealOne(t *testing.T) {
 		})
 		count := func() int { mu.Lock(); defer mu.Unlock(); return reads }
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour, MinSamplingRate: min}, clk)
-		got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+		got := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 			`<ItemList><Items ItemName="A" RequestedSamplingRate="0"/></ItemList>`)))
 		if it := got.RItemList.Items[0]; it.RevisedSamplingRate != want || got.RItemList.RevisedSamplingRate != want || !it.ItemValue.ResultID.IsZero() {
 			t.Errorf("MinSamplingRate %v: rate %d, %d for the list, and %v; want %d", min, it.RevisedSamplingRate, got.RItemList.RevisedSamplingRate, it.ItemValue.ResultID, want)

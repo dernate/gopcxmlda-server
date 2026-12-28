@@ -5,6 +5,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -21,7 +22,7 @@ func TestBlankAttributes_KeepTheDefaults(t *testing.T) {
 		return soapEnvelopeOpen + `<` + op + ` xmlns="` + xmlda.Namespace + `" ` + attrs + `>` + inner + `</` + op + `>` + soapEnvelopeClose
 	}
 
-	read := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, request("Read", "",
+	read := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, request("Read", "",
 		`<Options ReturnErrorText="" ReturnItemTime=""/><ItemList MaxAge=""><Items ItemName="x" MaxAge=""/><Items ItemName="none"/></ItemList>`)))
 	if len(read.Errors) != 1 || read.Errors[0].Text == "" {
 		t.Errorf("Errors = %+v, want one with a text", read.Errors)
@@ -31,6 +32,6 @@ func TestBlankAttributes_KeepTheDefaults(t *testing.T) {
 	}
 
 	flags := `ReturnAllProperties="" ReturnPropertyValues="" ReturnErrorText=""`
-	decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, request("Browse", flags+` MaxElementsReturned="" BrowseFilter=""`, "")))
-	decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, request("GetProperties", flags, `<ItemIDs ItemName="x"/>`)))
+	decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, request("Browse", flags+` MaxElementsReturned="" BrowseFilter=""`, "")))
+	decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, request("GetProperties", flags, `<ItemIDs ItemName="x"/>`)))
 }

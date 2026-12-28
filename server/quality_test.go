@@ -11,6 +11,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -27,15 +28,15 @@ func (r sampleReader) Read(_ context.Context, items []backend.ReadRequestItem) (
 
 // readAndSubscribe returns the item as Read and Subscribe report it, with
 // all options on.
-func readAndSubscribe(t *testing.T, h *Handler) map[string]xmlda.ItemValue {
+func readAndSubscribe(t *testing.T, h *Handler) map[string]wire.ItemValue {
 	t.Helper()
 	request := func(op string) string {
 		return soapEnvelopeOpen + `<` + op + ` xmlns="` + xmlda.Namespace + `" ReturnValuesOnReply="true">` +
 			`<Options ReturnItemTime="true" ReturnDiagnosticInfo="true"/><ItemList><Items ItemName="x"/></ItemList></` + op + `>` + soapEnvelopeClose
 	}
-	return map[string]xmlda.ItemValue{
-		"Read":      decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, request("Read"))).RItemList.Items[0],
-		"Subscribe": decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, request("Subscribe"))).RItemList.Items[0].ItemValue,
+	return map[string]wire.ItemValue{
+		"Read":      decodeResponse[wire.ReadResponse](t, postSOAP(t, h, request("Read"))).RItemList.Items[0],
+		"Subscribe": decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, request("Subscribe"))).RItemList.Items[0].ItemValue,
 	}
 }
 
@@ -108,8 +109,8 @@ func TestWrite_UndefinedQuality(t *testing.T) {
 		item := func(name, attrs string) string {
 			return `<Items ItemName="` + name + `"><Value xsi:type="xsd:int">2</Value><Quality ` + attrs + `/></Items>`
 		}
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Write xmlns="`+xmlda.Namespace+
-			`" xmlns:xsd="`+xmlda.XSDNamespace+`" xmlns:xsi="`+xmlda.XSINamespace+`" ReturnValuesOnReply="false"><ItemList>`+
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Write xmlns="`+xmlda.Namespace+
+			`" xmlns:xsd="`+xmlda.XSDNamespace+`" xmlns:xsi="`+wire.XSINamespace+`" ReturnValuesOnReply="false"><ItemList>`+
 			item("x", attrs)+item("y", "")+`</ItemList></Write>`+soapEnvelopeClose))
 		if x, y := got.RItemList.Items[0].ResultID, got.RItemList.Items[1].ResultID; x != want || !y.IsZero() {
 			t.Errorf("%s: ResultIDs %v and %v, want %v and none", attrs, x, y, want)
@@ -153,17 +154,17 @@ func TestBadQuality_UnsentValueHasNoSay(t *testing.T) {
 		h := newTestHandler(t, be, Config{}, clock.Real{})
 		request := func(op, content string) string {
 			return soapEnvelopeOpen + `<` + op + ` xmlns="` + xmlda.Namespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` +
-				xmlda.XSINamespace + `" ReturnValuesOnReply="true"><ItemList><Items ItemName="x"` + content + `</Items></ItemList></` + op + `>` + soapEnvelopeClose
+				wire.XSINamespace + `" ReturnValuesOnReply="true"><ItemList><Items ItemName="x"` + content + `</Items></ItemList></` + op + `>` + soapEnvelopeClose
 		}
-		sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, request("Subscribe", tc.reqType+`>`)))
-		refresh := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, polledRefreshRequestBody(sub.ServerSubHandle, "", 0, true)))
-		items := map[string]xmlda.ItemValue{
-			"Read":      decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, request("Read", tc.reqType+`>`))).RItemList.Items[0],
+		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, request("Subscribe", tc.reqType+`>`)))
+		refresh := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, polledRefreshRequestBody(sub.ServerSubHandle, "", 0, true)))
+		items := map[string]wire.ItemValue{
+			"Read":      decodeResponse[wire.ReadResponse](t, postSOAP(t, h, request("Read", tc.reqType+`>`))).RItemList.Items[0],
 			"Subscribe": sub.RItemList.Items[0].ItemValue,
 			"Refresh":   refresh.RItemList[0].Items[0],
 		}
 		if tc.reqType == "" { // a Write has none
-			items["Write"] = decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h,
+			items["Write"] = decodeResponse[wire.WriteResponse](t, postSOAP(t, h,
 				request("Write", `><Value xsi:type="xsd:int">1</Value>`))).RItemList.Items[0]
 		}
 		for op, got := range items {
@@ -228,7 +229,7 @@ func TestBadQuality_HiddenValueIsNoChange(t *testing.T) {
 	}
 	set(1, xmlda.QualityBadCommFailure)
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, fake)
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A" RequestedSamplingRate="1000"/></ItemList>`)))
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A" RequestedSamplingRate="1000"/></ItemList>`)))
 	changes := func() int {
 		// The second read starts once the result of the first is processed.
 		for range 2 {

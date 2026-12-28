@@ -11,6 +11,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -29,7 +30,7 @@ func TestHandlePolledRefresh_FirstOneHasTheInitialValues(t *testing.T) {
 				r.Set(backend.ItemRef{ItemName: "moving"}, xmlda.NewInt32(10))
 				be := backend.Backend{Status: newTestStatus(), Reader: codedReader{r, "still", vendor}}
 				h := newTestHandler(t, be, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, clk)
-				sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", fmt.Sprintf(`ReturnValuesOnReply="%v"`, returned),
+				sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", fmt.Sprintf(`ReturnValuesOnReply="%v"`, returned),
 					fmt.Sprintf(`<ItemList EnableBuffering="%v"><Items ItemName="still" ClientItemHandle="still"/><Items ItemName="moving" ClientItemHandle="moving"/></ItemList>`, buffering))))
 				r.Set(backend.ItemRef{ItemName: "moving"}, xmlda.NewInt32(11))
 				clk.Advance(2 * time.Second)
@@ -68,7 +69,7 @@ func TestHandleSubscribe_UnconvertibleInitialValue(t *testing.T) {
 		clk, r, ref := clocktest.New(testEpoch), newTestReader(), backend.ItemRef{ItemName: "A"}
 		r.Set(ref, xmlda.NewString("offline"))
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, clk)
-		sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
+		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
 			fmt.Sprintf(`ReturnValuesOnReply="%v"`, returned),
 			`<ItemList><Items ItemName="A" ReqType="xsd:int"/></ItemList>`)))
 		if items := sub.RItemList.Items; sub.ServerSubHandle == "" || len(items) != 1 || items[0].ItemValue.ResultID != xmlda.ErrBadType ||
@@ -125,7 +126,7 @@ func TestHandlePolledRefresh_InitialValuesInSeveralReplies(t *testing.T) {
 			}
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 				Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: limit}, clk)
-			handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`, list+`</ItemList>`))).ServerSubHandle
+			handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`, list+`</ItemList>`))).ServerSubHandle
 
 			// take returns what one refresh has, as "item letter".
 			take := func() []string {
@@ -134,7 +135,7 @@ func TestHandlePolledRefresh_InitialValuesInSeveralReplies(t *testing.T) {
 				if len(raw) > limit || strings.Contains(raw, "Fault") {
 					t.Fatalf("a reply of %d bytes: %.300s", len(raw), raw)
 				}
-				got := decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+				got := decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)
 				if got.DataBufferOverflow || len(got.Errors) != 0 {
 					t.Errorf("nothing is lost, but DataBufferOverflow is %v and Errors %+v", got.DataBufferOverflow, got.Errors)
 				}
@@ -209,12 +210,12 @@ func TestHandlePolledRefresh_InitialValuesAreNotStarved(t *testing.T) {
 	change(0)
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 		Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
-	handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
+	handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
 		`<ItemList>`+list.String()+`</ItemList>`))).ServerSubHandle
 	seen := map[string][]int{} // the refreshes with the item
 	for n := range refreshes {
 		raw := readBody(t, postSOAP(t, h, refreshBody("false", handle)))
-		got := decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+		got := decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)
 		if len(got.RItemList) != 1 || got.DataBufferOverflow {
 			t.Fatalf("refresh %d: %s", n, raw)
 		}
@@ -261,7 +262,7 @@ func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
 				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 					Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
 				subscribe := func(items string) string {
-					return decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="`+returned+`"`,
+					return decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="`+returned+`"`,
 						`<ItemList EnableBuffering="`+buffering+`">`+items+`</ItemList>`))).ServerSubHandle
 				}
 				handle := subscribe(`<Items ItemName="huge"/><Items ItemName="small"/>`)
@@ -277,7 +278,7 @@ func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
 						if n == 0 && buffering == "true" {
 							want = "ab"
 						}
-						if s := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))); s != want {
+						if s := texts(t, decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))); s != want {
 							t.Errorf("next to the huge value: got %q, want %q", s, want)
 						}
 						continue
@@ -286,14 +287,14 @@ func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
 						t.Errorf("with the huge value: %+v, want E_OUTOFMEMORY", f)
 					}
 				}
-				if s := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", other)))); !strings.HasSuffix(s, "d") {
+				if s := texts(t, decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", other)))); !strings.HasSuffix(s, "d") {
 					t.Errorf("the other subscription got %q", s)
 				}
 				set("huge", "i")
 				clk.Advance(time.Second)
 				want := map[string]string{"false/false": "i", "false/true": "!i", "true/false": "id",
 					"true/true": "!ibcd"}[returned+"/"+buffering] // "!": the item says that a change is missing
-				got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))
+				got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))
 				if s := texts(t, got); s != want {
 					t.Errorf("got %q, want %q", s, want)
 				}
@@ -337,7 +338,7 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 			change(0)
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 				Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
-			handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
+			handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
 				`<ItemList EnableBuffering="true">`+list.String()+`</ItemList>`))).ServerSubHandle
 			faults, overflows := 0, 0
 			var marked, got, want [items][]int
@@ -347,7 +348,7 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 				if strings.Contains(raw, "E_OUTOFMEMORY") {
 					faults++
 				} else {
-					res := decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+					res := decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)
 					marks := 0
 					for _, l := range res.RItemList {
 						for _, it := range l.Items {

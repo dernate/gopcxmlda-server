@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -37,7 +38,7 @@ func writeValues(t *testing.T, contents ...string) (codes []string, got []*xmlda
 		fmt.Fprintf(&items, `<Items ItemName="%d">%s</Items>`, i, c)
 	}
 	body := strings.Replace(writeBody("false", "", items.String()), "<Write ", `<Write xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v" `, 1)
-	resp := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, body))
+	resp := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, body))
 	if len(resp.RItemList.Items) != len(contents) {
 		t.Fatalf("%d results for %d items", len(resp.RItemList.Items), len(contents))
 	}
@@ -224,7 +225,7 @@ func TestWrite_FormsOfClientLibraries(t *testing.T) {
 		{`<Value xsi:type="ArrayOfDouble"><double>-inf</double></Value>`, xmlda.NewArrayValue(xmlda.NewFloat64Array([]float64{-inf})), "-INF"},
 	} {
 		reader.Set(ref, xmlda.NewInt32(5))
-		reply := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false", "", `<Items ItemName="A">`+tc.content+`</Items>`)))
+		reply := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("false", "", `<Items ItemName="A">`+tc.content+`</Items>`)))
 		got := reader.values[ref]
 		if code := reply.RItemList.Items[0].ResultID; !code.IsZero() || fmt.Sprint(got) != fmt.Sprint(tc.want) || got.TypeName() != tc.want.TypeName() {
 			t.Errorf("%s: %v, the backend has %v, want %v", tc.content, code, got, tc.want) // NaN is not equal to itself
@@ -249,7 +250,7 @@ func TestQNameValue_NamespaceIsAURI(t *testing.T) {
 
 	bad := xmlda.NewQNameValue(xmlda.QName{Space: "%zz", Local: "a"})
 	h := costHandler(t, bad, Config{})
-	resp := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"A"})))
+	resp := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"A"})))
 	if it := resp.RItemList.Items[0]; it.ResultID != xmlda.ErrFail || it.Value != nil {
 		t.Errorf("a backend's value: %+v, want E_FAIL and no value", it)
 	}

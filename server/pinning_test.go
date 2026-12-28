@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -34,7 +35,7 @@ func TestSubscribe_KeepsNothingOfTheRequestBody(t *testing.T) {
 			poll := refreshBody("true", "unknown"+big)
 			before := liveHeap()
 			for range subscriptions {
-				handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, body)).ServerSubHandle
+				handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, body)).ServerSubHandle
 				if handle == "" {
 					t.Fatal("no subscription")
 				}

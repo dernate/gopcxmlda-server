@@ -16,6 +16,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/examples/basic-server/memorybackend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/server"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -96,7 +97,7 @@ func doRawPost(url, body string) (int, []byte, error) {
 func rawDecode[T any](t *testing.T, data []byte) *T {
 	t.Helper()
 	var env soap.Envelope[T]
-	if err := xmlda.Decode(data, &env); err != nil {
+	if err := wire.Decode(data, &env); err != nil {
 		t.Fatalf("decoding response: %v\nbody: %s", err, data)
 	}
 	if env.Body.Fault != nil {
@@ -235,7 +236,7 @@ func TestIntegration_MalformedItemDoesNotFailTheBatch(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("got status %d, want 200 — one malformed item still faults the whole Read: %s", status, data)
 	}
-	out := rawDecode[xmlda.ReadResponse](t, data)
+	out := rawDecode[wire.ReadResponse](t, data)
 	if len(out.RItemList.Items) != n {
 		t.Fatalf("got %d reply items, want %d", len(out.RItemList.Items), n)
 	}
@@ -285,7 +286,7 @@ func TestIntegration_OffsetlessHoldTimePolls(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("Subscribe got status %d: %s", status, data)
 	}
-	sub := rawDecode[xmlda.SubscribeResponse](t, data)
+	sub := rawDecode[wire.SubscribeResponse](t, data)
 	if sub.ServerSubHandle == "" {
 		t.Fatal("no subscription handle")
 	}
@@ -302,7 +303,7 @@ func TestIntegration_OffsetlessHoldTimePolls(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("an offsetless HoldTime faulted the poll (status %d): %s", status, data)
 	}
-	poll := rawDecode[xmlda.SubscriptionPolledRefreshResponse](t, data)
+	poll := rawDecode[wire.SubscriptionPolledRefreshResponse](t, data)
 	if len(poll.RItemList) != 1 || len(poll.RItemList[0].Items) != 1 {
 		t.Fatalf("got %+v, want one item for one subscription", poll.RItemList)
 	}
@@ -317,7 +318,7 @@ func TestIntegration_OffsetlessHoldTimePolls(t *testing.T) {
 func TestIntegration_OffsetlessWriteTimestamp(t *testing.T) {
 	url := newRawTestServer(t, server.Config{})
 	body := rawEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `"` +
-		` xmlns:xsi="` + xmlda.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
+		` xmlns:xsi="` + wire.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
 		`<Options ReturnItemName="true"/><ItemList>` +
 		`<Items ItemName="Demo/Message" Timestamp="2026-08-30T12:00:00">` +
 		`<Value xsi:type="xsd:string">written</Value></Items>` +
@@ -327,7 +328,7 @@ func TestIntegration_OffsetlessWriteTimestamp(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("an offsetless item Timestamp faulted the Write (status %d): %s", status, data)
 	}
-	out := rawDecode[xmlda.WriteResponse](t, data)
+	out := rawDecode[wire.WriteResponse](t, data)
 	if len(out.RItemList.Items) != 1 {
 		t.Fatalf("got %d reply items, want 1", len(out.RItemList.Items))
 	}
@@ -359,7 +360,7 @@ func TestIntegration_ContinuationPointIsAuthenticated(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("Browse got status %d: %s", status, data)
 	}
-	first := rawDecode[xmlda.BrowseResponse](t, data)
+	first := rawDecode[wire.BrowseResponse](t, data)
 	if first.ContinuationPoint == "" {
 		t.Fatal("the paging backend issued no continuation point; nothing to authenticate")
 	}
@@ -439,7 +440,7 @@ func TestIntegration_BrowsePropertyErrorsCarryText(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("Browse got status %d: %s", status, data)
 	}
-	out := rawDecode[xmlda.BrowseResponse](t, data)
+	out := rawDecode[wire.BrowseResponse](t, data)
 
 	inErrors := map[xmlda.ErrorCode]bool{}
 	for _, e := range out.Errors {
@@ -483,7 +484,7 @@ func TestIntegration_OverlongHoldTimeIsClamped(t *testing.T) {
 		`<Options/><ItemList><Items ItemName="Demo/Temperature" ClientItemHandle="C1"/></ItemList>` +
 		`</Subscribe>` + rawEnvelopeClose
 	_, data := rawPost(t, url, subBody)
-	sub := rawDecode[xmlda.SubscribeResponse](t, data)
+	sub := rawDecode[wire.SubscribeResponse](t, data)
 
 	hold := time.Now().Add(2 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
 	pollBody := rawEnvelopeOpen + `<SubscriptionPolledRefresh xmlns="` + xmlda.Namespace + `"` +
@@ -500,7 +501,7 @@ func TestIntegration_OverlongHoldTimeIsClamped(t *testing.T) {
 	if elapsed > 10*time.Second {
 		t.Errorf("the hold was not clamped: took %v", elapsed)
 	}
-	rawDecode[xmlda.SubscriptionPolledRefreshResponse](t, data)
+	rawDecode[wire.SubscriptionPolledRefreshResponse](t, data)
 }
 
 // --- in-flight requests are bounded ---
@@ -529,7 +530,7 @@ func TestIntegration_ConcurrentRequestLimit(t *testing.T) {
 			`<Options/><ItemList><Items ItemName="Demo/Temperature" ClientItemHandle="C` +
 			fmt.Sprint(i) + `"/></ItemList></Subscribe>` + rawEnvelopeClose
 		_, data := rawPost(t, url, subBody)
-		handles[i] = rawDecode[xmlda.SubscribeResponse](t, data).ServerSubHandle
+		handles[i] = rawDecode[wire.SubscribeResponse](t, data).ServerSubHandle
 	}
 
 	hold := time.Now().Add(900 * time.Millisecond).UTC().Format("2006-01-02T15:04:05.000Z")

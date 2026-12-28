@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
-	"github.com/dernate/gopcxmlda-server/xmlda"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 )
 
 // opContext carries the per-request facts every operation handler needs
@@ -32,9 +32,9 @@ type opContext struct {
 // at call time — immediately before the response is encoded — so it
 // genuinely differs from rcvTime by the request's processing duration,
 // which is the only reason the specification carries both.
-func (h *Handler) replyBase(oc opContext, clientRequestHandle string, req localized) xmlda.ReplyBase {
+func (h *Handler) replyBase(oc opContext, clientRequestHandle string, req localized) wire.ReplyBase {
 	revised := localeFor(req, oc.status.SupportedLocaleIDs)
-	return xmlda.ReplyBase{
+	return wire.ReplyBase{
 		RcvTime:             oc.rcvTime,
 		ReplyTime:           h.clk.Now(),
 		ClientRequestHandle: clientRequestHandle,

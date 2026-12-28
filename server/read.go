@@ -8,11 +8,12 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
-	var env soap.Envelope[xmlda.ReadRequest]
+func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
+	var env soap.Envelope[wire.ReadRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Read", "parse")
 		writeFault(w, soapVersion(doc), h.requestDecodeFault("Read", err))
@@ -56,16 +57,16 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 
 	// An item whose own attributes could not be interpreted is never sent
 	// to the backend: it resolves to a per-item ResultID directly
-	// (xmlda.ItemDecodeError), so one malformed MaxAge or unresolvable
+	// (wire.ItemDecodeError), so one malformed MaxAge or unresolvable
 	// ReqType costs the client that item instead of the entire response.
 	// readIdx maps each backend request slot back to its position in
 	// req.ItemList.Items.
 	readItems := make([]backend.ReadRequestItem, 0, len(req.ItemList.Items))
 	readIdx := make([]int, 0, len(req.ItemList.Items))
-	merged := make([]xmlda.ItemParams, len(req.ItemList.Items))
+	merged := make([]wire.ItemParams, len(req.ItemList.Items))
 	refs := make([]backend.ItemRef, len(req.ItemList.Items))
 	for i, it := range req.ItemList.Items {
-		p := xmlda.MergeItemParams(req.Params, req.ItemList.Params, it.Params)
+		p := wire.MergeItemParams(req.Params, req.ItemList.Params, it.Params)
 		merged[i] = p
 		ref := backend.ItemRef{ItemName: it.ItemName}
 		if p.ItemPath != nil {
@@ -118,11 +119,11 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		}
 	}
 
-	items := make([]xmlda.ItemValue, len(req.ItemList.Items))
+	items := make([]wire.ItemValue, len(req.ItemList.Items))
 	var codes []xmlda.ErrorCode
 	for i, it := range req.ItemList.Items {
 		if err := values.next(); err != nil {
-			refuseResponse(h, w, "Read", soapVersion(doc), xmlda.ReadResponse{}, err, "")
+			refuseResponse(h, w, "Read", soapVersion(doc), wire.ReadResponse{}, err, "")
 			return
 		}
 		if it.DecodeErr != nil {
@@ -155,9 +156,9 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		codes = append(codes, items[i].ResultID)
 	}
 
-	resp := xmlda.ReadResponse{
+	resp := wire.ReadResponse{
 		Result:    h.replyBase(oc, req.Options.ClientRequestHandle, req.Options),
-		RItemList: xmlda.ItemValueList{Items: items},
+		RItemList: wire.ItemValueList{Items: items},
 		Errors:    buildErrors(codes, h.errorTextFunc(req.Options, oc)),
 	}
 	writeResponse(h, w, "Read", soapVersion(doc), resp)

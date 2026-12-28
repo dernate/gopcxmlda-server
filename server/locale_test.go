@@ -12,6 +12,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -175,7 +176,7 @@ func TestHandleGetStatus_InvariantLocale(t *testing.T) {
 		st.SetStatusInfo("", "invariant")
 		st.SetStatusInfo("none", "default")
 		h := newTestHandler(t, be, Config{}, nil)
-		got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, opElement("GetStatus", tc.attr, "")))
+		got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, opElement("GetStatus", tc.attr, "")))
 		if calls := st.CalledLocales(); got.Status.StatusInfo != tc.info || !slices.Equal(calls, tc.calls) {
 			t.Errorf("%q with %q supported: StatusInfo %q from calls %q, want %q from %q", tc.attr, tc.supported, got.Status.StatusInfo, calls, tc.info, tc.calls)
 		}

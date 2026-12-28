@@ -6,6 +6,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -30,7 +31,7 @@ func TestHandleSubscribe_DeadbandOfTheRange(t *testing.T) {
 		"item overrides the list": {`Deadband="50"`, `Deadband="1"`},
 	} {
 		set(300)
-		sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 			`<ItemList RequestedSamplingRate="1000" `+attrs[0]+`><Items ItemName="ranged" ClientItemHandle="r" `+attrs[1]+`/><Items ItemName="plain" ClientItemHandle="p" `+attrs[1]+`/></ItemList>`)))
 		for _, step := range []struct {
 			to      float64

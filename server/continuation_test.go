@@ -11,6 +11,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -22,7 +23,7 @@ import (
 // PropertyNames could be indexed by a continuation token issued for the
 // first's.
 func TestFilterHash_PropertyNamesAffectsHash(t *testing.T) {
-	base := xmlda.BrowseRequest{ReturnAllProperties: true}
+	base := wire.BrowseRequest{ReturnAllProperties: true}
 	withNames := base
 	withNames.PropertyNames = []xmlda.QName{{Local: "description"}}
 
@@ -38,8 +39,8 @@ func TestFilterHash_PropertyNamesAffectsHash(t *testing.T) {
 // behavior change either way should be caught by a test, not discovered
 // via a client's continuation token mysteriously failing.
 func TestFilterHash_PropertyNamesOrderMatters(t *testing.T) {
-	a := xmlda.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "a"}, {Local: "b"}}}
-	b := xmlda.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "b"}, {Local: "a"}}}
+	a := wire.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "a"}, {Local: "b"}}}
+	b := wire.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "b"}, {Local: "a"}}}
 
 	if filterHash(a) == filterHash(b) {
 		t.Fatalf("expected PropertyNames in a different order to hash differently")
@@ -53,8 +54,8 @@ func TestFilterHash_PropertyNamesOrderMatters(t *testing.T) {
 // hash, letting a continuation token issued for one PropertyNames set be
 // silently accepted as valid for the other.
 func TestFilterHash_PropertyNamesLengthPrefixDisambiguates(t *testing.T) {
-	a := xmlda.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "ab"}, {Local: "c"}}}
-	b := xmlda.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "a"}, {Local: "bc"}}}
+	a := wire.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "ab"}, {Local: "c"}}}
+	b := wire.BrowseRequest{PropertyNames: []xmlda.QName{{Local: "a"}, {Local: "bc"}}}
 
 	if filterHash(a) == filterHash(b) {
 		t.Fatalf("expected {ab,c} and {a,bc} to hash differently (naive concatenation would collide)")
@@ -66,8 +67,8 @@ func TestFilterHash_PropertyNamesLengthPrefixDisambiguates(t *testing.T) {
 // concatenation collides (e.g. {Space:"ab", Local:"c"} vs
 // {Space:"a", Local:"bc"}) must still hash differently.
 func TestFilterHash_PropertyNamesSpaceAlsoDisambiguates(t *testing.T) {
-	a := xmlda.BrowseRequest{PropertyNames: []xmlda.QName{{Space: "ab", Local: "c"}}}
-	b := xmlda.BrowseRequest{PropertyNames: []xmlda.QName{{Space: "a", Local: "bc"}}}
+	a := wire.BrowseRequest{PropertyNames: []xmlda.QName{{Space: "ab", Local: "c"}}}
+	b := wire.BrowseRequest{PropertyNames: []xmlda.QName{{Space: "a", Local: "bc"}}}
 
 	if filterHash(a) == filterHash(b) {
 		t.Fatalf("expected {Space:ab,Local:c} and {Space:a,Local:bc} to hash differently")
@@ -79,8 +80,8 @@ func TestFilterHash_PropertyNamesSpaceAlsoDisambiguates(t *testing.T) {
 // must still hash identically, so a legitimate continuation call is not
 // rejected.
 func TestFilterHash_IdenticalRequestsMatch(t *testing.T) {
-	build := func() xmlda.BrowseRequest {
-		return xmlda.BrowseRequest{
+	build := func() wire.BrowseRequest {
+		return wire.BrowseRequest{
 			ItemName:            "root",
 			ReturnAllProperties: true,
 			PropertyNames:       []xmlda.QName{{Space: xmlda.Namespace, Local: "description"}, {Local: "vendorProp"}},
@@ -134,7 +135,7 @@ func TestContinuationToken_ForgedCursorIsRejected(t *testing.T) {
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r, Browser: br}, Config{}, clock.Real{})
 
 	// A legitimate first page yields a real token.
-	first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="10"`)))
+	first := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="10"`)))
 	token := first.ContinuationPoint
 	if token == "" {
 		t.Fatal("no continuation point was issued")
@@ -177,7 +178,7 @@ func TestContinuationToken_RoundTrips(t *testing.T) {
 	br := &pagingBrowser{nextCurs: "page-2"}
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r, Browser: br}, Config{}, clock.Real{})
 
-	first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h,
+	first := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h,
 		browseBody(`ItemName="Plant" BrowseFilter="item" MaxElementsReturned="10"`)))
 	second := postSOAP(t, h, browseBody(
 		`ItemName="Plant" BrowseFilter="item" MaxElementsReturned="10" ContinuationPoint="`+first.ContinuationPoint+`"`))
@@ -198,7 +199,7 @@ func TestContinuationToken_ChangedFilterInvalidates(t *testing.T) {
 	br := &pagingBrowser{nextCurs: "page-2"}
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r, Browser: br}, Config{}, clock.Real{})
 
-	first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`BrowseFilter="item"`)))
+	first := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`BrowseFilter="item"`)))
 	resp := postSOAP(t, h, browseBody(`BrowseFilter="branch" ContinuationPoint="`+first.ContinuationPoint+`"`))
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("continuing with a changed filter was accepted (status %d)", resp.StatusCode)
@@ -219,7 +220,7 @@ func TestContinuationToken_PageSizeMayChangeMidPagination(t *testing.T) {
 	br := &pagingBrowser{nextCurs: "page-2"}
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r, Browser: br}, Config{}, clock.Real{})
 
-	first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="50"`)))
+	first := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="50"`)))
 	resp := postSOAP(t, h, browseBody(`MaxElementsReturned="200" ContinuationPoint="`+first.ContinuationPoint+`"`))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("changing the page size mid-pagination was rejected: %+v", decodeFault(t, resp))
@@ -240,7 +241,7 @@ func TestContinuationToken_Expires(t *testing.T) {
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r, Browser: br},
 		Config{ContinuationPointTTL: time.Minute}, clk)
 
-	first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="10"`)))
+	first := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="10"`)))
 
 	// Still inside the TTL.
 	clk.Advance(30 * time.Second)
@@ -269,7 +270,7 @@ func TestContinuationToken_NotPortableBetweenHandlers(t *testing.T) {
 			Config{}, clock.Real{})
 	}
 	a, b := newH(), newH()
-	first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, a, browseBody(`MaxElementsReturned="10"`)))
+	first := decodeResponse[wire.BrowseResponse](t, postSOAP(t, a, browseBody(`MaxElementsReturned="10"`)))
 	resp := postSOAP(t, b, browseBody(`MaxElementsReturned="10" ContinuationPoint="`+first.ContinuationPoint+`"`))
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("handler B accepted a token issued by handler A (status %d)", resp.StatusCode)

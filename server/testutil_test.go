@@ -19,6 +19,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/internal/logtest"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -248,7 +249,7 @@ func readRequestBody(itemNames []string) string {
 func writeRequestBody(itemName, xsiType, value string, returnValuesOnReply bool) string {
 	return soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" ReturnValuesOnReply="` + strconv.FormatBool(returnValuesOnReply) + `">` +
 		`<Options ClientRequestHandle="CRH1"/><ItemList><Items ItemName="` + itemName + `">` +
-		`<Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace + `" xsi:type="xsd:` + xsiType + `">` + value + `</Value>` +
+		`<Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace + `" xsi:type="xsd:` + xsiType + `">` + value + `</Value>` +
 		`</Items></ItemList></Write>` + soapEnvelopeClose
 }
 
@@ -307,7 +308,7 @@ func decodeResponse[T any](t *testing.T, resp *http.Response) *T {
 		t.Fatalf("reading response body: %v", err)
 	}
 	var env soap.Envelope[T]
-	if err := xmlda.Decode(data, &env); err != nil {
+	if err := wire.Decode(data, &env); err != nil {
 		t.Fatalf("decoding response: %v\nbody: %s", err, data)
 	}
 	if env.Body.Fault != nil {
@@ -338,7 +339,7 @@ func readBody(t *testing.T, resp *http.Response) string {
 func decodeResponseFrom[T any](t *testing.T, raw string) *T {
 	t.Helper()
 	var env soap.Envelope[T]
-	if err := xmlda.Decode([]byte(raw), &env); err != nil {
+	if err := wire.Decode([]byte(raw), &env); err != nil {
 		t.Fatalf("decoding response: %v\nbody: %s", err, raw)
 	}
 	if env.Body.Fault != nil {
@@ -362,7 +363,7 @@ func newRWBackend(t *testing.T) (backend.Backend, *testStatus, *testReader) {
 }
 
 // itemByHandle finds the reply item carrying clientItemHandle.
-func itemByHandle(t *testing.T, items []xmlda.ItemValue, handle string) xmlda.ItemValue {
+func itemByHandle(t *testing.T, items []wire.ItemValue, handle string) wire.ItemValue {
 	t.Helper()
 	for _, iv := range items {
 		if iv.ClientItemHandle == handle {
@@ -370,7 +371,7 @@ func itemByHandle(t *testing.T, items []xmlda.ItemValue, handle string) xmlda.It
 		}
 	}
 	t.Fatalf("no reply item with ClientItemHandle %q in %d items", handle, len(items))
-	return xmlda.ItemValue{}
+	return wire.ItemValue{}
 }
 
 // --- shared helpers ---

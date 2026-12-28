@@ -9,6 +9,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -52,7 +53,7 @@ func TestNilValue_IsLeftOut(t *testing.T) {
 
 				const item = `<ItemList><Items ItemName="A" ClientItemHandle="A"/></ItemList>`
 				subscribe := readBody(t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, item)))
-				handle := decodeResponseFrom[xmlda.SubscribeResponse](t, subscribe).ServerSubHandle
+				handle := decodeResponseFrom[wire.SubscribeResponse](t, subscribe).ServerSubHandle
 				refresh := func(all string) string {
 					return readBody(t, postSOAP(t, h, opElement("SubscriptionPolledRefresh", `ReturnAllItems="`+all+`"`,
 						`<ServerSubHandles>`+handle+`</ServerSubHandles>`)))

@@ -9,6 +9,7 @@ import (
 	"unique"
 
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -36,7 +37,7 @@ type clientString struct {
 // turned a 121 KB Read into a 500 MB response. §2.6 has an operation that
 // fails entirely answered with a SOAP fault. A string that belongs to one
 // item is that item's own condition instead — see itemIdentifierError.
-func (h *Handler) rejectOverlong(w http.ResponseWriter, doc *xmlda.Document, opName string, fields ...clientString) bool {
+func (h *Handler) rejectOverlong(w http.ResponseWriter, doc *wire.Document, opName string, fields ...clientString) bool {
 	for _, f := range fields {
 		if h.identifierFits(f.value) {
 			continue
@@ -81,7 +82,7 @@ func (h *Handler) refuseTooLarge(w http.ResponseWriter, version soap.Version) {
 
 // rejectOverlongOptions is rejectOverlong for the operations that carry a
 // RequestOptions element: its two strings plus any others given.
-func (h *Handler) rejectOverlongOptions(w http.ResponseWriter, doc *xmlda.Document, opName string, opts xmlda.RequestOptions, more ...clientString) bool {
+func (h *Handler) rejectOverlongOptions(w http.ResponseWriter, doc *wire.Document, opName string, opts wire.RequestOptions, more ...clientString) bool {
 	return h.rejectOverlong(w, doc, opName, append(more,
 		clientString{field: "ClientRequestHandle", value: opts.ClientRequestHandle},
 		clientString{field: "LocaleID", value: opts.LocaleID})...)
@@ -168,7 +169,7 @@ func ownedQName(q *xmlda.QName) *xmlda.QName {
 }
 
 func (h *Handler) overlongItemField(field string, code xmlda.ErrorCode) error {
-	return &xmlda.ItemDecodeError{Field: field, Code: code, Err: errors.New(h.overlongText(field))}
+	return &wire.ItemDecodeError{Field: field, Code: code, Err: errors.New(h.overlongText(field))}
 }
 
 // logRefusedItems reports, in one line per request, how many of its items
@@ -187,7 +188,7 @@ func (h *Handler) overlongText(field string) string {
 
 // identifierFits checks s against Config.MaxIdentifierLength. For a
 // qualified name that is its local name: the limit on namespace names is
-// enforced where the document is read (xmlda.DocumentLimits), for all of
+// enforced where the document is read (wire.DocumentLimits), for all of
 // them. Negative
 // means unlimited (see checkItemCount on why zero does not reach here).
 func (h *Handler) identifierFits(s string) bool {
@@ -196,7 +197,7 @@ func (h *Handler) identifierFits(s string) bool {
 
 // itemParamStrings lists the strings among the hierarchical parameters
 // (§3.1.1) of a request or item list, for rejectOverlong.
-func itemParamStrings(levels ...xmlda.ItemParams) []clientString {
+func itemParamStrings(levels ...wire.ItemParams) []clientString {
 	var out []clientString
 	for _, p := range levels {
 		out = append(out, clientString{field: "ItemPath", value: deref(p.ItemPath)})

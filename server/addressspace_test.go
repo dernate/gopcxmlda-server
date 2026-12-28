@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -28,7 +29,7 @@ func TestHandleGetProperties_UnknownNamesByItemResult(t *testing.T) {
 				Properties: funcProperties(func(reqs []backend.PropertyRequest) []backend.Result[[]backend.Property] {
 					return []backend.Result[[]backend.Property]{{ResultID: tc.result}}
 				})}
-			got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil),
+			got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil),
 				opElement("GetProperties", `ReturnErrorText="true"`, `<ItemIDs ItemName="A"/><PropertyNames>nope</PropertyNames>`)))
 			l := got.PropertyLists[0]
 			if l.ResultID != tc.result || len(l.Properties) != tc.want {
@@ -75,7 +76,7 @@ func TestHandleGetProperties_RequestReachesTheBackend(t *testing.T) {
 					}
 					return out
 				})}
-			resp := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil), opElement("GetProperties", tc.attrs, tc.content)))
+			resp := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil), opElement("GetProperties", tc.attrs, tc.content)))
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("the backend got %+v, want %+v", got, tc.want)
 			}
@@ -197,7 +198,7 @@ func TestHandleBrowse_MoreElementsAndContinuationPoint(t *testing.T) {
 				return tc.result
 			})
 			raw := readBody(t, postSOAP(t, h, opElement("Browse", tc.attrs, "")))
-			got := decodeResponseFrom[xmlda.BrowseResponse](t, raw)
+			got := decodeResponseFrom[wire.BrowseResponse](t, raw)
 			if len(got.Elements) != tc.returned || got.MoreElements != tc.more || (got.ContinuationPoint != "") != tc.resumes {
 				t.Errorf("%d elements, MoreElements %v, ContinuationPoint %q; want %d, %v, one: %v",
 					len(got.Elements), got.MoreElements, got.ContinuationPoint, tc.returned, tc.more, tc.resumes)
@@ -236,7 +237,7 @@ func TestHandleBrowse_ValuesOnlyIfRequested(t *testing.T) {
 		return backend.BrowseResult{Elements: []backend.BrowseElement{{Name: "a", Properties: []backend.Property{{ID: xmlda.PropValue, Value: xmlda.NewInt32(1)}}}}}
 	})
 	for attrs, want := range map[string]bool{"": false, `ReturnPropertyValues="false"`: false, `ReturnPropertyValues="true"`: true} {
-		p := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, opElement("Browse", `ReturnAllProperties="true" `+attrs, ""))).Elements[0].Properties
+		p := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, opElement("Browse", `ReturnAllProperties="true" `+attrs, ""))).Elements[0].Properties
 		if len(p) != 1 || p[0].Name.Local != "value" || (p[0].Value != nil) != want {
 			t.Errorf("%q: got %+v, want the name, and the value: %v", attrs, p, want)
 		}

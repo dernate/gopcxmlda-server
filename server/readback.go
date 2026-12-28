@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -42,7 +43,7 @@ type writtenValue struct {
 //
 // The error is that of replyValues.next; what is returned with it is not ready
 // to be sent.
-func (h *Handler) valuesAfterWrite(ctx context.Context, reply *replyValues, refs []backend.ItemRef, written []xmlda.ItemValue, results []backend.Result[backend.WriteOutcome]) ([]writtenValue, error) {
+func (h *Handler) valuesAfterWrite(ctx context.Context, reply *replyValues, refs []backend.ItemRef, written []wire.ItemValue, results []backend.Result[backend.WriteOutcome]) ([]writtenValue, error) {
 	values := make([]writtenValue, len(results))
 	var reqs []backend.ReadRequestItem
 	var idx []int
@@ -158,7 +159,7 @@ func (h *Handler) finishWrittenValue(reply *replyValues, v *writtenValue, ref ba
 	} else if err != nil {
 		h.logItemProblem(h.log.Error, "written "+what, subjectOf(ref), "the backend's "+what+" for a written item cannot be encoded; replying without it",
 			"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
-		*v = writtenValue{problem: "the item was written, but its " + what + " cannot be represented: " + xmlda.ClientErrorText(err)}
+		*v = writtenValue{problem: "the item was written, but its " + what + " cannot be represented: " + wire.ClientErrorText(err)}
 	}
 }
 

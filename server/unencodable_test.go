@@ -11,6 +11,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -72,7 +73,7 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 			h := newTestHandler(t, be, Config{}, clock.Real{})
 			h.log = log
 
-			check := func(op string, items []xmlda.ItemValue, errs xmlda.Errors) {
+			check := func(op string, items []wire.ItemValue, errs wire.Errors) {
 				t.Helper()
 				if len(items) != 2 {
 					t.Fatalf("%s: got %d items, want 2", op, len(items))
@@ -96,16 +97,16 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 			}
 			request := func(op, attrs, item string) string {
 				return soapEnvelopeOpen + `<` + op + ` xmlns="` + xmlda.Namespace + `" xmlns:xsd="` + xmlda.XSDNamespace +
-					`" xmlns:xsi="` + xmlda.XSINamespace + `" ` + attrs + `><Options ReturnDiagnosticInfo="true"/><ItemList>` +
+					`" xmlns:xsi="` + wire.XSINamespace + `" ` + attrs + `><Options ReturnDiagnosticInfo="true"/><ItemList>` +
 					strings.ReplaceAll(item, "NAME", "good") + strings.ReplaceAll(item, "NAME", "bad") +
 					`</ItemList></` + op + `>` + soapEnvelopeClose
 			}
 			const plainItem = `<Items ItemName="NAME" ClientItemHandle="NAME"/>`
 
-			read := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, request("Read", "", plainItem)))
+			read := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, request("Read", "", plainItem)))
 			check("Read", read.RItemList.Items, read.Errors)
 
-			write := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, request("Write", `ReturnValuesOnReply="true"`,
+			write := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, request("Write", `ReturnValuesOnReply="true"`,
 				`<Items ItemName="NAME" ClientItemHandle="NAME"><Value xsi:type="xsd:int">1</Value></Items>`)))
 			// Here the bad item was written, and a value that cannot be
 			// shown does not change that.
@@ -121,14 +122,14 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 				t.Errorf("Write: the good item was lost: %+v", good)
 			}
 
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, request("Subscribe", `ReturnValuesOnReply="true"`, plainItem)))
-			var subItems []xmlda.ItemValue
+			sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, request("Subscribe", `ReturnValuesOnReply="true"`, plainItem)))
+			var subItems []wire.ItemValue
 			for _, it := range sub.RItemList.Items {
 				subItems = append(subItems, it.ItemValue)
 			}
 			check("Subscribe", subItems, sub.Errors)
 
-			refresh := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h,
+			refresh := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h,
 				strings.Replace(polledRefreshRequestBody(sub.ServerSubHandle, "", 0, true),
 					`<ServerSubHandles>`, `<Options ReturnDiagnosticInfo="true"/><ServerSubHandles>`, 1)))
 			if len(refresh.RItemList) != 1 {
@@ -136,7 +137,7 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 			}
 			check("SubscriptionPolledRefresh", refresh.RItemList[0].Items, refresh.Errors)
 
-			checkProperties := func(op string, got []xmlda.ItemProperty) {
+			checkProperties := func(op string, got []wire.ItemProperty) {
 				t.Helper()
 				if len(got) != 2 {
 					t.Fatalf("%s: got %d properties, want 2", op, len(got))
@@ -148,10 +149,10 @@ func TestUnencodableBackendValue_CostsOnlyItsItem(t *testing.T) {
 					t.Errorf("%s: the good property was lost: %+v", op, got[1])
 				}
 			}
-			gp := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<GetProperties xmlns="`+xmlda.Namespace+
+			gp := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<GetProperties xmlns="`+xmlda.Namespace+
 				`" ReturnAllProperties="true" ReturnPropertyValues="true"><ItemIDs ItemName="good"/></GetProperties>`+soapEnvelopeClose))
 			checkProperties("GetProperties", gp.PropertyLists[0].Properties)
-			browse := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Browse xmlns="`+xmlda.Namespace+
+			browse := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Browse xmlns="`+xmlda.Namespace+
 				`" ReturnAllProperties="true" ReturnPropertyValues="true" ReturnErrorText="true"/>`+soapEnvelopeClose))
 			checkProperties("Browse", browse.Elements[0].Properties)
 			if len(browse.Errors) != 1 || browse.Errors[0].ID != xmlda.ErrFail {
@@ -184,7 +185,7 @@ func TestUnsendableNames(t *testing.T) {
 	log := &recordingLogger{}
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 	h.log = log
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+
+	got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+
 		`<Browse xmlns="`+xmlda.Namespace+`" ReturnAllProperties="true"/>`+soapEnvelopeClose))
 	if len(got.Elements) != 2 || got.Elements[1].Name != "K\uFFFDln" {
 		t.Errorf("elements: %+v", got.Elements)
@@ -264,7 +265,7 @@ func TestAlteredTexts_LogIsBounded(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, fake)
 	h.log = log
 	browse := func() {
-		decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Browse xmlns="`+xmlda.Namespace+`"/>`+soapEnvelopeClose))
+		decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, soapEnvelopeOpen+`<Browse xmlns="`+xmlda.Namespace+`"/>`+soapEnvelopeClose))
 	}
 	browse()
 	browse()
@@ -391,7 +392,7 @@ func TestContinuationPoint_MayHoldAnyBytes(t *testing.T) {
 		be, _, _ := newMinimalBackend()
 		be.Browser = br
 		h, log := newLoggedHandler(t, be)
-		first := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
+		first := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
 		if strings.Contains(first.ContinuationPoint, "page") {
 			t.Errorf("%q is sent as it is: %q", cursor, first.ContinuationPoint)
 		}

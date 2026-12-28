@@ -11,6 +11,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -31,7 +32,7 @@ func TestVendorValue_CannotBreakOtherClientsResponses(t *testing.T) {
 	item := func(name, content string) string {
 		return `<Items ItemName="` + name + `" ClientItemHandle="` + name + `"><Value xsi:type="v:T">` + content + `</Value></Items>`
 	}
-	body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" xmlns:xsi="` + xmlda.XSINamespace +
+	body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" xmlns:xsi="` + wire.XSINamespace +
 		`" xmlns:v="urn:v" xmlns:opc="urn:not-opc" ReturnValuesOnReply="true"><ItemList>` +
 		item("lang", `<a xml:lang="de"/>`) +
 		item("prefixes", `<v:a/><opc:b/>`) +
@@ -40,7 +41,7 @@ func TestVendorValue_CannotBreakOtherClientsResponses(t *testing.T) {
 
 	raw := readBody(t, postSOAP(t, h, body))
 	assertUniqueAttrs(t, []byte(raw))
-	written := decodeResponseFrom[xmlda.WriteResponse](t, raw)
+	written := decodeResponseFrom[wire.WriteResponse](t, raw)
 	for name, want := range map[string]xmlda.ErrorCode{
 		"lang": {}, "prefixes": {}, "unbound": xmlda.ErrBadType,
 	} {
@@ -59,7 +60,7 @@ func TestVendorValue_CannotBreakOtherClientsResponses(t *testing.T) {
 			t.Errorf("the response lacks %s:\n%s", want, raw)
 		}
 	}
-	read := decodeResponseFrom[xmlda.ReadResponse](t, raw)
+	read := decodeResponseFrom[wire.ReadResponse](t, raw)
 	if v := read.RItemList.Items[2].Value; v == nil || !v.Equal(xmlda.NewInt32(7)) {
 		t.Errorf("the healthy item was lost: %+v", read.RItemList.Items[2])
 	}
@@ -148,8 +149,8 @@ func TestVendorValue_NamespacesCountAgainstTheResponseLimit(t *testing.T) {
 // content has the same bytes.
 func TestVendorValue_ChangeOfNamespaceIsReported(t *testing.T) {
 	vendorValue := func(uri string) xmlda.Value {
-		var iv xmlda.ItemValue
-		if err := xmlda.Decode([]byte(`<Items xmlns="`+xmlda.Namespace+`" xmlns:v="urn:v" xmlns:p="`+uri+`" xmlns:xsi="`+xmlda.XSINamespace+
+		var iv wire.ItemValue
+		if err := wire.Decode([]byte(`<Items xmlns="`+xmlda.Namespace+`" xmlns:v="urn:v" xmlns:p="`+uri+`" xmlns:xsi="`+wire.XSINamespace+
 			`"><Value xsi:type="v:T"><p:a/></Value></Items>`), &iv); err != nil || iv.DecodeErr != nil {
 			t.Fatal(err, iv.DecodeErr)
 		}
@@ -160,7 +161,7 @@ func TestVendorValue_ChangeOfNamespaceIsReported(t *testing.T) {
 	ref := backend.ItemRef{ItemName: "x"}
 	reader.Set(ref, vendorValue("urn:1"))
 	h := newTestHandler(t, be, Config{DefaultSamplingRate: time.Second}, fake)
-	handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("x", "", true))).ServerSubHandle
+	handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("x", "", true))).ServerSubHandle
 
 	for _, tc := range []struct {
 		uri  string
@@ -170,7 +171,7 @@ func TestVendorValue_ChangeOfNamespaceIsReported(t *testing.T) {
 		fake.Advance(time.Second)
 		raw := readBody(t, postSOAP(t, h, polledRefreshRequestBody(handle, "", 0, false)))
 		got := 0
-		for _, list := range decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw).RItemList {
+		for _, list := range decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw).RItemList {
 			got += len(list.Items)
 		}
 		if got != tc.want || got > 0 && !strings.Contains(raw, `xmlns:p="`+tc.uri+`"`) {

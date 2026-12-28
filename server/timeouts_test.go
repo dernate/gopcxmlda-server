@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -183,7 +184,7 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 		return raw
 	}
 
-	handle := decodeResponseFrom[xmlda.SubscribeResponse](t, exchange(subscribeRequestBody("A", "h", true))).ServerSubHandle
+	handle := decodeResponseFrom[wire.SubscribeResponse](t, exchange(subscribeRequestBody("A", "h", true))).ServerSubHandle
 	const wait = 1200 * time.Millisecond
 	start := time.Now()
 	hold := start.UTC().Format(time.RFC3339Nano) // a wait needs a HoldTime, here one that is over

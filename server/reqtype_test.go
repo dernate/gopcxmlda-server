@@ -7,6 +7,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -26,16 +27,16 @@ func requestWithReqType(t *testing.T, h *Handler, listAttr, itemAttr string) map
 			map[string]string{"Subscribe": ` ReturnValuesOnReply="true"`}[op] + `>`
 	}
 	list := `<d:ItemList ` + listAttr + `><d:Items ItemName="x" ` + itemAttr + `/></d:ItemList>`
-	outcome := func(iv xmlda.ItemValue) reqTypeOutcome {
+	outcome := func(iv wire.ItemValue) reqTypeOutcome {
 		out := reqTypeOutcome{resultID: iv.ResultID}
 		if iv.Value != nil {
 			out.typeName = iv.Value.TypeName()
 		}
 		return out
 	}
-	read := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h,
+	read := decodeResponse[wire.ReadResponse](t, postSOAP(t, h,
 		soapEnvelopeOpen+open("Read")+list+`</d:Read>`+soapEnvelopeClose))
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h,
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h,
 		soapEnvelopeOpen+open("Subscribe")+list+`</d:Subscribe>`+soapEnvelopeClose))
 	if len(read.RItemList.Items) != 1 || len(sub.RItemList.Items) != 1 {
 		t.Fatalf("got %d and %d items, want one each", len(read.RItemList.Items), len(sub.RItemList.Items))
@@ -82,9 +83,9 @@ func TestReqType_BlankMeansCanonical(t *testing.T) {
 // has succeeds whatever that type is: nothing has to be converted.
 func TestReqType_ItemsOwnType(t *testing.T) {
 	var vendor struct {
-		Value xmlda.ValueElement `xml:"Value"`
+		Value wire.ValueElement `xml:"Value"`
 	}
-	if err := xmlda.Decode([]byte(`<W xmlns:xsi="`+xmlda.XSINamespace+`"><Value xmlns:v="urn:v" xsi:type="v:T"><a/></Value></W>`), &vendor); err != nil {
+	if err := wire.Decode([]byte(`<W xmlns:xsi="`+wire.XSINamespace+`"><Value xmlns:v="urn:v" xsi:type="v:T"><a/></Value></W>`), &vendor); err != nil {
 		t.Fatal(err)
 	}
 	for reqType, v := range map[string]xmlda.Value{
@@ -191,7 +192,7 @@ func TestWrite_LiteralOutOfRange(t *testing.T) {
 		{"unsignedInt", "-1", xmlda.ErrRange},
 		{"unsignedInt", "-x", xmlda.ErrBadType},
 	} {
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("x", tc.xsiType, tc.literal, false)))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("x", tc.xsiType, tc.literal, false)))
 		if id := got.RItemList.Items[0].ResultID; id != tc.want {
 			t.Errorf("writing %q as %s: ResultID %v, want %v", tc.literal, tc.xsiType, id, tc.want)
 		}
@@ -280,7 +281,7 @@ func TestUnqualifiedQNameValue_StaysInItsNamespace(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 	raw := readBody(t, postSOAP(t, h, readRequestBody([]string{"scalar", "array"})))
 	checkWellFormed(t, []byte(raw))
-	got := decodeResponseFrom[xmlda.ReadResponse](t, raw)
+	got := decodeResponseFrom[wire.ReadResponse](t, raw)
 	if v := got.RItemList.Items[0].Value; v == nil || !v.Equal(bare) {
 		t.Errorf("the QName came back as %+v:\n%s", v, raw)
 	}

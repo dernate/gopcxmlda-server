@@ -13,6 +13,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -44,12 +45,12 @@ func (s slowStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error)
 // badItem is refused by the server itself.
 const badItem = `<Items ItemName="bad" ClientItemHandle="bad" MaxAge="soon" Timestamp="soon">` + intValue + `</Items>`
 
-func itemsOf(t *testing.T, op string, resp *http.Response) []xmlda.ItemValue {
+func itemsOf(t *testing.T, op string, resp *http.Response) []wire.ItemValue {
 	t.Helper()
 	if op == "Write" {
-		return decodeResponse[xmlda.WriteResponse](t, resp).RItemList.Items
+		return decodeResponse[wire.WriteResponse](t, resp).RItemList.Items
 	}
-	return decodeResponse[xmlda.ReadResponse](t, resp).RItemList.Items
+	return decodeResponse[wire.ReadResponse](t, resp).RItemList.Items
 }
 
 func TestRequestDeadline_BeforeProcessing(t *testing.T) {
@@ -199,7 +200,7 @@ func TestRequestDeadline_DuringTheReadBack(t *testing.T) {
 			return nil, ctx.Err()
 		})}
 	h := newTestHandler(t, be, Config{}, clk)
-	iv := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("true", deadlineOptions(deadlineIn), writeItem("A", intValue)))).RItemList.Items[0]
+	iv := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("true", deadlineOptions(deadlineIn), writeItem("A", intValue)))).RItemList.Items[0]
 	if !iv.ResultID.IsZero() || iv.Value != nil || !strings.Contains(deref(iv.DiagnosticInfo), "was written") {
 		t.Errorf("got %+v, want a successful write without its value", iv)
 	}
@@ -213,7 +214,7 @@ func TestRequestDeadline_DuringTheReadBack(t *testing.T) {
 	})
 	be.Reader = funcReader(func(context.Context, []backend.ReadRequestItem) (readResults, error) { reads++; return nil, nil })
 	h = newTestHandler(t, be, Config{BackendTimeout: -1}, clk)
-	iv = decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("true", deadlineOptions(2*deadlineIn), writeItem("A", intValue)))).RItemList.Items[0]
+	iv = decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("true", deadlineOptions(2*deadlineIn), writeItem("A", intValue)))).RItemList.Items[0]
 	if !iv.ResultID.IsZero() || iv.Value != nil || reads != 0 {
 		t.Errorf("got %+v after %d reads, want a successful write and no read", iv, reads)
 	}
@@ -330,7 +331,7 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 			h := newTestHandler(t, be, Config{ErrorText: tc.hook, StatusCacheTTL: -1}, clk)
 			postSOAP(t, h, getStatusRequestBody("c"))
 			h.backend.Status = slowStatus{newTestStatus(), clk, tc.passes}
-			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false",
+			got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("false",
 				`<Options RequestDeadline="`+testEpoch.Add(deadlineIn).Format(time.RFC3339)+`"/>`, writeItem("A", intValue)+badItem)))
 			texts := 0
 			for _, e := range got.Errors {
@@ -470,7 +471,7 @@ func TestWithRequestDeadline_EarlierDeadlineWins(t *testing.T) {
 		"client's": {later, sooner},
 	} {
 		parent, cancel := context.WithDeadline(context.Background(), tc.server)
-		ctx, stop := h.withRequestDeadline(parent, xmlda.RequestOptions{RequestDeadline: &tc.client})
+		ctx, stop := h.withRequestDeadline(parent, wire.RequestOptions{RequestDeadline: &tc.client})
 		if got, ok := ctx.Deadline(); !ok || !got.Equal(sooner) {
 			t.Errorf("%s: Deadline %v, %v; want %v", name, got, ok, sooner)
 		}
@@ -503,7 +504,7 @@ func TestRequestDeadline_Subscribe(t *testing.T) {
 	list := `<ItemList>` + writeItem("A", "") + `<Items ItemName="bad" ClientItemHandle="bad" RequestedSamplingRate="soon"/></ItemList>`
 	check := func(t *testing.T, h *Handler, resp *http.Response, timedOut bool) {
 		t.Helper()
-		got := decodeResponse[xmlda.SubscribeResponse](t, resp)
+		got := decodeResponse[wire.SubscribeResponse](t, resp)
 		codes := map[string]xmlda.ErrorCode{}
 		for _, it := range got.RItemList.Items {
 			codes[it.ItemValue.ClientItemHandle] = it.ItemValue.ResultID
@@ -574,7 +575,7 @@ func TestRequestDeadline_PolledRefresh(t *testing.T) {
 			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 				Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour, DefaultSamplingRate: 12 * time.Hour}, clk)
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
+			sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
 			h.backend.Status = slowStatus{newTestStatus(), clk, tc.statusTakes}
 			const timers = 2 // the reaper's and the poll's
 			if !clk.WaitForPending(timers, eventually) {
@@ -598,7 +599,7 @@ func TestRequestDeadline_PolledRefresh(t *testing.T) {
 			}
 			// A WaitTime of 0 is a timer as well.
 			waitFor(t, "the answer", eventually, func() bool { clk.Advance(0); return len(done) == 1 })
-			if got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, <-done); len(got.InvalidServerSubHandles) != 0 || len(got.Errors) != 0 {
+			if got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, <-done); len(got.InvalidServerSubHandles) != 0 || len(got.Errors) != 0 {
 				t.Errorf("got %+v, want an ordinary reply", got)
 			}
 		})
@@ -614,7 +615,7 @@ func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 	st := &blockedStatus{testStatus: newTestStatus(), entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h := newTestHandler(t, backend.Backend{Status: st, Reader: r}, Config{StatusCacheTTL: -1, ReapInterval: 24 * time.Hour}, clk)
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`)))
 	release := sync.OnceFunc(func() { close(st.release) })
 	defer release()
 	st.blocked.Store(true)
@@ -630,7 +631,7 @@ func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 	release()
-	if got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, <-done); len(got.InvalidServerSubHandles) != 0 || len(got.Errors) != 0 {
+	if got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, <-done); len(got.InvalidServerSubHandles) != 0 || len(got.Errors) != 0 {
 		t.Errorf("got %+v, want an ordinary reply", got)
 	}
 }
@@ -639,7 +640,7 @@ func TestRequestDeadline_PolledRefreshDuringTheStatusFetch(t *testing.T) {
 // follows the rule for elements of the rest of it (xmlda, isOwn).
 func TestOptionsBeforeDecoding_Namespace(t *testing.T) {
 	for ns, own := range map[string]bool{xmlda.Namespace: true, "": true, "urn:vendor": false} {
-		doc, err := xmlda.NewDocument([]byte(opElement("Read", "", strings.Replace(deadlineOptions(0), "<Options", `<Options xmlns="`+ns+`"`, 1))))
+		doc, err := wire.NewDocument([]byte(opElement("Read", "", strings.Replace(deadlineOptions(0), "<Options", `<Options xmlns="`+ns+`"`, 1))))
 		if err != nil {
 			t.Fatal(err)
 		}

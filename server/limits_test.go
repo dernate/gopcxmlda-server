@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -52,7 +53,7 @@ func soapBody(inner string) string {
 
 func opElement(name, attrs, inner string) string {
 	return soapBody(`<` + name + ` xmlns="` + xmlda.Namespace + `" xmlns:xsd="` + xmlda.XSDNamespace +
-		`" xmlns:xsi="` + xmlda.XSINamespace + `" ` + attrs + `>` + inner + `</` + name + `>`)
+		`" xmlns:xsi="` + wire.XSINamespace + `" ` + attrs + `>` + inner + `</` + name + `>`)
 }
 
 // TestDefaults_ListLevelStringsAreNotMultipliedPerItem sends, against the
@@ -138,7 +139,7 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		}
 		t.Run("Read/"+name, func(t *testing.T) {
 			h, cb := newHandler(t)
-			got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "",
+			got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, opElement("Read", "",
 				`<ItemList><Items `+tc.attr+`/><Items `+goodWithHandle+`/></ItemList>`)))
 			check(t, got.RItemList.Items[0].ResultID, got.RItemList.Items[1].ResultID)
 			checkForwarded(t, cb)
@@ -146,7 +147,7 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		if !strings.HasPrefix(name, "ReqType") { // a Write item has none
 			t.Run("Write/"+name, func(t *testing.T) {
 				h, cb := newHandler(t)
-				got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="false"`,
+				got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="false"`,
 					`<ItemList><Items `+tc.attr+`>`+val+`</Items><Items `+goodWithHandle+`>`+val+`</Items></ItemList>`)))
 				check(t, got.RItemList.Items[0].ResultID, got.RItemList.Items[1].ResultID)
 				checkForwarded(t, cb)
@@ -154,7 +155,7 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		}
 		t.Run("Subscribe/"+name, func(t *testing.T) {
 			h, cb := newHandler(t)
-			got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+			got := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 				`<ItemList><Items `+tc.attr+`/><Items `+goodWithHandle+`/></ItemList>`)))
 			check(t, got.RItemList.Items[0].ItemValue.ResultID, got.RItemList.Items[1].ItemValue.ResultID)
 			checkForwarded(t, cb)
@@ -164,7 +165,7 @@ func TestOverlongItemIdentifier_IsThatItemsOwnCondition(t *testing.T) {
 		}
 		t.Run("GetProperties/"+name, func(t *testing.T) {
 			h, cb := newHandler(t)
-			got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", "",
+			got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", "",
 				`<ItemIDs `+tc.attr+`/><ItemIDs `+good+`/>`)))
 			check(t, got.PropertyLists[0].ResultID, got.PropertyLists[1].ResultID)
 			checkForwarded(t, cb)
@@ -446,7 +447,7 @@ func TestHandleBrowse_PropertyNamesShrinkThePage(t *testing.T) {
 	seen, pages, cont := 0, 0, ""
 	for {
 		before := b.properties
-		got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseWithNames(100, cont)))
+		got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseWithNames(100, cont)))
 		if n, most := b.properties-before, 50*len(standardPropertyNames); n > most {
 			t.Fatalf("one page asked the backend for %d properties, want at most %d", n, most)
 		}
@@ -467,7 +468,7 @@ func TestHandleBrowse_PropertyNamesShrinkThePage(t *testing.T) {
 	}
 
 	// A request for no more than the standard properties is not affected.
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseWithNames(len(standardPropertyNames), "")))
+	got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseWithNames(len(standardPropertyNames), "")))
 	if len(got.Elements) != 50 {
 		t.Errorf("got %d elements for %d names, want the full page of 50", len(got.Elements), len(standardPropertyNames))
 	}
@@ -480,7 +481,7 @@ func TestHandleBrowse_ManyPropertyNames_DefaultConfig(t *testing.T) {
 	be.Browser = &catalogBrowser{total: 5000}
 	h := newTestHandler(t, be, Config{}, nil)
 	raw := readBody(t, postSOAP(t, h, browseWithNames(1000, "")))
-	got := decodeResponseFrom[xmlda.BrowseResponse](t, raw)
+	got := decodeResponseFrom[wire.BrowseResponse](t, raw)
 	if len(got.Elements) == 0 || !got.MoreElements || got.ContinuationPoint == "" {
 		t.Errorf("got %d elements, MoreElements=%v: want a usable first page", len(got.Elements), got.MoreElements)
 	}

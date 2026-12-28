@@ -18,6 +18,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -33,7 +34,7 @@ func TestReplies_HaveAContentLength(t *testing.T) {
 		Properties: &testProperties{props: map[backend.ItemRef][]backend.Property{{ItemName: "A"}: nil}}}, Config{ReapInterval: time.Hour}, nil)
 	addr := serveTCP(t, h)
 	handle := func(item string) string {
-		return decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody(item, "c", true))).ServerSubHandle
+		return decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody(item, "c", true))).ServerSubHandle
 	}
 	for _, proto := range []string{"HTTP/1.0", "HTTP/1.1"} {
 		for name, tc := range map[string]struct {
@@ -207,8 +208,8 @@ func TestDelivery_ClientThatCloses(t *testing.T) {
 				raw = readBody(t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 					`<ItemList EnableBuffering="true"><Items ItemName="A"/></ItemList>`)))
 			}
-			handle := decodeResponseFrom[xmlda.SubscribeResponse](t, raw).ServerSubHandle
-			if got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle))); len(got.InvalidServerSubHandles) != 0 {
+			handle := decodeResponseFrom[wire.SubscribeResponse](t, raw).ServerSubHandle
+			if got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle))); len(got.InvalidServerSubHandles) != 0 {
 				t.Fatalf("the client was given a handle that does not work: %+v", got)
 			}
 
@@ -216,9 +217,9 @@ func TestDelivery_ClientThatCloses(t *testing.T) {
 			r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"))
 			fake.Advance(time.Second)
 			raw = exchange(refreshBody("false", handle, "gone"))
-			next := texts(t, decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle))))
+			next := texts(t, decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle))))
 			if tc.reads {
-				if s := texts(t, decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)); s != "a" || next != "" {
+				if s := texts(t, decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)); s != "a" || next != "" {
 					t.Errorf("the client got %q and then %q, want the change once", s, next)
 				}
 				if got := metrics.subscriptionErrors(); len(got) != 0 {
@@ -285,7 +286,7 @@ func TestPolledRefresh_ReductionKeepsWhatFits(t *testing.T) {
 	if len(raw) > limit || len(raw) < limit-3500 {
 		t.Errorf("the reply has %d bytes: it should use the limit of %d but for less than one change", len(raw), limit)
 	}
-	got := decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+	got := decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)
 	s := texts(t, got)
 	large, small, _ := strings.Cut(s, "t")
 	if small != "abcdefghijklmnopqrst" {
@@ -319,7 +320,7 @@ func TestPolledRefresh_FaultKeepsTheSubscription(t *testing.T) {
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 		Config{ReapInterval: time.Second, ReapGraceMultiplier: 1, MaxResponseBytes: 4000}, fake)
-	handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
+	handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
 		`ReturnValuesOnReply="true" SubscriptionPingRate="5000"`, `<ItemList><Items ItemName="A"/></ItemList>`))).ServerSubHandle
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(strings.Repeat("v", 5000)))
 	for range 5 {
@@ -348,7 +349,7 @@ func TestPolledRefresh_ReductionTriesTwice(t *testing.T) {
 		}
 		return strings.Repeat("t", 10_000)
 	}
-	got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles...)))
+	got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles...)))
 	if s := texts(t, got); s != "!d" || !got.DataBufferOverflow { // the 30th
 		t.Errorf("got %q (overflow %v), want the latest value only", s, got.DataBufferOverflow)
 	}
@@ -370,7 +371,7 @@ func TestDelivery_WaitsForTheReset(t *testing.T) {
 	w := &resetWriter{ResponseRecorder: httptest.NewRecorder(), roundTrip: resetWait / 5}
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(refreshBody("false", handles[0]))).WithContext(ctx))
 	h.cfg.RequiresFault = DefaultRequiresFault
-	got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles[0])))
+	got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles[0])))
 	if s := texts(t, got); s != "a" {
 		t.Errorf("the next refresh has %q, want the change that was not delivered", s)
 	}

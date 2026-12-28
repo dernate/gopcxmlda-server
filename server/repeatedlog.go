@@ -5,6 +5,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -53,7 +54,7 @@ func (h *Handler) logAlteredCode(field, subject string, code xmlda.ErrorCode) {
 // header names another encoding than it uses. The header decides, so the
 // request is served, but names with other characters than ASCII do not mean
 // what the client wanted, and all it sees is that there is no such item.
-func (h *Handler) logDoubtfulCharset(doc *xmlda.Document) {
+func (h *Handler) logDoubtfulCharset(doc *wire.Document) {
 	if charset := doc.DoubtfulCharset(); charset != "" {
 		h.logItemProblem(h.log.Warn, "charset", charset, "a request was read in the encoding its Content-Type header names, "+
 			"but seems to be in another one; names in it will not match", "charset", charset)

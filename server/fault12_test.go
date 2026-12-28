@@ -18,6 +18,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -414,7 +415,7 @@ func TestFault12_ByCause(t *testing.T) {
 		value   string
 		code    xmlda.ErrorCode
 		text    string
-		handler func(*Handler, context.Context, http.ResponseWriter, *xmlda.Document, opContext) // instead of ServeHTTP
+		handler func(*Handler, context.Context, http.ResponseWriter, *wire.Document, opContext) // instead of ServeHTTP
 	}{
 		"no items, Read":      {body: opElement("Read", "", ""), value: sender, code: xmlda.ErrFail, text: "at least one item is required"},
 		"no items, Write":     {body: opElement("Write", "", list(0)), value: sender, code: xmlda.ErrFail, text: "at least one item is required"},
@@ -509,7 +510,7 @@ func TestFault12_ByCause(t *testing.T) {
 					r.Header.Set("Content-Type", version.ContentType())
 					h.ServeHTTP(w, r)
 				} else {
-					doc, err := xmlda.NewDocument([]byte(body))
+					doc, err := wire.NewDocument([]byte(body))
 					if err != nil {
 						t.Fatal(err)
 					}

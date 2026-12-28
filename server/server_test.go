@@ -12,6 +12,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -66,7 +67,7 @@ func TestServer_Shutdown_UnblocksLongPollBeforeWaitingOnHTTP(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 
 	subResp := postSOAPReal(t, client, addr, subscribeRequestBody("Item1", "CIH1", true))
-	sub := decodeResponseBody[xmlda.SubscribeResponse](t, subResp)
+	sub := decodeResponseBody[wire.SubscribeResponse](t, subResp)
 	handle := sub.ServerSubHandle
 
 	// A Hold time far beyond anything this test will wait out in real

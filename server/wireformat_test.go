@@ -19,6 +19,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -232,7 +233,7 @@ func checkValueTypes(t *testing.T, doc []byte) {
 		}
 		var raw string
 		for _, a := range se.Attr {
-			if a.Name.Space == xmlda.XSINamespace && a.Name.Local == "type" {
+			if a.Name.Space == wire.XSINamespace && a.Name.Local == "type" {
 				raw = a.Value
 			}
 		}
@@ -428,7 +429,7 @@ func wireCases(t *testing.T, h *Handler) []wireCase {
 // cancel cases operate on, returning its handle.
 func createGoldenSubscription(t *testing.T, h *Handler) string {
 	t.Helper()
-	resp := decodeResponse[xmlda.SubscribeResponse](t,
+	resp := decodeResponse[wire.SubscribeResponse](t,
 		postSOAP(t, h, subscribeRequestBody("Scalar", "CIH-scalar", true)))
 	if resp.ServerSubHandle == "" {
 		t.Fatal("setup: Subscribe returned no ServerSubHandle")
@@ -555,20 +556,20 @@ func TestNoDuplicateAttributes(t *testing.T) {
 		v    any
 	}{
 		// xsi:type (opc) + ResultID (opc): the shape that shipped broken.
-		{"itemvalue_with_resultid", xmlda.ItemValue{
+		{"itemvalue_with_resultid", wire.ItemValue{
 			ItemName: "A", ResultID: xmlda.ErrUnknownItemName, Quality: ptr(xmlda.NewGoodQuality()),
 		}},
-		{"itemvalue_full", xmlda.ItemValue{
+		{"itemvalue_full", wire.ItemValue{
 			ItemName: "A", ItemPath: strPtr("Path"), ClientItemHandle: "H",
 			Value: &arr, Quality: ptr(xmlda.NewQuality(xmlda.QualityUncertain, xmlda.LimitHigh, 3)),
 			Timestamp: &ts, ResultID: xmlda.SuccessClamp, DiagnosticInfo: ptr("diag"),
 		}},
 		// Name (opc) + ResultID (opc).
-		{"itemproperty_standard_with_resultid", xmlda.ItemProperty{
+		{"itemproperty_standard_with_resultid", wire.ItemProperty{
 			Name: xmlda.StandardPropertyName(xmlda.PropDataType), ResultID: xmlda.ErrInvalidPID,
 		}},
 		// Both QNames unqualified: two xmlns="" declarations.
-		{"itemproperty_vendor_unqualified", xmlda.ItemProperty{
+		{"itemproperty_vendor_unqualified", wire.ItemProperty{
 			Name:     xmlda.QName{Local: "vendorProp"},
 			ResultID: xmlda.ErrorCode{QName: xmlda.QName{Local: "E_VENDOR"}},
 		}},
@@ -580,13 +581,13 @@ func TestNoDuplicateAttributes(t *testing.T) {
 		// input: §3.1.9 requires a vendor result code to be namespaced and
 		// §3.1.10 requires the same of a vendor property, and nothing says
 		// they must be the same vendor.
-		{"itemproperty_two_vendor_namespaces", xmlda.ItemProperty{
+		{"itemproperty_two_vendor_namespaces", wire.ItemProperty{
 			Name:     xmlda.QName{Space: "http://vendor-a.example/props", Local: "myProp"},
 			ResultID: xmlda.ErrorCode{QName: xmlda.QName{Space: "http://vendor-b.example/codes", Local: "E_VENDOR"}},
 		}},
 		// Three, to prove the fallback keeps counting rather than
 		// colliding again on the second retry.
-		{"itemproperty_three_vendor_namespaces", xmlda.ItemProperty{
+		{"itemproperty_three_vendor_namespaces", wire.ItemProperty{
 			Name:     xmlda.QName{Space: "http://vendor-a.example/props", Local: "myProp"},
 			ResultID: xmlda.ErrorCode{QName: xmlda.QName{Space: "http://vendor-b.example/codes", Local: "E_VENDOR"}},
 			Value:    ptr(xmlda.NewQNameValue(xmlda.QName{Space: "http://vendor-c.example/types", Local: "someType"})),
@@ -594,11 +595,11 @@ func TestNoDuplicateAttributes(t *testing.T) {
 		// An ItemValue whose xsi:type is OPC and whose ResultID is a
 		// vendor code: two namespaces, two distinct conventional prefixes,
 		// so no renaming should occur.
-		{"itemvalue_vendor_resultid", xmlda.ItemValue{
+		{"itemvalue_vendor_resultid", wire.ItemValue{
 			ItemName: "A", Quality: ptr(xmlda.NewGoodQuality()),
 			ResultID: xmlda.ErrorCode{QName: xmlda.QName{Space: "http://vendor-a.example/codes", Local: "E_VENDOR"}},
 		}},
-		{"itemproperty_with_value", xmlda.ItemProperty{
+		{"itemproperty_with_value", wire.ItemProperty{
 			Name: xmlda.StandardPropertyName(xmlda.PropValue), Value: &scalar,
 		}},
 		// xsi:type is xsd:QName and the value is also XSD-namespaced:
@@ -608,23 +609,23 @@ func TestNoDuplicateAttributes(t *testing.T) {
 		{"qname_value_opc", &vendorQName},
 		// xsi:type xsd:QName plus an xmlns="" reset for the bare value.
 		{"qname_value_bare", &bareQName},
-		{"reply_base", xmlda.ReplyBase{
+		{"reply_base", wire.ReplyBase{
 			RcvTime: ts, ReplyTime: ts, ClientRequestHandle: "H",
 			RevisedLocaleID: "en-US", ServerState: xmlda.ServerStateRunning,
 		}},
 		{"quality", xmlda.NewQuality(xmlda.QualityBadCommFailure, xmlda.LimitLow, 7)},
-		{"opcerror", xmlda.DedupeErrors([]xmlda.ErrorCode{xmlda.ErrTimedOut}, xmlda.StandardErrorText)},
+		{"opcerror", wire.DedupeErrors([]xmlda.ErrorCode{xmlda.ErrTimedOut}, xmlda.StandardErrorText)},
 		{"array_value", &arr},
 		{"nil_value", ptr(xmlda.NewNil(xmlda.QName{Space: xmlda.Namespace, Local: "ArrayOfDouble"}))},
-		{"subscribe_item_value", xmlda.SubscribeItemValue{
+		{"subscribe_item_value", wire.SubscribeItemValue{
 			RevisedSamplingRate: 1000,
-			ItemValue: xmlda.ItemValue{
+			ItemValue: wire.ItemValue{
 				ItemName: "A", ResultID: xmlda.SuccessUnsupportedRate, Quality: ptr(xmlda.NewGoodQuality()),
 			},
 		}},
-		{"property_reply_list", xmlda.PropertyReplyList{
+		{"property_reply_list", wire.PropertyReplyList{
 			ItemName: "A", ResultID: xmlda.ErrUnknownItemName,
-			Properties: []xmlda.ItemProperty{{
+			Properties: []wire.ItemProperty{{
 				Name: xmlda.StandardPropertyName(xmlda.PropQuality), ResultID: xmlda.ErrInvalidPID,
 			}},
 		}},

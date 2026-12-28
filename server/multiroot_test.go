@@ -6,6 +6,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -55,7 +56,7 @@ func TestServeHTTP_ContentAfterTheEnvelope(t *testing.T) {
 		"byte-order mark and declaration":   "\uFEFF" + `<?xml version="1.0" encoding="UTF-8"?>` + valid,
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, body))
+			got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, body))
 			if len(got.RItemList.Items) != 1 || got.RItemList.Items[0].Value == nil {
 				t.Errorf("the request was not served: %+v", got.RItemList.Items)
 			}
@@ -71,7 +72,7 @@ func TestServeHTTP_LongNamespaceName(t *testing.T) {
 	be, _, _ := newRWBackend(t)
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 	request := func(length, items int) string {
-		return soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" xmlns:xsi="` + xmlda.XSINamespace +
+		return soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" xmlns:xsi="` + wire.XSINamespace +
 			`" xmlns:v="` + strings.Repeat("x", length) + `" ReturnValuesOnReply="true">` +
 			`<Options ReturnDiagnosticInfo="true"/><ItemList>` +
 			strings.Repeat(`<Items ItemName="i"><Value xsi:type="v:T"><unbound:a/></Value></Items>`, items) +
@@ -86,7 +87,7 @@ func TestServeHTTP_LongNamespaceName(t *testing.T) {
 	if limit := uint64(20 * len(body)); allocated > limit {
 		t.Errorf("a request of %d bytes allocated %d bytes, want at most %d", len(body), allocated, limit)
 	}
-	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, request(1024, 1)))
+	got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, request(1024, 1)))
 	if id := got.RItemList.Items[0].ResultID; id != xmlda.ErrBadType {
 		t.Errorf("a name of 1024 bytes: ResultID %v, want the item's own %v", id, xmlda.ErrBadType)
 	}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -85,7 +86,7 @@ var disputed = map[string]string{
 }
 
 // value is the start tag for a value in a document of ours.
-const value = `<Value xmlns:opc="` + xmlda.Namespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace + `" xsi:type="%s">%s</Value>`
+const value = `<Value xmlns:opc="` + xmlda.Namespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace + `" xsi:type="%s">%s</Value>`
 
 // written is a reply in which one item has the given <Value>.
 func written(content string) []byte {
@@ -99,11 +100,11 @@ func written(content string) []byte {
 func encoded(t *testing.T, v xmlda.Value) [][]byte {
 	t.Helper()
 	now := time.Date(2026, 3, 4, 9, 30, 0, 0, time.UTC)
-	base := xmlda.ReplyBase{RcvTime: now, ReplyTime: now, ServerState: xmlda.ServerStateRunning}
+	base := wire.ReplyBase{RcvTime: now, ReplyTime: now, ServerState: xmlda.ServerStateRunning}
 	array := xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{v, v}))
-	read := xmlda.ReadResponse{Result: base, RItemList: xmlda.ItemValueList{Items: []xmlda.ItemValue{{Value: &v}, {Value: &array}}}}
-	properties := xmlda.GetPropertiesResponse{Result: base, PropertyLists: []xmlda.PropertyReplyList{{
-		Properties: []xmlda.ItemProperty{{Name: xmlda.QName{Space: xmlda.Namespace, Local: "value"}, Value: &v}}}}}
+	read := wire.ReadResponse{Result: base, RItemList: wire.ItemValueList{Items: []wire.ItemValue{{Value: &v}, {Value: &array}}}}
+	properties := wire.GetPropertiesResponse{Result: base, PropertyLists: []wire.PropertyReplyList{{
+		Properties: []wire.ItemProperty{{Name: xmlda.QName{Space: xmlda.Namespace, Local: "value"}, Value: &v}}}}}
 	return [][]byte{
 		marshal(t, soap.Version11, read), marshal(t, soap.Version12, properties),
 	}
@@ -112,14 +113,14 @@ func encoded(t *testing.T, v xmlda.Value) [][]byte {
 // marshal does what package server does with a response.
 func marshal[T any](t *testing.T, version soap.Version, resp T) []byte {
 	t.Helper()
-	ns := xmlda.ResponseNamespaces()
+	ns := wire.ResponseNamespaces()
 	byPrefix := map[string]string{}
 	for uri, prefix := range ns {
 		byPrefix[prefix] = uri
 	}
 	var out bytes.Buffer
 	enc := xml.NewEncoder(&out)
-	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
+	defer wire.DeclareAncestorNamespaces(enc, ns)()
 	if err := enc.Encode(soap.Envelope[T]{Version: version, Body: soap.Body[T]{Content: &resp}, ExtraNamespaces: byPrefix}); err != nil {
 		t.Fatalf("a value that CheckEncodable accepts cannot be encoded: %v", err)
 	}
@@ -178,8 +179,8 @@ func TestLiterals_LibraryAgreesWithXmllint(t *testing.T) {
 		literals := table[typeName]
 		for _, literal := range slices.Concat(literals.Valid, literals.Invalid, literals.Unsupported, literals.Tolerated) {
 			content := fmt.Sprintf(value, "xsd:"+typeName, literal)
-			var element xmlda.ValueElement
-			err := xmlda.Decode([]byte(content), &element)
+			var element wire.ValueElement
+			err := wire.Decode([]byte(content), &element)
 			v := element.Value
 			apart := slices.Contains(literals.Unsupported, literal) || slices.Contains(literals.Tolerated, literal)
 			rows = append(rows, row{typeName + " " + literal, err == nil, apart})
@@ -250,8 +251,8 @@ func TestUnderstoodValues_MakeValidReplies(t *testing.T) {
 		}
 	}
 	try := func(typeName, content string) {
-		var element xmlda.ValueElement
-		if err := xmlda.Decode(fmt.Appendf(nil, value, typeName, content), &element); err != nil {
+		var element wire.ValueElement
+		if err := wire.Decode(fmt.Appendf(nil, value, typeName, content), &element); err != nil {
 			return
 		}
 		v := element.Value

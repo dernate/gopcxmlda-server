@@ -27,6 +27,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/internal/subscription"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -417,9 +418,9 @@ func (h *Handler) noteBackend(st backend.ServerStatus, err error) {
 // Faulting on any of that would break interoperability for no protocol
 // benefit. But a header that names a *different* operation than the body
 // is a genuine client bug worth being able to see, and until now
-// xmlda.Operation.SOAPAction was computed for all eight operations and
+// wire.Operation.SOAPAction was computed for all eight operations and
 // then never read by anything.
-func (h *Handler) checkSOAPAction(r *http.Request, op xmlda.Operation) {
+func (h *Handler) checkSOAPAction(r *http.Request, op wire.Operation) {
 	raw := strings.TrimSpace(r.Header.Get("SOAPAction"))
 	raw = strings.Trim(raw, `"`)
 	if raw == "" || raw == op.SOAPAction {
@@ -683,22 +684,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One Document for the whole request: its namespace-prefix table is
 	// built once here and reused by the typed decode in each handler,
 	// instead of being rebuilt from scratch per decode.
-	doc, err := xmlda.NewDocumentWithCharset(body, charsetOf(r.Header.Get("Content-Type")), xmlda.DocumentLimits{
+	doc, err := wire.NewDocumentWithCharset(body, charsetOf(r.Header.Get("Content-Type")), wire.DocumentLimits{
 		MaxElementDepth:    h.cfg.MaxElementDepth,
 		MaxSize:            h.cfg.MaxRequestBodyBytes,
 		MaxNamespaceLength: h.cfg.MaxIdentifierLength,
 		MaxItems:           h.cfg.MaxItemsPerRequest,
 	})
 	if err != nil {
-		var refused *xmlda.DocumentError
+		var refused *wire.DocumentError
 		if errors.As(err, &refused) {
 			// Known as soon as the root element was read, whatever is wrong
 			// behind it.
 			version = soap.VersionOf(refused.EnvelopeNamespace)
 			fw.refused = refused
 		}
-		var tooMany *xmlda.TooManyItemsError
-		var tooLong *xmlda.NamespaceTooLongError
+		var tooMany *wire.TooManyItemsError
+		var tooLong *wire.NamespaceTooLongError
 		if errors.As(err, &tooMany) || errors.As(err, &tooLong) {
 			// Not a malformed document but one over a configured limit.
 			if name := refused.Operation.Name.Local; name != "" {
@@ -719,7 +720,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.refuseOverlong(w, version, opName, "namespace name", xmlda.ErrOutOfMemory)
 			return
 		}
-		var tooLarge *xmlda.DocumentTooLargeError
+		var tooLarge *wire.DocumentTooLargeError
 		if errors.As(err, &tooLarge) {
 			h.refuseTooLarge(w, apparentVersion(r, body))
 			return
@@ -1039,7 +1040,7 @@ func charsetOf(ct string) string {
 
 // soapVersion reports the SOAP version a decoded request was written in,
 // so the response can be written in the same one.
-func soapVersion(doc *xmlda.Document) soap.Version {
+func soapVersion(doc *wire.Document) soap.Version {
 	if doc == nil {
 		return soap.Version11
 	}
@@ -1095,7 +1096,7 @@ func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Versi
 	// xmlda.Value self-contained — but inside a full response it produced
 	// 6004 xmlns declarations for a 1000-item Read, 62 % of the bytes on
 	// the wire, on every poll cycle.
-	ns := xmlda.ResponseNamespaces()
+	ns := wire.ResponseNamespaces()
 	byPrefix := make(map[string]string, len(ns))
 	for uri, prefix := range ns {
 		byPrefix[prefix] = uri
@@ -1107,7 +1108,7 @@ func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Versi
 	}
 	_, err := io.WriteString(out, xml.Header)
 	enc := xml.NewEncoder(out)
-	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
+	defer wire.DeclareAncestorNamespaces(enc, ns)()
 	if err == nil {
 		err = enc.Encode(env)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -76,7 +77,7 @@ func doRawPost(url, body string) (int, []byte, error) {
 func rawDecode[T any](t *testing.T, data []byte) *T {
 	t.Helper()
 	var env soap.Envelope[T]
-	if err := xmlda.Decode(data, &env); err != nil {
+	if err := wire.Decode(data, &env); err != nil {
 		t.Fatalf("decoding response: %v\nbody: %s", err, data)
 	}
 	if env.Body.Fault != nil {
@@ -132,7 +133,7 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("got status %d, want 200: %s", status, data)
 		}
-		out := rawDecode[xmlda.ReadResponse](t, data)
+		out := rawDecode[wire.ReadResponse](t, data)
 		if len(out.RItemList.Items) != n {
 			t.Fatalf("got %d reply items, want %d", len(out.RItemList.Items), n)
 		}
@@ -158,7 +159,7 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("Subscribe got status %d: %s", status, data)
 		}
-		sub := rawDecode[xmlda.SubscribeResponse](t, data)
+		sub := rawDecode[wire.SubscribeResponse](t, data)
 		if sub.ServerSubHandle == "" {
 			t.Fatal("no subscription handle")
 		}
@@ -182,14 +183,14 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("an offsetless HoldTime faulted the poll (status %d): %s", status, data)
 		}
-		poll := rawDecode[xmlda.SubscriptionPolledRefreshResponse](t, data)
+		poll := rawDecode[wire.SubscriptionPolledRefreshResponse](t, data)
 		if len(poll.RItemList) != 1 {
 			t.Fatalf("got %d subscription result lists, want 1", len(poll.RItemList))
 		}
 
 		// The same widening on the Write path.
 		wBody := rawEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `"` +
-			` xmlns:xsi="` + xmlda.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
+			` xmlns:xsi="` + wire.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
 			`<Options ReturnItemName="true"/><ItemList>` +
 			`<Items ItemName="Plant/BuildingB/Tank1/Label" Timestamp="2026-08-30T12:00:00">` +
 			`<Value xsi:type="xsd:string">from-docker</Value></Items>` +
@@ -198,7 +199,7 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("an offsetless item Timestamp faulted the Write (status %d): %s", status, data)
 		}
-		rawDecode[xmlda.WriteResponse](t, data)
+		rawDecode[wire.WriteResponse](t, data)
 	})
 
 	// The fixture's items each have one canonical data type, and a write
@@ -214,7 +215,7 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 	t.Run("a write in another numeric type is coerced, not stored verbatim", func(t *testing.T) {
 		const speed = "Plant/BuildingA/Line1/Motor1/Speed"
 
-		write := func(t *testing.T, xsiType, literal string) xmlda.ItemValue {
+		write := func(t *testing.T, xsiType, literal string) wire.ItemValue {
 			t.Helper()
 			body := rawEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `">` +
 				`<ItemList><Items ItemName="` + speed + `">` +
@@ -222,21 +223,21 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 				// SOAP-ENV, and an unbound xsi prefix makes xsi:type a
 				// different, meaningless attribute — the value would
 				// then carry no type at all.
-				`<Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace +
+				`<Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace +
 				`" xsi:type="` + xsiType + `">` +
 				literal + `</Value></Items></ItemList></Write>` + rawEnvelopeClose
 			status, data := rawPost(t, url, body)
 			if status != http.StatusOK {
 				t.Fatalf("got status %d, want 200: %s", status, data)
 			}
-			out := rawDecode[xmlda.WriteResponse](t, data)
+			out := rawDecode[wire.WriteResponse](t, data)
 			if len(out.RItemList.Items) != 1 {
 				t.Fatalf("got %d items, want 1: %s", len(out.RItemList.Items), data)
 			}
 			return out.RItemList.Items[0]
 		}
 
-		readBack := func(t *testing.T) xmlda.ItemValue {
+		readBack := func(t *testing.T) wire.ItemValue {
 			t.Helper()
 			body := rawEnvelopeOpen + `<Read xmlns="` + xmlda.Namespace + `">` +
 				`<ItemList><Items ItemName="` + speed + `"/></ItemList></Read>` + rawEnvelopeClose
@@ -244,7 +245,7 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 			if status != http.StatusOK {
 				t.Fatalf("got status %d, want 200: %s", status, data)
 			}
-			out := rawDecode[xmlda.ReadResponse](t, data)
+			out := rawDecode[wire.ReadResponse](t, data)
 			if len(out.RItemList.Items) != 1 {
 				t.Fatalf("got %d items, want 1: %s", len(out.RItemList.Items), data)
 			}
@@ -307,7 +308,7 @@ func TestDockerServer_TolerantInput(t *testing.T) {
 		if !strings.Contains(string(data), `QualityField="bad"`) {
 			t.Errorf("the failing item's Quality does not spell out bad:\n%s", data)
 		}
-		out := rawDecode[xmlda.ReadResponse](t, data)
+		out := rawDecode[wire.ReadResponse](t, data)
 		for _, iv := range out.RItemList.Items {
 			if iv.ClientItemHandle != "BAD" {
 				continue
@@ -341,7 +342,7 @@ func TestDockerServer_ContinuationPointIsAuthenticated(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("Browse got status %d: %s", status, data)
 	}
-	first := rawDecode[xmlda.BrowseResponse](t, data)
+	first := rawDecode[wire.BrowseResponse](t, data)
 	if first.ContinuationPoint == "" {
 		t.Fatalf("no continuation point for a paged Browse; MoreElements=%v, %d elements",
 			first.MoreElements, len(first.Elements))
@@ -402,7 +403,7 @@ func TestDockerServer_DefaultLimitsAreUsable(t *testing.T) {
 			`<Options/><ItemList><Items ItemName="` + dockerItem + `" ClientItemHandle="C1"/></ItemList>` +
 			`</Subscribe>` + rawEnvelopeClose
 		_, data := rawPost(t, url, subBody)
-		sub := rawDecode[xmlda.SubscribeResponse](t, data)
+		sub := rawDecode[wire.SubscribeResponse](t, data)
 		t.Cleanup(func() {
 			rawPost(t, url, rawEnvelopeOpen+
 				`<SubscriptionCancel xmlns="`+xmlda.Namespace+`" ServerSubHandle="`+sub.ServerSubHandle+`"/>`+
@@ -424,7 +425,7 @@ func TestDockerServer_DefaultLimitsAreUsable(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("a two-minute HoldTime faulted under the shipped defaults (status %d): %s", status, data)
 		}
-		rawDecode[xmlda.SubscriptionPolledRefreshResponse](t, data)
+		rawDecode[wire.SubscriptionPolledRefreshResponse](t, data)
 		// It must actually have held for about the full two minutes, since
 		// the default ceiling is now 120s — proof the request was honored
 		// rather than silently answered immediately.

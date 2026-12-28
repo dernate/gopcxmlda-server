@@ -7,6 +7,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -32,7 +33,7 @@ func TestQualifiedTypes(t *testing.T) {
 			h := newTestHandler(t, be, Config{}, clock.Real{})
 			responses := map[string]string{
 				"Write": readBody(t, postSOAP(t, h, soapEnvelopeOpen+`<Write xmlns="`+xmlda.Namespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
-					`" xmlns:xsi="`+xmlda.XSINamespace+`" ReturnValuesOnReply="true"><ItemList><Items ItemName="x"`+form[0]+
+					`" xmlns:xsi="`+wire.XSINamespace+`" ReturnValuesOnReply="true"><ItemList><Items ItemName="x"`+form[0]+
 					`><Value xsi:type=`+form[1]+`/Value></Items></ItemList></Write>`+soapEnvelopeClose)),
 			}
 			got, err := be.Reader.Read(t.Context(), []backend.ReadRequestItem{{Ref: backend.ItemRef{ItemName: "x"}}})

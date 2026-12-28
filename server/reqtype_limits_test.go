@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -87,7 +88,7 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 			}
 			for limit, ns := range map[int]string{64: fits, -1: strings.Repeat("n", 5000)} {
 				resp, _ := write(ns, limit)
-				// Not decoded: xmlda.Decode has a limit of its own.
+				// Not decoded: wire.Decode has a limit of its own.
 				raw := readBody(t, resp)
 				if resp.StatusCode != http.StatusOK || strings.Contains(raw, "ResultID") || !strings.Contains(raw, `="`+ns+`"`) {
 					t.Errorf("namespace of %d bytes with a limit of %d: status %d, want the value back: %.1000s", len(ns), limit, resp.StatusCode, raw)
@@ -106,7 +107,7 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 				be, _, store := newRWBackend(t)
 				store.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(0))
 				h := newTestHandler(t, be, Config{MaxIdentifierLength: limit}, nil)
-				got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write",
+				got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, opElement("Write",
 					`ReturnValuesOnReply="true" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v"`,
 					`<ItemList><Items ItemName="A">`+value+`</Items></ItemList>`))).RItemList.Items[0]
 				if got.ResultID != want {
@@ -118,7 +119,7 @@ func TestWrite_ValueTypeNamespacesAreIdentifiers(t *testing.T) {
 	t.Run("the content itself is not an identifier", func(t *testing.T) {
 		w := &countingBackend{}
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: w, Writer: w}, Config{MaxIdentifierLength: 64}, nil)
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("A", "string", strings.Repeat("v", 5000), false)))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("A", "string", strings.Repeat("v", 5000), false)))
 		if !got.RItemList.Items[0].ResultID.IsZero() || w.items != 1 {
 			t.Errorf("a long value was refused: %+v", got.RItemList.Items[0])
 		}
@@ -154,7 +155,7 @@ func TestUndefinedTypeOfTheProtocol(t *testing.T) {
 				"element of array": `<Value xmlns:p="` + xmlda.Namespace + `" xsi:type="p:ArrayOfAnyType">` + strings.NewReplacer("<Value", "<anyType", "</Value", "</anyType").Replace(value) + `</Value>`,
 			} {
 				raw, w := post(ns, "Write", `ReturnValuesOnReply="true"`, writeItem("A", v))
-				got := decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items[0].ResultID
+				got := decodeResponseFrom[wire.WriteResponse](t, raw).RItemList.Items[0].ResultID
 				if got != want || (w.items != 0) != want.IsZero() {
 					t.Errorf("%s as %s, %s: ResultID %v and %d items written, want %v", name, where, ns, got, w.items, want)
 				}
@@ -225,7 +226,7 @@ func TestTypesOfValues(t *testing.T) {
 					w := &storingWriter{r: r}
 					h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r, Writer: w}, Config{}, nil)
 					raw := readBody(t, postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="true" `+ns, `<ItemList>`+writeItem("A", v)+`</ItemList>`)))
-					got := decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items[0].ResultID
+					got := decodeResponseFrom[wire.WriteResponse](t, raw).RItemList.Items[0].ResultID
 					if got != want || (w.items != 0) != tc.defined {
 						t.Errorf("Write of a %s: ResultID %v and %d items written, want %v", form, got, w.items, want)
 					}

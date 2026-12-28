@@ -7,11 +7,12 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
-	var env soap.Envelope[xmlda.GetPropertiesRequest]
+func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
+	var env soap.Envelope[wire.GetPropertiesRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("GetProperties", "parse")
 		writeFault(w, soapVersion(doc), h.requestDecodeFault("GetProperties", err))
@@ -73,7 +74,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		}
 		refs[i] = ref
 		if err := h.itemIdentifierError(id.ItemName, id.ItemPath, "", nil); err != nil {
-			results[i].ResultID = xmlda.ItemResultIDFor(err)
+			results[i].ResultID = wire.ItemResultIDFor(err)
 			refused++
 			continue
 		}
@@ -102,7 +103,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 	}
 
 	values := h.newReplyValues(ctx, w)
-	lists := make([]xmlda.PropertyReplyList, len(req.ItemIDs))
+	lists := make([]wire.PropertyReplyList, len(req.ItemIDs))
 	var codes []xmlda.ErrorCode
 	for i, id := range req.ItemIDs {
 		res := results[i]
@@ -114,7 +115,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		// could not match them against what it asked for.
 		h.noteCode(res.ResultID)
 		h.logAlteredCode("item ResultID", id.ItemName, res.ResultID)
-		list := xmlda.PropertyReplyList{ItemName: id.ItemName, ResultID: res.ResultID}
+		list := wire.PropertyReplyList{ItemName: id.ItemName, ResultID: res.ResultID}
 		if id.ItemPath != nil || req.ItemPath != nil {
 			path := refs[i].ItemPath
 			list.ItemPath = &path
@@ -130,7 +131,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		}
 		var err error
 		if list.Properties, err = h.itemProperties(values, res.Value, asked, req.ReturnPropertyValues); err != nil {
-			refuseResponse(h, w, "GetProperties", soapVersion(doc), xmlda.GetPropertiesResponse{}, err, "")
+			refuseResponse(h, w, "GetProperties", soapVersion(doc), wire.GetPropertiesResponse{}, err, "")
 			return
 		}
 		for _, p := range list.Properties {
@@ -140,7 +141,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		codes = append(codes, res.ResultID)
 	}
 
-	opts := xmlda.RequestOptions{
+	opts := wire.RequestOptions{
 		ClientRequestHandle: req.ClientRequestHandle,
 		LocaleID:            req.LocaleID,
 		// Resolved through the request's OWN accessor, then passed on as an
@@ -151,7 +152,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		// the client omits the attribute.
 		ReturnErrorText: boolPtr(req.ReturnErrorTextOrDefault()),
 	}
-	resp := xmlda.GetPropertiesResponse{
+	resp := wire.GetPropertiesResponse{
 		Result:        h.replyBase(oc, req.ClientRequestHandle, req),
 		PropertyLists: lists,
 		Errors:        buildErrors(codes, h.errorTextFunc(opts, oc)),
@@ -184,11 +185,11 @@ func requestedProperties(all bool, names []xmlda.QName) []xmlda.QName {
 // backend returned, and E_INVALIDPID for each of the names asked for that it
 // left out. Without that the client could not tell a property that does not
 // exist from one that has no value. The error is that of values.next.
-func (h *Handler) itemProperties(values *replyValues, props []backend.Property, names []xmlda.QName, includeValues bool) ([]xmlda.ItemProperty, error) {
+func (h *Handler) itemProperties(values *replyValues, props []backend.Property, names []xmlda.QName, includeValues bool) ([]wire.ItemProperty, error) {
 	if len(props) == 0 && len(names) == 0 {
 		return nil, nil
 	}
-	out := make([]xmlda.ItemProperty, 0, max(len(props), len(names)))
+	out := make([]wire.ItemProperty, 0, max(len(props), len(names)))
 	returned := make(map[xmlda.QName]bool, len(names))
 	for _, p := range props {
 		if !h.hasPropertyName(p) {
@@ -203,7 +204,7 @@ func (h *Handler) itemProperties(values *replyValues, props []backend.Property, 
 	}
 	for _, n := range names {
 		if !returned[n] {
-			out = append(out, xmlda.ItemProperty{Name: n, ResultID: xmlda.ErrInvalidPID})
+			out = append(out, wire.ItemProperty{Name: n, ResultID: xmlda.ErrInvalidPID})
 			returned[n] = true
 		}
 	}

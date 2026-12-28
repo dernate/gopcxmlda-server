@@ -13,6 +13,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -243,7 +244,7 @@ func TestEngineResultIDsHaveTheirErrorsEntry(t *testing.T) {
 		raw := readBody(t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
 			options+`<ItemList EnableBuffering="true" RequestedSamplingRate="1000"><Items ItemName="A"/></ItemList>`)))
 		checkErrorsEntries(t, "Subscribe", raw, texts, "S_UNSUPPORTEDRATE")
-		handle := decodeResponseFrom[xmlda.SubscribeResponse](t, raw).ServerSubHandle
+		handle := decodeResponseFrom[wire.SubscribeResponse](t, raw).ServerSubHandle
 
 		check := func(what string, want ...string) {
 			t.Helper()

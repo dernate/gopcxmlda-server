@@ -8,6 +8,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -80,7 +81,7 @@ func TestWrite_ReturnedValueIsTreatedAsRead(t *testing.T) {
 			log := &recordingLogger{}
 			h.log = log
 			raw := readBody(t, postSOAP(t, h, writeBody("true", `<Options ReturnItemTime="true" ReturnDiagnosticInfo="true"/>`, writeItem("A", intValue))))
-			items := decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items
+			items := decodeResponseFrom[wire.WriteResponse](t, raw).RItemList.Items
 			if len(items) != 1 || !items[0].ResultID.IsZero() {
 				t.Fatalf("got %s, want one item without a ResultID: it was written", raw)
 			}
@@ -163,7 +164,7 @@ func TestWrite_UnknownOutcomeIsSaid(t *testing.T) {
 					}
 					return
 				}
-				for _, iv := range decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items {
+				for _, iv := range decodeResponseFrom[wire.WriteResponse](t, raw).RItemList.Items {
 					if iv.ResultID != xmlda.ErrFail || !strings.Contains(deref(iv.DiagnosticInfo), "may or may not have been written") {
 						t.Errorf("item %+v, want E_FAIL and the hint", iv)
 					}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -28,7 +29,7 @@ func TestHandleWrite_RoundTrip(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.WriteResponse](t, resp)
+	got := decodeResponse[wire.WriteResponse](t, resp)
 	if len(got.RItemList.Items) != 1 || !got.RItemList.Items[0].ResultID.IsZero() {
 		t.Fatalf("got %+v", got.RItemList.Items)
 	}
@@ -48,12 +49,12 @@ func TestHandleWrite_ReturnValuesOnReply(t *testing.T) {
 	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(0))
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	respTrue := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", true)))
+	respTrue := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", true)))
 	if respTrue.RItemList.Items[0].Value == nil {
 		t.Fatalf("expected Value to be echoed when ReturnValuesOnReply=true")
 	}
 
-	respFalse := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "43", false)))
+	respFalse := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "43", false)))
 	if respFalse.RItemList.Items[0].Value != nil {
 		t.Fatalf("expected no Value when ReturnValuesOnReply=false, got %+v", respFalse.RItemList.Items[0].Value)
 	}
@@ -63,7 +64,7 @@ func TestHandleWrite_UnknownItem(t *testing.T) {
 	be, _, _ := newWritableBackend()
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Unknown", "int", "1", false)))
+	got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Unknown", "int", "1", false)))
 	if got.RItemList.Items[0].ResultID != xmlda.ErrUnknownItemName {
 		t.Fatalf("got %+v, want E_UNKNOWNITEMNAME", got.RItemList.Items[0].ResultID)
 	}
@@ -74,7 +75,7 @@ func TestHandleWrite_ReadOnlyConfig_AccessDenied(t *testing.T) {
 	reader.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(0))
 	h := newTestHandler(t, be, Config{ReadOnly: true}, clock.Real{})
 
-	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", false)))
+	got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", false)))
 	if got.RItemList.Items[0].ResultID != xmlda.ErrAccessDenied {
 		t.Fatalf("got %+v, want E_ACCESS_DENIED", got.RItemList.Items[0].ResultID)
 	}
@@ -93,7 +94,7 @@ func TestHandleWrite_NilWriter_AccessDenied(t *testing.T) {
 	be := backend.Backend{Status: status, Reader: reader} // no Writer at all
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", false)))
+	got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", false)))
 	if got.RItemList.Items[0].ResultID != xmlda.ErrAccessDenied {
 		t.Fatalf("got %+v, want E_ACCESS_DENIED", got.RItemList.Items[0].ResultID)
 	}
@@ -116,7 +117,7 @@ func TestHandleWrite_MissingValueElement_NoPanic(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200 (a per-item fault, not a whole-request failure)", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.WriteResponse](t, resp)
+	got := decodeResponse[wire.WriteResponse](t, resp)
 	if len(got.RItemList.Items) != 1 || got.RItemList.Items[0].ResultID != xmlda.ErrBadType {
 		t.Fatalf("got %+v, want one item with E_BADTYPE", got.RItemList.Items)
 	}
@@ -153,14 +154,14 @@ func TestHandleWrite_ShortBackendResultSlice_NoPanic(t *testing.T) {
 
 	body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" ReturnValuesOnReply="false">` +
 		`<Options ClientRequestHandle="CRH1"/><ItemList>` +
-		`<Items ItemName="Item1"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace + `" xsi:type="xsd:int">1</Value></Items>` +
-		`<Items ItemName="Item2"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace + `" xsi:type="xsd:int">2</Value></Items>` +
+		`<Items ItemName="Item1"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace + `" xsi:type="xsd:int">1</Value></Items>` +
+		`<Items ItemName="Item2"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace + `" xsi:type="xsd:int">2</Value></Items>` +
 		`</ItemList></Write>` + soapEnvelopeClose
 	resp := postSOAP(t, h, body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200 (no panic)", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.WriteResponse](t, resp)
+	got := decodeResponse[wire.WriteResponse](t, resp)
 	if len(got.RItemList.Items) != 2 {
 		t.Fatalf("got %d items, want 2", len(got.RItemList.Items))
 	}
@@ -184,9 +185,9 @@ func TestHandleWrite_ListLevelItemPath_AppliesToItemWithoutOwnPath(t *testing.T)
 
 	body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" ReturnValuesOnReply="false">` +
 		`<Options ClientRequestHandle="CRH1"/><ItemList ItemPath="Folder1">` +
-		`<Items ItemName="Item1"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace + `" xsi:type="xsd:int">7</Value></Items>` +
+		`<Items ItemName="Item1"><Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace + `" xsi:type="xsd:int">7</Value></Items>` +
 		`</ItemList></Write>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, body))
 	if len(got.RItemList.Items) != 1 || !got.RItemList.Items[0].ResultID.IsZero() {
 		t.Fatalf("got %+v, want a successful write reaching Item1 at the list-level ItemPath", got.RItemList.Items)
 	}
@@ -233,7 +234,7 @@ func TestHandleWrite_MalformedValueIsPerItemCondition(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `"` +
-		` xmlns:xsi="` + xmlda.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
+		` xmlns:xsi="` + wire.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
 		`<Options ReturnItemName="true"/><ItemList>` +
 		`<Items ItemName="bad" ClientItemHandle="HB"><Value xsi:type="xsd:int">not-an-int</Value></Items>` +
 		`<Items ItemName="ok" ClientItemHandle="HO"><Value xsi:type="xsd:int">42</Value></Items>` +
@@ -243,7 +244,7 @@ func TestHandleWrite_MalformedValueIsPerItemCondition(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200", resp.StatusCode)
 	}
-	out := decodeResponse[xmlda.WriteResponse](t, resp)
+	out := decodeResponse[wire.WriteResponse](t, resp)
 	if got := itemByHandle(t, out.RItemList.Items, "HB").ResultID; got != xmlda.ErrBadType {
 		t.Errorf("HB: ResultID = %v, want E_BADTYPE", got)
 	}
@@ -253,7 +254,7 @@ func TestHandleWrite_MalformedValueIsPerItemCondition(t *testing.T) {
 
 	// The healthy write really landed.
 	readResp := postSOAP(t, h, readRequestBody([]string{"ok"}))
-	read := decodeResponse[xmlda.ReadResponse](t, readResp)
+	read := decodeResponse[wire.ReadResponse](t, readResp)
 	v, err := read.RItemList.Items[0].Value.Int32()
 	if err != nil || v != 42 {
 		t.Errorf("the healthy item was not written: got %v (err %v), want 42", v, err)
@@ -268,7 +269,7 @@ func TestHandleWrite_OffsetlessItemTimestamp(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	body := soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `"` +
-		` xmlns:xsi="` + xmlda.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
+		` xmlns:xsi="` + wire.XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `">` +
 		`<Options/><ItemList><Items ItemName="Tag" Timestamp="2026-08-30T12:00:00">` +
 		`<Value xsi:type="xsd:double">3.5</Value></Items></ItemList></Write>` + soapEnvelopeClose
 
@@ -276,7 +277,7 @@ func TestHandleWrite_OffsetlessItemTimestamp(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("an offsetless item Timestamp faulted the Write: %+v", decodeFault(t, resp))
 	}
-	out := decodeResponse[xmlda.WriteResponse](t, resp)
+	out := decodeResponse[wire.WriteResponse](t, resp)
 	if got := out.RItemList.Items[0].ResultID; !got.IsZero() {
 		t.Errorf("ResultID = %v, want none", got)
 	}
@@ -302,7 +303,7 @@ func TestHandleWrite_SuccessfulAckStatesNoQuality(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	t.Run("success without values requested carries no Quality", func(t *testing.T) {
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", false)))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "42", false)))
 		item := got.RItemList.Items[0]
 		if !item.ResultID.IsZero() {
 			t.Fatalf("ResultID = %v, want empty", item.ResultID)
@@ -317,7 +318,7 @@ func TestHandleWrite_SuccessfulAckStatesNoQuality(t *testing.T) {
 		// The §2.6 argument is untouched where it applies: this item has
 		// a ResultID, and a client applying the schema default to a
 		// missing <Quality> would read it as good.
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Unknown", "int", "1", false)))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Unknown", "int", "1", false)))
 		item := got.RItemList.Items[0]
 		if item.ResultID != xmlda.ErrUnknownItemName {
 			t.Fatalf("ResultID = %v, want E_UNKNOWNITEMNAME", item.ResultID)
@@ -331,7 +332,7 @@ func TestHandleWrite_SuccessfulAckStatesNoQuality(t *testing.T) {
 	})
 
 	t.Run("values requested carries the real quality", func(t *testing.T) {
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "44", true)))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeRequestBody("Item1", "int", "44", true)))
 		item := got.RItemList.Items[0]
 		if item.Value == nil {
 			t.Fatal("Value = nil, want the written value echoed back")
@@ -376,7 +377,7 @@ func TestHandleWrite_WhatAnItemSupplies(t *testing.T) {
 					return make(writeResults, len(items)), nil
 				})}
 			h := newTestHandler(t, be, Config{}, nil)
-			got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false", "",
+			got := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, writeBody("false", "",
 				writeItem("ok", intValue)+`<Items ItemName="A" ClientItemHandle="A" `+tc.attr+`>`+tc.content+`</Items>`))).RItemList.Items
 			if id := itemByHandle(t, got, "A").ResultID; id != tc.want {
 				t.Errorf("ResultID %v, want %v", id, tc.want)

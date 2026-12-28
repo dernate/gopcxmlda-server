@@ -10,6 +10,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -69,7 +70,7 @@ func TestHandleBrowse_RoundTrip(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.BrowseResponse](t, resp)
+	got := decodeResponse[wire.BrowseResponse](t, resp)
 	if len(got.Elements) != 2 {
 		t.Fatalf("got %d elements, want 2", len(got.Elements))
 	}
@@ -92,7 +93,7 @@ func TestHandleBrowse_EmptyResultIsSuccess(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected a valid empty Browse result to succeed, got status %d", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.BrowseResponse](t, resp)
+	got := decodeResponse[wire.BrowseResponse](t, resp)
 	if len(got.Elements) != 0 {
 		t.Fatalf("got %d elements, want 0", len(got.Elements))
 	}
@@ -120,7 +121,7 @@ func TestHandleBrowse_ContinuationPointMismatch(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	// First call establishes a continuation token.
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
+	got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
 	if got.ContinuationPoint == "" {
 		t.Fatalf("expected a non-empty ContinuationPoint")
 	}
@@ -144,7 +145,7 @@ func TestHandleBrowse_ContinuationPointSameFilters(t *testing.T) {
 	be := backend.Backend{Status: status, Reader: reader, Browser: browser}
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
+	got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
 
 	body := soapEnvelopeOpen + `<Browse xmlns="` + xmlda.Namespace + `" ContinuationPoint="` + got.ContinuationPoint + `"/>` + soapEnvelopeClose
 	resp := postSOAP(t, h, body)
@@ -167,7 +168,7 @@ func TestHandleBrowse_ContinuationPointPropertyNamesMismatch(t *testing.T) {
 
 	firstBody := soapEnvelopeOpen + `<Browse xmlns="` + xmlda.Namespace + `" ReturnAllProperties="true">` +
 		`<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">description</o:PropertyNames></Browse>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, firstBody))
+	got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, firstBody))
 	if got.ContinuationPoint == "" {
 		t.Fatalf("expected a non-empty ContinuationPoint")
 	}
@@ -213,7 +214,7 @@ func TestHandleBrowse_ReportsPropertyErrors(t *testing.T) {
 	// ReturnErrorText="true" explicitly: the Browse element's own schema
 	// default is false, and with no text there are no OPCError entries to
 	// assert on (§3.1.9, "For each OPCError there will be a Text element").
-	out := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`ReturnErrorText="true"`)))
+	out := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`ReturnErrorText="true"`)))
 	got := map[xmlda.ErrorCode]string{}
 	for _, e := range out.Errors {
 		got[e.ID] = e.Text
@@ -250,7 +251,7 @@ func TestHandleBrowse_ReturnErrorTextFalseSuppressesText(t *testing.T) {
 	// should not have been sent. Switching the text off therefore omits
 	// the list, and the codes reach the client where they always did: on
 	// the per-property ResultID.
-	out := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`ReturnErrorText="false"`)))
+	out := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`ReturnErrorText="false"`)))
 	if len(out.Errors) != 0 {
 		t.Errorf("got %d Errors entries with ReturnErrorText=false, want 0: %+v", len(out.Errors), out.Errors)
 	}
@@ -262,7 +263,7 @@ func TestHandleBrowse_ReturnErrorTextFalseSuppressesText(t *testing.T) {
 	}
 
 	// With the text switched on, the list is there in full.
-	withText := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`ReturnErrorText="true"`)))
+	withText := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`ReturnErrorText="true"`)))
 	if len(withText.Errors) != 1 {
 		t.Fatalf("got %d Errors entries with ReturnErrorText=true, want 1", len(withText.Errors))
 	}
@@ -338,7 +339,7 @@ func TestHandleBrowse_ValuelessPropertyDoesNotFailWholeResponse(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("got HTTP %d, want 200.\n%s", resp.StatusCode, body)
 	}
-	got := decodeResponse[xmlda.BrowseResponse](t, resp)
+	got := decodeResponse[wire.BrowseResponse](t, resp)
 	if len(got.Elements) != 1 || len(got.Elements[0].Properties) != 1 {
 		t.Fatalf("got %+v, want one element carrying one property", got.Elements)
 	}
@@ -364,7 +365,7 @@ func TestHandleBrowse_ClampsToMaxBrowseElements(t *testing.T) {
 	be.Browser = &testBrowser{result: backend.BrowseResult{Elements: elements}}
 	h := newTestHandler(t, be, Config{MaxBrowseElements: 10}, nil)
 
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
+	got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseRequestBody()))
 	if len(got.Elements) != 10 {
 		t.Fatalf("got %d elements, want them clamped to MaxBrowseElements=10", len(got.Elements))
 	}
@@ -394,7 +395,7 @@ func TestHandleBrowse_OversizedPageDropsItsCursor(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 
-		got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="2"`)))
+		got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`MaxElementsReturned="2"`)))
 		if len(got.Elements) != 2 || !got.MoreElements {
 			t.Errorf("got %d elements, MoreElements=%v; want 2 and true", len(got.Elements), got.MoreElements)
 		}
@@ -415,7 +416,7 @@ func TestHandleBrowse_CursorImpliesMoreElements(t *testing.T) {
 	be.Browser = &testBrowser{result: backend.BrowseResult{
 		Elements: []backend.BrowseElement{{Name: "e0"}}, ContinuationPoint: "1", MoreElements: false}}
 	h := newTestHandler(t, be, Config{}, nil)
-	got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, browseBody("")))
+	got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody("")))
 	if got.ContinuationPoint == "" || !got.MoreElements {
 		t.Errorf("ContinuationPoint %q with MoreElements=%v", got.ContinuationPoint, got.MoreElements)
 	}

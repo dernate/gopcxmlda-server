@@ -13,6 +13,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -93,8 +94,8 @@ func (s *contextOfStatus) GetStatus(ctx context.Context) (backend.ServerStatus, 
 // decodedValue is a value as a client could have written it.
 func decodedValue(t *testing.T, xsiType, content string) xmlda.Value {
 	t.Helper()
-	var element xmlda.ValueElement
-	if err := xmlda.Decode([]byte(`<Value xmlns:xsi="`+xmlda.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
+	var element wire.ValueElement
+	if err := wire.Decode([]byte(`<Value xmlns:xsi="`+wire.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
 		`" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v" xsi:type="`+xsiType+`">`+content+`</Value>`), &element); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +238,7 @@ func TestValueCost_MemoryBudget(t *testing.T) {
 // become one that is not.
 func TestValueCost_OneValueIsAlwaysLookedAt(t *testing.T) {
 	h := costHandler(t, xmlda.NewString("1."+strings.Repeat("0", 3*costLimit)), Config{MaxResponseBytes: costLimit})
-	resp := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h,
+	resp := decodeResponse[wire.ReadResponse](t, postSOAP(t, h,
 		opElement("Read", "", `<ItemList ReqType="xsd:double"><Items ItemName="A"/></ItemList>`)))
 	if v := resp.RItemList.Items[0].Value; v == nil || !v.Equal(xmlda.NewFloat64(1)) {
 		t.Errorf("value %v, want 1", v)
@@ -265,7 +266,7 @@ func TestValueCost_PolledRefresh(t *testing.T) {
 			if tc.reqType != "" {
 				attr = `ReqType="` + tc.reqType + `"`
 			}
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, valueRequests(attr)["Subscribe, checked"]))
+			sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, valueRequests(attr)["Subscribe, checked"]))
 			_, read := countChecked(t, nil)
 			_ = readBody(t, postSOAP(t, h, refreshBody("true", sub.ServerSubHandle)))
 			_, size := valuecheck.Size(&tc.value)
@@ -329,7 +330,7 @@ func TestValueCost_DeadlineStopsIt(t *testing.T) {
 				t.Errorf("%d values were checked, want none after the third", *values)
 			}
 			if op == "Write" {
-				resp := decodeResponse[xmlda.WriteResponse](t, reply)
+				resp := decodeResponse[wire.WriteResponse](t, reply)
 				if len(resp.RItemList.Items) != costItems {
 					t.Fatalf("%d results", len(resp.RItemList.Items))
 				}
@@ -353,7 +354,7 @@ func TestValueCost_DeadlineStopsIt(t *testing.T) {
 // TestValueCost_DeadlineStopsARefresh: the changes stay for the next one.
 func TestValueCost_DeadlineStopsARefresh(t *testing.T) {
 	h := costHandler(t, xmlda.NewString(strings.Repeat("a", 1000)), Config{})
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, valueRequests("")["Subscribe, checked"]))
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, valueRequests("")["Subscribe, checked"]))
 	var values *int64
 	reply := requestTimeEnds(t, h, refreshBody("false", sub.ServerSubHandle), func(end func()) {
 		values, _ = countChecked(t, func(n int) {
@@ -366,7 +367,7 @@ func TestValueCost_DeadlineStopsARefresh(t *testing.T) {
 		t.Errorf("%d values were checked, fault %+v", *values, f)
 	}
 	valuecheck.Counter.Store(nil)
-	resp := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", sub.ServerSubHandle)))
+	resp := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", sub.ServerSubHandle)))
 	if len(resp.RItemList) != 1 || len(resp.RItemList[0].Items) != costItems {
 		t.Errorf("the next refresh does not have all items: %+v", resp.RItemList)
 	}
@@ -409,7 +410,7 @@ func TestRead_RequestDeadlineBetweenValues(t *testing.T) {
 		}
 	}
 	valuecheck.Counter.Store(nil)
-	resp := decodeResponse[xmlda.ReadResponse](t, reply)
+	resp := decodeResponse[wire.ReadResponse](t, reply)
 	if *values != 3 {
 		t.Errorf("%d values were checked, want 3", *values)
 	}
@@ -464,7 +465,7 @@ func TestValueCost_RefreshMeasuresNoMoreThanTheLimit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := costHandler(t, v, Config{MaxResponseBytes: costLimit})
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, valueRequests("")["Subscribe, checked"]))
+			sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, valueRequests("")["Subscribe, checked"]))
 			for _, all := range []string{"false", "true"} {
 				refreshIsMeasured(t, h, refreshBody(all, sub.ServerSubHandle))
 			}
@@ -500,7 +501,7 @@ func TestValueCost_RefreshOfABacklog(t *testing.T) {
 			value := func(i int32) xmlda.Value { return xmlda.NewString(strings.Repeat(`"`, 20_000) + fmt.Sprint(i)) }
 			r.Set(ref, value(0))
 			h := newTestHandler(t, be, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: costLimit}, clk)
-			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, strings.Replace(valueRequests("")["Subscribe, checked"],
+			sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, strings.Replace(valueRequests("")["Subscribe, checked"],
 				"<ItemList ", `<ItemList EnableBuffering="true" `, 1)))
 			for i := range int32(5) {
 				v := value(i + 1)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -69,7 +70,7 @@ func TestHandleGetProperties_ItemCodesOfTheBackend(t *testing.T) {
 			}
 			return out
 		})}
-	got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil),
+	got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, newTestHandler(t, be, Config{}, nil),
 		opElement("GetProperties", `ReturnAllProperties="true"`, strings.Repeat(`<ItemIDs ItemName="A"/>`, len(codes)))))
 	for i, l := range got.PropertyLists {
 		if l.ResultID != codes[i] {
@@ -99,7 +100,7 @@ func TestHandlePolledRefresh_CodesOfPushedChanges(t *testing.T) {
 	r := &eventReader{testReader: newTestReader(), ch: make(chan backend.ChangeEvent)}
 	r.Set(ref, xmlda.NewInt32(1))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ReapInterval: time.Hour}, clock.Real{})
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
 
 	for _, tc := range []struct {
 		name string

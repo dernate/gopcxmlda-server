@@ -11,6 +11,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -32,7 +33,7 @@ func TestMemoryBudget_RefusedRefreshLosesNothing(t *testing.T) {
 			wantOverload(t, postSOAP(t, h, refreshBody(all, handles[0])))
 		}
 		h.memory.used.Add(-others)
-		got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody(all, handles[0])))
+		got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody(all, handles[0])))
 		if s := texts(t, got); s != "abc" || got.DataBufferOverflow {
 			t.Errorf("ReturnAllItems=%s: then %q (overflow %v), want all of abc", all, s, got.DataBufferOverflow)
 		}
@@ -60,7 +61,7 @@ func TestMemoryBudget_RefreshIsReducedToIt(t *testing.T) {
 				fake.Advance(time.Second)
 			}
 			raw := readBody(t, postSOAP(t, h, refreshBody("false", handles...)))
-			got := decodeResponseFrom[xmlda.SubscriptionPolledRefreshResponse](t, raw)
+			got := decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)
 			large, small, _ := strings.Cut(texts(t, got), "t")
 			if small != "abcdefghijklmnopqrst" {
 				t.Errorf("the small subscription lost changes: %q", small)
@@ -166,7 +167,7 @@ func TestMemoryBudget_WriteIsRefusedBeforehand(t *testing.T) {
 			if written != 0 {
 				t.Fatalf("%d bytes free: refused after %d items were written", free, written)
 			}
-		} else if got := decodeResponse[xmlda.WriteResponse](t, resp); written != n || len(got.RItemList.Items) != n || got.RItemList.Items[n-1].ResultID != xmlda.ErrRange {
+		} else if got := decodeResponse[wire.WriteResponse](t, resp); written != n || len(got.RItemList.Items) != n || got.RItemList.Items[n-1].ResultID != xmlda.ErrRange {
 			t.Fatalf("%d bytes free: %d written, %d results", free, written, len(got.RItemList.Items))
 		}
 		h.memory.used.Add(-taken)
@@ -216,8 +217,8 @@ func TestRoomForItems_HoldsNothing(t *testing.T) {
 	mem := &requestMemory{budget: &memoryBudget{limit: 1 << 20}}
 	w := &deadlineWriter{ResponseWriter: httptest.NewRecorder(), mem: mem}
 	text := func(xmlda.ErrorCode) string { return strings.Repeat("t", 200<<10) }
-	first := h.roomForItems(w, soap.Version11, xmlda.SubscriptionPolledRefreshResponse{}, text)
-	if again := h.roomForItems(w, soap.Version11, xmlda.SubscriptionPolledRefreshResponse{}, text); mem.held != 0 || again != first || first < 500<<10 {
+	first := h.roomForItems(w, soap.Version11, wire.SubscriptionPolledRefreshResponse{}, text)
+	if again := h.roomForItems(w, soap.Version11, wire.SubscriptionPolledRefreshResponse{}, text); mem.held != 0 || again != first || first < 500<<10 {
 		t.Errorf("room for %d bytes, then for %d, with %d held", first, again, mem.held)
 	}
 }

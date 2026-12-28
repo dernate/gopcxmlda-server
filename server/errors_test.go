@@ -8,6 +8,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -111,7 +112,7 @@ func TestErrorText_HookIsUsed(t *testing.T) {
 	body := soapEnvelopeOpen + `<Read xmlns="` + xmlda.Namespace + `">` +
 		`<Options ClientRequestHandle="CRH1" LocaleID="de-DE"/>` +
 		`<ItemList><Items ItemName="NoSuchItem"/></ItemList></Read>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, body))
 
 	if gotLocale != "de-DE" {
 		t.Errorf("ErrorText was called with locale %q, want the resolved de-DE", gotLocale)

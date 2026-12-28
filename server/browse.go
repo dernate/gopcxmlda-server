@@ -7,11 +7,12 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
-	var env soap.Envelope[xmlda.BrowseRequest]
+func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
+	var env soap.Envelope[wire.BrowseRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("Browse", "parse")
 		writeFault(w, soapVersion(doc), h.requestDecodeFault("Browse", err))
@@ -30,7 +31,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	// the specification's code for a value outside it. Forwarding an
 	// unrecognized filter to the backend instead left it to guess, with no
 	// vocabulary to say the request made no sense. (An absent attribute is
-	// not this case: xmlda.BrowseRequest.UnmarshalXML substitutes the
+	// not this case: wire.BrowseRequest.UnmarshalXML substitutes the
 	// schema's own default of "all".)
 	if !req.BrowseFilter.IsValid() {
 		h.metrics.IncRequestError("Browse", "invalid_filter")
@@ -132,7 +133,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 
 	includeValues := req.ReturnPropertyValues
 	values := h.newReplyValues(ctx, w)
-	elements := make([]xmlda.BrowseElement, len(bres.Elements))
+	elements := make([]wire.BrowseElement, len(bres.Elements))
 	// Every per-property condition a returned element carries needs an
 	// Errors entry, exactly as Read/Write/GetProperties produce for their
 	// own items: §3.8.2 gives BrowseResponse an Errors list, and this
@@ -142,7 +143,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	// error-free.
 	var codes []xmlda.ErrorCode
 	for i, el := range bres.Elements {
-		be := xmlda.BrowseElement{Name: el.Name, IsItem: el.IsItem, HasChildren: el.HasChildren}
+		be := wire.BrowseElement{Name: el.Name, IsItem: el.IsItem, HasChildren: el.HasChildren}
 		if el.Ref != nil {
 			be.ItemName = el.Ref.ItemName
 			path := el.Ref.ItemPath
@@ -157,7 +158,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		}
 		var err error
 		if be.Properties, err = h.itemProperties(values, el.Properties, asked, includeValues); err != nil {
-			refuseResponse(h, w, "Browse", soapVersion(doc), xmlda.BrowseResponse{}, err, "")
+			refuseResponse(h, w, "Browse", soapVersion(doc), wire.BrowseResponse{}, err, "")
 			return
 		}
 		for _, p := range be.Properties {
@@ -166,7 +167,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		elements[i] = be
 	}
 
-	opts := xmlda.RequestOptions{
+	opts := wire.RequestOptions{
 		ClientRequestHandle: req.ClientRequestHandle,
 		LocaleID:            req.LocaleID,
 		// Resolved through the request's OWN accessor, then passed on as an
@@ -177,7 +178,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		// the client omits the attribute.
 		ReturnErrorText: boolPtr(req.ReturnErrorTextOrDefault()),
 	}
-	resp := xmlda.BrowseResponse{
+	resp := wire.BrowseResponse{
 		MoreElements:      moreElements,
 		ContinuationPoint: h.buildContinuationToken(*req, cursor),
 		Result:            h.replyBase(oc, req.ClientRequestHandle, req),
@@ -188,14 +189,14 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 }
 
 // toItemProperty converts a backend.Property, whose name hasPropertyName has
-// found to be one, to the wire xmlda.ItemProperty
+// found to be one, to the wire wire.ItemProperty
 // shape, including its Value only when the request asked for property
 // values, the backend actually supplied one, and the property's result code
 // allows it (hasUsableValue).
-func (h *Handler) toItemProperty(values *replyValues, p backend.Property, includeValues bool) xmlda.ItemProperty {
+func (h *Handler) toItemProperty(values *replyValues, p backend.Property, includeValues bool) wire.ItemProperty {
 	h.noteCode(p.ResultID)
 	name := p.QName()
-	ip := xmlda.ItemProperty{
+	ip := wire.ItemProperty{
 		Name:        name,
 		Description: p.Description,
 		ResultID:    p.ResultID,

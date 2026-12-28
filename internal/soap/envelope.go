@@ -131,7 +131,7 @@ type Envelope[T any] struct {
 	// them; it only writes them where XML says a declaration belongs — on
 	// the outermost element that needs it. A caller setting this is
 	// responsible for making its payload actually reference the prefixes
-	// declared here (see xmlda.DeclareAncestorNamespaces).
+	// declared here (see wire.DeclareAncestorNamespaces).
 	ExtraNamespaces map[string]string
 }
 

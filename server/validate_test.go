@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -171,10 +172,10 @@ func TestLongPoll_OutlastsEveryTimeout(t *testing.T) {
 					}
 					return resp
 				}
-				handle := decodeResponseBody[xmlda.SubscribeResponse](t, post(subscribeRequestBody("A", "h", true))).ServerSubHandle
+				handle := decodeResponseBody[wire.SubscribeResponse](t, post(subscribeRequestBody("A", "h", true))).ServerSubHandle
 				start := time.Now()
 				hold := start.UTC().Format(time.RFC3339Nano)
-				decodeResponseBody[xmlda.SubscriptionPolledRefreshResponse](t,
+				decodeResponseBody[wire.SubscriptionPolledRefreshResponse](t,
 					post(polledRefreshRequestBody(handle, hold, int(wait/time.Millisecond), false)))
 				if took := time.Since(start); took < wait {
 					t.Errorf("the poll ended after %v, want the full %v", took, wait)

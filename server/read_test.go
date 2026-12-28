@@ -10,6 +10,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -43,7 +44,7 @@ func TestHandleRead_ShortBackendResultSlice_NoPanic(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200 (no panic)", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.ReadResponse](t, resp)
+	got := decodeResponse[wire.ReadResponse](t, resp)
 	if len(got.RItemList.Items) != 2 {
 		t.Fatalf("got %d items, want 2", len(got.RItemList.Items))
 	}
@@ -61,7 +62,7 @@ func TestHandleRead_RoundTrip(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200", resp.StatusCode)
 	}
-	got := decodeResponse[xmlda.ReadResponse](t, resp)
+	got := decodeResponse[wire.ReadResponse](t, resp)
 	if len(got.RItemList.Items) != 1 {
 		t.Fatalf("got %d items, want 1", len(got.RItemList.Items))
 	}
@@ -86,7 +87,7 @@ func TestHandleRead_OrderPreservedAcrossMultipleItems(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	resp := postSOAP(t, h, readRequestBody([]string{"A", "B", "C"}))
-	got := decodeResponse[xmlda.ReadResponse](t, resp)
+	got := decodeResponse[wire.ReadResponse](t, resp)
 	if len(got.RItemList.Items) != 3 {
 		t.Fatalf("got %d items, want 3", len(got.RItemList.Items))
 	}
@@ -104,7 +105,7 @@ func TestHandleRead_PartialSuccess(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 
 	resp := postSOAP(t, h, readRequestBody([]string{"Good", "Bad"}))
-	got := decodeResponse[xmlda.ReadResponse](t, resp)
+	got := decodeResponse[wire.ReadResponse](t, resp)
 	if len(got.RItemList.Items) != 2 {
 		t.Fatalf("got %d items, want 2", len(got.RItemList.Items))
 	}
@@ -167,7 +168,7 @@ func TestHandleRead_ReturnItemNameGating(t *testing.T) {
 	// readRequestBody's Options never sets ReturnItemName, so it must
 	// default to false and the response must not echo ItemName.
 	resp := postSOAP(t, h, readRequestBody([]string{"Item1"}))
-	got := decodeResponse[xmlda.ReadResponse](t, resp)
+	got := decodeResponse[wire.ReadResponse](t, resp)
 	if got.RItemList.Items[0].ItemName != "" {
 		t.Fatalf("expected ItemName to be omitted by default, got %q", got.RItemList.Items[0].ItemName)
 	}
@@ -198,7 +199,7 @@ func TestHandleRead_MalformedItemIsPerItemCondition(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got status %d, want 200 — one malformed item still faults the whole Read", resp.StatusCode)
 	}
-	out := decodeResponse[xmlda.ReadResponse](t, resp)
+	out := decodeResponse[wire.ReadResponse](t, resp)
 	items := out.RItemList.Items
 	if len(items) != 3 {
 		t.Fatalf("got %d reply items, want one per request item", len(items))
@@ -256,7 +257,7 @@ func TestHandleRead_FailedItemReportsBadQuality(t *testing.T) {
 	raw := readBody(t, resp)
 
 	// Structural check on the decoded form...
-	out := decodeResponseFrom[xmlda.ReadResponse](t, raw)
+	out := decodeResponseFrom[wire.ReadResponse](t, raw)
 	items := out.RItemList.Items
 	if len(items) != 2 {
 		t.Fatalf("got %d items, want 2", len(items))
@@ -294,7 +295,7 @@ func TestHandleRead_SuccessCodeKeepsValue(t *testing.T) {
 	be.Reader = successCodeReader{}
 	h := newTestHandler(t, be, Config{}, nil)
 
-	got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"Item1"})))
+	got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"Item1"})))
 	if len(got.RItemList.Items) != 1 {
 		t.Fatalf("got %d items, want 1", len(got.RItemList.Items))
 	}
@@ -326,7 +327,7 @@ func TestHandleRead_ReqTypeFromForeignNamespaceIsBadType(t *testing.T) {
 		`<Read xmlns="` + xmlda.Namespace + `" xmlns:vendor="http://example.com/vendor">` +
 		`<Options ClientRequestHandle="CRH1"/>` +
 		`<ItemList><Items ItemName="Item1" ReqType="vendor:int"/></ItemList></Read>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, body))
+	got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, body))
 
 	if len(got.RItemList.Items) != 1 {
 		t.Fatalf("got %d items, want 1", len(got.RItemList.Items))
@@ -366,7 +367,7 @@ func TestHandleRead_ReturnsTheRequestedType(t *testing.T) {
 	be, _, r := newMinimalBackend()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewFloat64(42))
 	h := newTestHandler(t, be, Config{}, nil)
-	iv := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "", `<ItemList><Items ItemName="A" ReqType="xsd:short"/></ItemList>`))).RItemList.Items[0]
+	iv := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, opElement("Read", "", `<ItemList><Items ItemName="A" ReqType="xsd:short"/></ItemList>`))).RItemList.Items[0]
 	if !iv.ResultID.IsZero() || iv.Value == nil || !iv.Value.Equal(xmlda.NewInt16(42)) {
 		t.Errorf("got ResultID %v and %+v, want the short 42", iv.ResultID, iv.Value)
 	}

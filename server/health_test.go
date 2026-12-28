@@ -14,6 +14,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -106,7 +107,7 @@ func TestStats_ReflectsLiveState(t *testing.T) {
 	if n := h.Stats().ActiveSubscriptions; n != 0 {
 		t.Fatalf("a fresh server reports %d subscriptions", n)
 	}
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", true)))
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", true)))
 	if sub.ServerSubHandle == "" {
 		t.Fatal("setup: no subscription handle")
 	}
@@ -164,7 +165,7 @@ func TestSoapVersionHelpers(t *testing.T) {
 	if got := soapVersion(nil); got != 0 {
 		t.Errorf("soapVersion(nil) = %v, want SOAP 1.1 (the version OPC XML-DA is defined over)", got)
 	}
-	doc, err := xmlda.NewDocument([]byte(`<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">` +
+	doc, err := wire.NewDocument([]byte(`<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">` +
 		`<soap:Body/></soap:Envelope>`))
 	if err != nil {
 		t.Fatalf("NewDocument: %v", err)

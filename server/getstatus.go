@@ -6,11 +6,11 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
-	"github.com/dernate/gopcxmlda-server/xmlda"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 )
 
-func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
-	var env soap.Envelope[xmlda.GetStatusRequest]
+func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
+	var env soap.Envelope[wire.GetStatusRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("GetStatus", "parse")
 		writeFault(w, soapVersion(doc), h.requestDecodeFault("GetStatus", err))
@@ -60,8 +60,8 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 	}
 
 	used := localeFor(req, status.SupportedLocaleIDs)
-	resp := xmlda.GetStatusResponse{
-		Result: xmlda.ReplyBase{
+	resp := wire.GetStatusResponse{
+		Result: wire.ReplyBase{
 			RcvTime:             oc.rcvTime,
 			ReplyTime:           h.clk.Now(),
 			ClientRequestHandle: req.ClientRequestHandle,
@@ -71,13 +71,13 @@ func (h *Handler) handleGetStatus(ctx context.Context, w http.ResponseWriter, do
 			// reported here, not the pre-decode one.
 			ServerState: status.State,
 		},
-		Status: xmlda.Status{
+		Status: wire.Status{
 			StartTime:                  status.StartTime,
 			ProductVersion:             status.ProductVersion,
 			StatusInfo:                 status.StatusInfo,
 			VendorInfo:                 status.VendorInfo,
 			SupportedLocaleIDs:         status.SupportedLocaleIDs,
-			SupportedInterfaceVersions: []string{xmlda.InterfaceVersion10},
+			SupportedInterfaceVersions: []string{wire.InterfaceVersion10},
 		},
 	}
 	writeResponse(h, w, "GetStatus", soapVersion(doc), resp)

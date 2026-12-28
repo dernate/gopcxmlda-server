@@ -10,6 +10,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -54,7 +55,7 @@ func TestHandleRead_ReturnErrorTextGating(t *testing.T) {
 	withText := soapEnvelopeOpen + `<Read xmlns="` + xmlda.Namespace + `">` +
 		`<Options ClientRequestHandle="CRH1" ReturnErrorText="true"/>` +
 		`<ItemList><Items ItemName="Item1"/></ItemList></Read>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, withText))
+	got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, withText))
 	if len(got.Errors) != 1 || got.Errors[0].Text == "" {
 		t.Fatalf("expected non-empty error text when ReturnErrorText=true, got %+v", got.Errors)
 	}
@@ -62,7 +63,7 @@ func TestHandleRead_ReturnErrorTextGating(t *testing.T) {
 	withoutText := soapEnvelopeOpen + `<Read xmlns="` + xmlda.Namespace + `">` +
 		`<Options ClientRequestHandle="CRH1" ReturnErrorText="false"/>` +
 		`<ItemList><Items ItemName="Item1"/></ItemList></Read>` + soapEnvelopeClose
-	got2 := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, withoutText))
+	got2 := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, withoutText))
 	// §3.1.9: "For each OPCError there will be a Text element." An entry
 	// without one is not a reduced entry, it is one that should not have
 	// been sent — and the client loses nothing, because the code it needs
@@ -86,7 +87,7 @@ func TestHandleRead_ReturnDiagnosticInfoGating(t *testing.T) {
 	withDiag := soapEnvelopeOpen + `<Read xmlns="` + xmlda.Namespace + `">` +
 		`<Options ClientRequestHandle="CRH1" ReturnDiagnosticInfo="true"/>` +
 		`<ItemList><Items ItemName="Item1"/></ItemList></Read>` + soapEnvelopeClose
-	got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, withDiag)).RItemList.Items[0]
+	got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, withDiag)).RItemList.Items[0]
 	if got.DiagnosticInfo == nil || *got.DiagnosticInfo != "PLC 7, 3 ms" {
 		t.Errorf("DiagnosticInfo %q, want the backend's", deref(got.DiagnosticInfo))
 	}
@@ -140,12 +141,12 @@ func TestReplyTime_FollowsRcvTime(t *testing.T) {
 			return readResults{{Value: goodSample(xmlda.NewInt32(1))}}, nil
 		})}
 	h := newTestHandler(t, be, Config{}, clk)
-	got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"A"}))).Result
+	got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"A"}))).Result
 	if !got.RcvTime.Equal(testEpoch) || !got.ReplyTime.Equal(testEpoch.Add(time.Second+took)) {
 		t.Errorf("Read: RcvTime %v, ReplyTime %v", got.RcvTime, got.ReplyTime)
 	}
 	arrived := clk.Now()
-	got = decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("c"))).Result
+	got = decodeResponse[wire.GetStatusResponse](t, postSOAP(t, h, getStatusRequestBody("c"))).Result
 	if !got.RcvTime.Equal(arrived) || !got.ReplyTime.Equal(arrived.Add(time.Second)) {
 		t.Errorf("GetStatus: RcvTime %v, ReplyTime %v", got.RcvTime, got.ReplyTime)
 	}

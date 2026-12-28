@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dernate/gopcxmlda-server/xmlda"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 )
 
 // Browse's ContinuationPoint enforcement is a framework concern, not a
@@ -71,7 +71,7 @@ func newContinuationKey() ([]byte, error) {
 // backing off after an unexpectedly large first page) must not have its
 // continuation rejected. Including it meant exactly that: a spurious
 // E_INVALIDCONTINUATIONPOINT for a perfectly valid continuation.
-func filterHash(req xmlda.BrowseRequest) string {
+func filterHash(req wire.BrowseRequest) string {
 	h := sha256.New()
 	itemPath := ""
 	if req.ItemPath != nil {
@@ -96,7 +96,7 @@ func filterHash(req xmlda.BrowseRequest) string {
 
 // continuationMAC computes the token's authentication tag over the
 // request's filter digest, the token's expiry, and the backend cursor.
-func (h *Handler) continuationMAC(req xmlda.BrowseRequest, expiry int64, backendCursor string) string {
+func (h *Handler) continuationMAC(req wire.BrowseRequest, expiry int64, backendCursor string) string {
 	mac := hmac.New(sha256.New, h.cpKey)
 	// Length-prefixed, unambiguous framing: without it a cursor could be
 	// crafted to absorb part of the filter digest and authenticate a
@@ -108,7 +108,7 @@ func (h *Handler) continuationMAC(req xmlda.BrowseRequest, expiry int64, backend
 
 // buildContinuationToken wraps a backend-issued cursor for the wire. An
 // empty backendCursor (no more pages) yields an empty token.
-func (h *Handler) buildContinuationToken(req xmlda.BrowseRequest, backendCursor string) string {
+func (h *Handler) buildContinuationToken(req wire.BrowseRequest, backendCursor string) string {
 	if backendCursor == "" {
 		return ""
 	}
@@ -134,7 +134,7 @@ func (h *Handler) buildContinuationToken(req xmlda.BrowseRequest, backendCursor 
 // address space it pointed into may have changed underneath. What the MAC
 // guarantees is only that the cursor is one this server handed out, not
 // one the client invented.
-func (h *Handler) parseContinuationToken(token string, req xmlda.BrowseRequest) (backendCursor string, ok bool) {
+func (h *Handler) parseContinuationToken(token string, req wire.BrowseRequest) (backendCursor string, ok bool) {
 	if token == "" {
 		return "", true
 	}

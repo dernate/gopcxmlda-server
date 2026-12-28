@@ -9,6 +9,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -61,7 +62,7 @@ func TestItemOutcome_ReadAndPushAgree(t *testing.T) {
 		"no value, says why":        {backend.Result[backend.ItemSample]{Value: backend.ItemSample{Quality: xmlda.NewQuality(xmlda.QualityBadCommFailure, xmlda.LimitNone, 0)}}, " badCommFailure none", false},
 		"nil value of good quality": {backend.Result[backend.ItemSample]{Value: goodSample(xmlda.NewNil(xmlda.NewInt32(0).TypeName()))}, " good none", false},
 	} {
-		describe := func(iv xmlda.ItemValue) string {
+		describe := func(iv wire.ItemValue) string {
 			v := "none"
 			if iv.Value != nil {
 				n, _ := iv.Value.Int32()
@@ -80,12 +81,12 @@ func TestItemOutcome_ReadAndPushAgree(t *testing.T) {
 				}
 				h := newTestHandler(t, be, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second}, clk)
 				h.log = log
-				var got []xmlda.ItemValue
+				var got []wire.ItemValue
 				if path == "Read" {
 					r.now = true
-					got = decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"A"}))).RItemList.Items
+					got = decodeResponse[wire.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"A"}))).RItemList.Items
 				} else {
-					handle := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+					handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
 						`<ItemList><Items ItemName="A"/></ItemList>`))).ServerSubHandle
 					if path == "push" {
 						r.events <- backend.ChangeEvent{Ref: ref, Sample: tc.res.Value, ResultID: tc.res.ResultID}

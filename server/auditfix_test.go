@@ -10,6 +10,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -55,7 +56,7 @@ func TestHandleRead_ValuelessBackendSampleDoesNotFailWholeResponse(t *testing.T)
 			if strings.Contains(raw, "Fault") {
 				t.Fatalf("one valueless item turned the whole response into a fault:\n%s", raw)
 			}
-			out := decodeResponseFrom[xmlda.ReadResponse](t, raw)
+			out := decodeResponseFrom[wire.ReadResponse](t, raw)
 			if len(out.RItemList.Items) != 1 {
 				t.Fatalf("got %d items, want 1", len(out.RItemList.Items))
 			}
@@ -170,7 +171,7 @@ func TestHandleSubscribe_ReturnValuesOnReplyFalseLeavesRItemListEmpty(t *testing
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 
-	out := decodeResponseFrom[xmlda.SubscribeResponse](t,
+	out := decodeResponseFrom[wire.SubscribeResponse](t,
 		readBody(t, postSOAP(t, h, subscribeRequestBody("good", "CIH", false))))
 	if len(out.RItemList.Items) != 0 {
 		t.Errorf("RItemList carries %d entries for a healthy item with ReturnValuesOnReply=false, want 0",
@@ -182,7 +183,7 @@ func TestHandleSubscribe_ReturnValuesOnReplyFalseLeavesRItemListEmpty(t *testing
 
 	// An item that DOES carry a condition is still reported — those are
 	// the "errors" the sentence excludes.
-	out2 := decodeResponseFrom[xmlda.SubscribeResponse](t,
+	out2 := decodeResponseFrom[wire.SubscribeResponse](t,
 		readBody(t, postSOAP(t, h, subscribeRequestBody("missing", "CIH", false))))
 	if len(out2.RItemList.Items) != 1 {
 		t.Fatalf("an item reporting a condition was dropped from RItemList: %+v", out2.RItemList.Items)
@@ -370,7 +371,7 @@ func TestServeHTTP_LongPollsDoNotStarveShortOperations(t *testing.T) {
 	h := newTestHandler(t, be, Config{MaxConcurrentRequests: 4, MaxPolledRefreshWait: 5 * time.Second}, clock.Real{})
 	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 
-	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", true)))
+	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("good", "CIH", true)))
 	if sub.ServerSubHandle == "" {
 		t.Fatal("setup: no subscription handle")
 	}
@@ -407,12 +408,12 @@ func TestHandleSubscribe_DeadbandOutOfRangeIsRejected(t *testing.T) {
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
 
-	sub := func(deadband string) *xmlda.SubscribeResponse {
+	sub := func(deadband string) *wire.SubscribeResponse {
 		t.Helper()
 		body := soapEnvelopeOpen + `<Subscribe xmlns="` + xmlda.Namespace + `" ReturnValuesOnReply="true">` +
 			`<ItemList><Items ItemName="good" ClientItemHandle="CIH" Deadband="` + deadband + `"/></ItemList>` +
 			`</Subscribe>` + soapEnvelopeClose
-		return decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, body))
+		return decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, body))
 	}
 
 	for _, bad := range []string{"150", "-5", "100.1"} {
@@ -469,7 +470,7 @@ func TestContinuationPoint_NegativeTTLMeansNoExpiry(t *testing.T) {
 	be, _, _ := newRWBackend(t)
 	h := newTestHandler(t, be, Config{ContinuationPointTTL: -1}, clock.Real{})
 
-	req := xmlda.BrowseRequest{ItemName: "Root"}
+	req := wire.BrowseRequest{ItemName: "Root"}
 	token := h.buildContinuationToken(req, "cursor-42")
 	if token == "" {
 		t.Fatal("no token was issued for a non-empty backend cursor")
@@ -484,7 +485,7 @@ func TestContinuationPoint_NegativeTTLMeansNoExpiry(t *testing.T) {
 
 	// The MAC still covers everything it did: a token minted for one
 	// filter set must not verify against another.
-	if _, ok := h.parseContinuationToken(token, xmlda.BrowseRequest{ItemName: "Other"}); ok {
+	if _, ok := h.parseContinuationToken(token, wire.BrowseRequest{ItemName: "Other"}); ok {
 		t.Error("a token verified against a different filter set")
 	}
 }

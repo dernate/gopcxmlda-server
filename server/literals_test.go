@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -41,7 +42,7 @@ func TestImpossibleLiterals(t *testing.T) {
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r, Writer: w}, Config{}, nil)
 			raw := readBody(t, postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="true"`, `<ItemList>`+
 				writeItem("A", v)+writeItem("B", `<Value xsi:type="xsd:int">2</Value>`)+`</ItemList>`)))
-			items := decodeResponseFrom[xmlda.WriteResponse](t, raw).RItemList.Items
+			items := decodeResponseFrom[wire.WriteResponse](t, raw).RItemList.Items
 			if items[0].ResultID != xmlda.ErrBadType || !items[1].ResultID.IsZero() || w.items != 1 {
 				t.Errorf("%d items written, want only the second one, and E_BADTYPE for the first:\n%s", w.items, raw)
 			}
@@ -49,8 +50,8 @@ func TestImpossibleLiterals(t *testing.T) {
 	}
 
 	// A backend cannot decode such a value, but it can change the bytes of one.
-	var element xmlda.ValueElement
-	if err := xmlda.Decode([]byte(`<Value xmlns:xsi="`+xmlda.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
+	var element wire.ValueElement
+	if err := wire.Decode([]byte(`<Value xmlns:xsi="`+wire.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
 		`" xsi:type="xsd:hexBinary">abcd</Value>`), &element); err != nil {
 		t.Fatal(err)
 	}

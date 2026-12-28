@@ -13,6 +13,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/examples/basic-server/memorybackend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/server"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -40,7 +41,7 @@ func readRequestBody(itemName string) string {
 func writeRequestBody(itemName, xsiType, value string) string {
 	return soapEnvelopeOpen + `<Write xmlns="` + xmlda.Namespace + `" ReturnValuesOnReply="false">` +
 		`<Options ClientRequestHandle="CRH1"/><ItemList><Items ItemName="` + itemName + `">` +
-		`<Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + xmlda.XSINamespace + `" xsi:type="xsd:` + xsiType + `">` + value + `</Value>` +
+		`<Value xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:xsi="` + wire.XSINamespace + `" xsi:type="xsd:` + xsiType + `">` + value + `</Value>` +
 		`</Items></ItemList></Write>` + soapEnvelopeClose
 }
 
@@ -80,7 +81,7 @@ func decodeFault(t *testing.T, resp *http.Response) *soap.Fault {
 		t.Fatalf("reading response body: %v", err)
 	}
 	var env soap.Envelope[struct{}]
-	if err := xmlda.Decode(data, &env); err != nil {
+	if err := wire.Decode(data, &env); err != nil {
 		t.Fatalf("decoding response envelope: %v\nbody: %s", err, data)
 	}
 	if env.Body.Fault == nil {
@@ -96,7 +97,7 @@ func decodeResponse[T any](t *testing.T, resp *http.Response) *T {
 		t.Fatalf("reading response body: %v", err)
 	}
 	var env soap.Envelope[T]
-	if err := xmlda.Decode(data, &env); err != nil {
+	if err := wire.Decode(data, &env); err != nil {
 		t.Fatalf("decoding response: %v\nbody: %s", err, data)
 	}
 	if env.Body.Fault != nil {
@@ -135,7 +136,7 @@ func TestBasicServerEndToEnd(t *testing.T) {
 	defer ts.Close()
 
 	t.Run("GetStatus", func(t *testing.T) {
-		got := decodeResponse[xmlda.GetStatusResponse](t, postSOAP(t, ts.URL, getStatusRequestBody()))
+		got := decodeResponse[wire.GetStatusResponse](t, postSOAP(t, ts.URL, getStatusRequestBody()))
 		if got.Result.ServerState != xmlda.ServerStateRunning {
 			t.Fatalf("got ServerState %q, want running", got.Result.ServerState)
 		}
@@ -145,7 +146,7 @@ func TestBasicServerEndToEnd(t *testing.T) {
 	})
 
 	t.Run("BrowseRoot", func(t *testing.T) {
-		got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, ts.URL, browseRequestBody("")))
+		got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, ts.URL, browseRequestBody("")))
 		if len(got.Elements) != 1 || got.Elements[0].Name != "Demo" {
 			t.Fatalf("got Elements %+v, want a single \"Demo\" branch", got.Elements)
 		}
@@ -158,7 +159,7 @@ func TestBasicServerEndToEnd(t *testing.T) {
 	})
 
 	t.Run("BrowseDemo", func(t *testing.T) {
-		got := decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, ts.URL, browseRequestBody("Demo")))
+		got := decodeResponse[wire.BrowseResponse](t, postSOAP(t, ts.URL, browseRequestBody("Demo")))
 		names := map[string]bool{}
 		for _, e := range got.Elements {
 			names[e.Name] = true
@@ -174,7 +175,7 @@ func TestBasicServerEndToEnd(t *testing.T) {
 	})
 
 	t.Run("ReadInitialSwitch", func(t *testing.T) {
-		got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, ts.URL, readRequestBody("Demo/Switch")))
+		got := decodeResponse[wire.ReadResponse](t, postSOAP(t, ts.URL, readRequestBody("Demo/Switch")))
 		if len(got.RItemList.Items) != 1 {
 			t.Fatalf("got %d items, want 1", len(got.RItemList.Items))
 		}
@@ -195,12 +196,12 @@ func TestBasicServerEndToEnd(t *testing.T) {
 	})
 
 	t.Run("WriteSwitch", func(t *testing.T) {
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, ts.URL, writeRequestBody("Demo/Switch", "boolean", "true")))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, ts.URL, writeRequestBody("Demo/Switch", "boolean", "true")))
 		if len(got.RItemList.Items) != 1 || !got.RItemList.Items[0].ResultID.IsZero() {
 			t.Fatalf("got %+v, want a single successful item", got.RItemList.Items)
 		}
 
-		read := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, ts.URL, readRequestBody("Demo/Switch")))
+		read := decodeResponse[wire.ReadResponse](t, postSOAP(t, ts.URL, readRequestBody("Demo/Switch")))
 		b, err := read.RItemList.Items[0].Value.Bool()
 		if err != nil {
 			t.Fatalf("Value.Bool: %v", err)
@@ -211,21 +212,21 @@ func TestBasicServerEndToEnd(t *testing.T) {
 	})
 
 	t.Run("WriteUnknownItemFails", func(t *testing.T) {
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, ts.URL, writeRequestBody("Demo/NoSuchItem", "boolean", "true")))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, ts.URL, writeRequestBody("Demo/NoSuchItem", "boolean", "true")))
 		if len(got.RItemList.Items) != 1 || got.RItemList.Items[0].ResultID != xmlda.ErrUnknownItemName {
 			t.Fatalf("got %+v, want E_UNKNOWNITEMNAME", got.RItemList.Items)
 		}
 	})
 
 	t.Run("WriteReadOnlyItemFails", func(t *testing.T) {
-		got := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, ts.URL, writeRequestBody("Demo/Temperature", "double", "10")))
+		got := decodeResponse[wire.WriteResponse](t, postSOAP(t, ts.URL, writeRequestBody("Demo/Temperature", "double", "10")))
 		if len(got.RItemList.Items) != 1 || got.RItemList.Items[0].ResultID != xmlda.ErrReadOnly {
 			t.Fatalf("got %+v, want E_READONLY", got.RItemList.Items)
 		}
 	})
 
 	t.Run("GetProperties", func(t *testing.T) {
-		got := decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, ts.URL, getPropertiesRequestBody("Demo/Temperature")))
+		got := decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, ts.URL, getPropertiesRequestBody("Demo/Temperature")))
 		if len(got.PropertyLists) != 1 {
 			t.Fatalf("got %d property lists, want 1", len(got.PropertyLists))
 		}
@@ -244,7 +245,7 @@ func TestBasicServerEndToEnd(t *testing.T) {
 
 	var subHandle string
 	t.Run("Subscribe", func(t *testing.T) {
-		got := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, ts.URL, subscribeRequestBody("Demo/Counter", "CIH1")))
+		got := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, ts.URL, subscribeRequestBody("Demo/Counter", "CIH1")))
 		if got.ServerSubHandle == "" {
 			t.Fatalf("expected a non-empty ServerSubHandle")
 		}
@@ -258,7 +259,7 @@ func TestBasicServerEndToEnd(t *testing.T) {
 		if subHandle == "" {
 			t.Fatalf("Subscribe subtest must run first")
 		}
-		got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, ts.URL, polledRefreshRequestBody(subHandle, 0, true)))
+		got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, ts.URL, polledRefreshRequestBody(subHandle, 0, true)))
 		if len(got.InvalidServerSubHandles) != 0 {
 			t.Fatalf("got InvalidServerSubHandles %v, want none", got.InvalidServerSubHandles)
 		}
@@ -271,7 +272,7 @@ func TestBasicServerEndToEnd(t *testing.T) {
 		if subHandle == "" {
 			t.Fatalf("Subscribe subtest must run first")
 		}
-		got := decodeResponse[xmlda.SubscriptionCancelResponse](t, postSOAP(t, ts.URL, subscriptionCancelRequestBody(subHandle)))
+		got := decodeResponse[wire.SubscriptionCancelResponse](t, postSOAP(t, ts.URL, subscriptionCancelRequestBody(subHandle)))
 		_ = got
 
 		// Refreshing the now-cancelled (and only) handle leaves none valid,

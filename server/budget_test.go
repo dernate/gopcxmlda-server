@@ -16,6 +16,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -90,7 +91,7 @@ func TestMemoryBudget_Responses(t *testing.T) {
 	close(release)
 	wg.Wait()
 	for _, w := range stalled {
-		if v := decodeResponse[xmlda.ReadResponse](t, w.Result()); len(v.RItemList.Items) != 1 {
+		if v := decodeResponse[wire.ReadResponse](t, w.Result()); len(v.RItemList.Items) != 1 {
 			t.Errorf("%d items", len(v.RItemList.Items))
 		}
 	}

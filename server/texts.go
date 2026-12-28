@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -134,9 +135,9 @@ type faultWriter struct {
 	http.ResponseWriter
 	h *Handler
 	// doc is the request, nil until it has been read.
-	doc *xmlda.Document
+	doc *wire.Document
 	// refused is what is known of a request that is no Document.
-	refused *xmlda.DocumentError
+	refused *wire.DocumentError
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

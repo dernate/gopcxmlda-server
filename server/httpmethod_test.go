@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -44,7 +45,7 @@ func TestSOAPAction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := decodeResponseBody[xmlda.GetStatusResponse](t, resp); got.Status.StartTime.IsZero() {
+			if got := decodeResponseBody[wire.GetStatusResponse](t, resp); got.Status.StartTime.IsZero() {
 				t.Error("not answered as a GetStatus")
 			}
 			if logged := strings.Contains(strings.Join(log.Lines(), "\n"), "SOAPAction header does not match"); logged != tc.mismatch {

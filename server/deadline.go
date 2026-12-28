@@ -8,6 +8,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/element"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -28,7 +29,7 @@ var errRequestDeadline = errors.New("server: the RequestDeadline of the request 
 // RequestOptions and no such attribute (pp. 69, 76); for them only the
 // server's own Config.RequestTimeout applies, as it does for the others,
 // and "the whole request will fail" when it elapses.
-func deadlinePassed(opts xmlda.RequestOptions, received time.Time) bool {
+func deadlinePassed(opts wire.RequestOptions, received time.Time) bool {
 	return opts.RequestDeadline != nil && !opts.RequestDeadline.After(received)
 }
 
@@ -40,7 +41,7 @@ func deadlinePassed(opts xmlda.RequestOptions, received time.Time) bool {
 // The caller tells the end of it from that of ctx with
 // requestDeadlineExpired: the first concerns the items not processed yet,
 // the second the whole request.
-func (h *Handler) withRequestDeadline(ctx context.Context, opts xmlda.RequestOptions) (context.Context, context.CancelFunc) {
+func (h *Handler) withRequestDeadline(ctx context.Context, opts wire.RequestOptions) (context.Context, context.CancelFunc) {
 	if opts.RequestDeadline == nil {
 		return ctx, func() {}
 	}
@@ -94,11 +95,11 @@ func (c requestDeadlineContext) Err() error {
 // to the first child of the operation, which is where the schema has
 // <Options>. If it is elsewhere, or cannot be decoded, that is left to the
 // operation, which checks the deadline once more.
-func optionsBeforeDecoding(opName string, doc *xmlda.Document) xmlda.RequestOptions {
+func optionsBeforeDecoding(opName string, doc *wire.Document) wire.RequestOptions {
 	switch opName {
 	case "Read", "Write", "Subscribe", "SubscriptionPolledRefresh":
 	default:
-		return xmlda.RequestOptions{}
+		return wire.RequestOptions{}
 	}
 	var first firstOptions
 	_ = doc.Decode(&first)
@@ -107,7 +108,7 @@ func optionsBeforeDecoding(opName string, doc *xmlda.Document) xmlda.RequestOpti
 
 // firstOptions decodes from an envelope what optionsBeforeDecoding needs. It
 // ends the decoding by an error.
-type firstOptions struct{ options xmlda.RequestOptions }
+type firstOptions struct{ options wire.RequestOptions }
 
 var errOptionsSeen = errors.New("server: the rest of the request is not needed yet")
 
@@ -130,7 +131,7 @@ func (f *firstOptions) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
 				continue
 			case depth == 3:
 				if element.Is(t.Name, xmlda.Namespace, "Options") {
-					var options xmlda.RequestOptions
+					var options wire.RequestOptions
 					if d.DecodeElement(&options, &t) == nil {
 						f.options = options
 					}
@@ -147,7 +148,7 @@ func (f *firstOptions) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
 // processed under it any more, but the response, which reports each item as
 // E_TIMEDOUT (p.34), must state a ServerState (§3.1.8). Without one the error
 // is errRequestDeadline.
-func (h *Handler) statusByDeadline(ctx context.Context, opName string, opts xmlda.RequestOptions) (backend.ServerStatus, error) {
+func (h *Handler) statusByDeadline(ctx context.Context, opName string, opts wire.RequestOptions) (backend.ServerStatus, error) {
 	ctx, cancel := h.withRequestDeadline(ctx, opts)
 	defer cancel()
 	status, err := h.statusFor(ctx, opName)

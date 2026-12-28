@@ -12,11 +12,12 @@ import (
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/internal/subscription"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter, doc *xmlda.Document, oc opContext) {
-	var env soap.Envelope[xmlda.SubscriptionPolledRefreshRequest]
+func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
+	var env soap.Envelope[wire.SubscriptionPolledRefreshRequest]
 	if err := doc.Decode(&env); err != nil {
 		h.metrics.IncRequestError("SubscriptionPolledRefresh", "parse")
 		writeFault(w, soapVersion(doc), h.requestDecodeFault("SubscriptionPolledRefresh", err))
@@ -123,10 +124,10 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // the other items go ahead, and is one if there is nothing else. The same goes for all the changes if it is other requests that leave
 // no memory: that is over soon, and no reason to give up any.
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
-	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (finish func(), err error) {
+	res *subscription.RefreshResult, opts wire.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
 	// Each attempt has a limit of its own for the work on the values.
-	var resp xmlda.SubscriptionPolledRefreshResponse
+	var resp wire.SubscriptionPolledRefreshResponse
 	encode := func() (out *limitedBuffer, err error) {
 		if resp, err = h.refreshResponse(h.newReplyValues(ctx, w), res, opts, oc); err != nil {
 			return nil, err
@@ -165,8 +166,8 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 
 // roomForItems returns how many bytes Config.MaxResponseBytes and
 // Config.MaxBufferedBytes leave for the items of a reduced resp.
-func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp xmlda.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) int64 {
-	lists := make([]xmlda.SubscriptionPolledRefreshReplyItemList, len(resp.RItemList))
+func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp wire.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) int64 {
+	lists := make([]wire.SubscriptionPolledRefreshReplyItemList, len(resp.RItemList))
 	for i, l := range resp.RItemList {
 		lists[i].SubscriptionHandle = l.SubscriptionHandle
 	}
@@ -199,7 +200,7 @@ func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp
 // What is encoded for that is at most eight times room and two items: four
 // times for those that can fit, and as much for those that turn out to be too
 // large for all of the room. Beyond that, the latter count like the others.
-func (h *Handler) refreshItemSize(values *replyValues, room int64, opts xmlda.RequestOptions) func(subscription.RefreshItemResult) int64 {
+func (h *Handler) refreshItemSize(values *replyValues, room int64, opts wire.RequestOptions) func(subscription.RefreshItemResult) int64 {
 	noRoomLeft := max(room, 1)
 	values.limit = 4 * min(noRoomLeft, math.MaxInt64/4)
 	tooLarge := int64(0)
@@ -223,7 +224,7 @@ func (h *Handler) refreshItemSize(values *replyValues, room int64, opts xmlda.Re
 		}
 		var n byteCounter
 		enc := xml.NewEncoder(&n)
-		defer xmlda.DeclareAncestorNamespaces(enc, xmlda.ResponseNamespaces())()
+		defer wire.DeclareAncestorNamespaces(enc, wire.ResponseNamespaces())()
 		// An item that cannot be encoded makes the whole reply fail.
 		_ = enc.EncodeElement(iv, xml.StartElement{Name: xml.Name{Local: "Items"}})
 		if f := valuecheck.Measured.Load(); f != nil {
@@ -254,7 +255,7 @@ func (n *byteCounter) Write(p []byte) (int, error) {
 // refreshItem converts one changed item to its wire form. If there is a value
 // for the reply, it is left in it as converted and checked, so that a further
 // attempt need not do that again.
-func (h *Handler) refreshItem(values *replyValues, it *subscription.RefreshItemResult, opts xmlda.RequestOptions) xmlda.ItemValue {
+func (h *Handler) refreshItem(values *replyValues, it *subscription.RefreshItemResult, opts wire.RequestOptions) wire.ItemValue {
 	// HaveSample, not a hardcoded true: an entry reporting an abnormal
 	// condition (ResultID set) carries no sample, and building a wire Value
 	// from its blank one produced a Good-quality, typeless value that then
@@ -270,13 +271,13 @@ func (h *Handler) refreshItem(values *replyValues, it *subscription.RefreshItemR
 
 // refreshResponse converts res to its wire form. With the error of values.next
 // it is without the items from then on, except for their codes.
-func (h *Handler) refreshResponse(values *replyValues, res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (xmlda.SubscriptionPolledRefreshResponse, error) {
+func (h *Handler) refreshResponse(values *replyValues, res *subscription.RefreshResult, opts wire.RequestOptions, oc opContext) (wire.SubscriptionPolledRefreshResponse, error) {
 	invalidHandles := make([]string, len(res.InvalidHandles))
 	for i, hd := range res.InvalidHandles {
 		invalidHandles[i] = string(hd)
 	}
 
-	var rItemLists []xmlda.SubscriptionPolledRefreshReplyItemList
+	var rItemLists []wire.SubscriptionPolledRefreshReplyItemList
 	var codes []xmlda.ErrorCode
 	var stopped error
 	if len(invalidHandles) > 0 {
@@ -285,7 +286,7 @@ func (h *Handler) refreshResponse(values *replyValues, res *subscription.Refresh
 		codes = append(codes, xmlda.ErrNoSubscription)
 	}
 	for _, subRes := range res.Subscriptions {
-		items := make([]xmlda.ItemValue, len(subRes.Items))
+		items := make([]wire.ItemValue, len(subRes.Items))
 		for i := range subRes.Items {
 			it := &subRes.Items[i]
 			if stopped == nil {
@@ -298,13 +299,13 @@ func (h *Handler) refreshResponse(values *replyValues, res *subscription.Refresh
 			items[i] = h.refreshItem(values, it, opts)
 			codes = append(codes, items[i].ResultID)
 		}
-		rItemLists = append(rItemLists, xmlda.SubscriptionPolledRefreshReplyItemList{
+		rItemLists = append(rItemLists, wire.SubscriptionPolledRefreshReplyItemList{
 			SubscriptionHandle: string(subRes.Handle),
 			Items:              items,
 		})
 	}
 
-	return xmlda.SubscriptionPolledRefreshResponse{
+	return wire.SubscriptionPolledRefreshResponse{
 		DataBufferOverflow:      res.DataBufferOverflow,
 		Result:                  h.replyBase(oc, opts.ClientRequestHandle, opts),
 		InvalidServerSubHandles: invalidHandles,

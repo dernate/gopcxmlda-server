@@ -9,6 +9,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -111,7 +112,7 @@ func TestErrorText_PanickingHook(t *testing.T) {
 	h, log := newLoggedHandler(t, backend.Backend{Status: st, Reader: conditionBackend{}, Writer: conditionBackend{}})
 	h.cfg.ErrorText = func(xmlda.ErrorCode, string) string { panic("no text") }
 	list := `<ItemList>` + writeItem("fine", intValue) + writeItem("unknown", intValue) + `</ItemList>`
-	check := func(op string, items []xmlda.ItemValue, errs xmlda.Errors) {
+	check := func(op string, items []wire.ItemValue, errs wire.Errors) {
 		t.Helper()
 		if got := itemByHandle(t, items, "fine").ResultID; !got.IsZero() {
 			t.Errorf("%s: the good item reports %v", op, got)
@@ -127,9 +128,9 @@ func TestErrorText_PanickingHook(t *testing.T) {
 		}
 		log.lines = nil
 	}
-	read := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "", list)))
+	read := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, opElement("Read", "", list)))
 	check("Read", read.RItemList.Items, read.Errors)
-	write := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", "", list)))
+	write := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, opElement("Write", "", list)))
 	check("Write", write.RItemList.Items, write.Errors)
 
 	if f := decodeFault(t, postSOAP(t, h, opElement("Read", "", ""))); f == nil || f.Code.Local != "E_FAIL" || f.Text != "at least one item is required" {
@@ -144,7 +145,7 @@ func TestVendorCode_AlwaysHasAText(t *testing.T) {
 	for name, hook := range map[string]func(xmlda.ErrorCode, string) string{"no hook": nil, "hook without a text": standardTextHook} {
 		t.Run(name, func(t *testing.T) {
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: conditionBackend{}}, Config{ErrorText: hook}, nil)
-			got := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"vendor error", "vendor success"})))
+			got := decodeResponse[wire.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"vendor error", "vendor success"})))
 			if len(got.Errors) != 2 {
 				t.Fatalf("Errors %+v, want 2", got.Errors)
 			}
@@ -278,16 +279,16 @@ func TestRevisedLocaleID_IsTheNegotiatedLocale(t *testing.T) {
 							t.Errorf("%s: RevisedLocaleID %q, want %q", op, got, tc.want)
 						}
 					}
-					check("Read", decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, opElement("Read", "", body))).Result.RevisedLocaleID)
-					check("Write", decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, opElement("Write", "", body))).Result.RevisedLocaleID)
-					sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, body)))
+					check("Read", decodeResponse[wire.ReadResponse](t, postSOAP(t, h, opElement("Read", "", body))).Result.RevisedLocaleID)
+					check("Write", decodeResponse[wire.WriteResponse](t, postSOAP(t, h, opElement("Write", "", body))).Result.RevisedLocaleID)
+					sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, body)))
 					check("Subscribe", sub.Result.RevisedLocaleID)
 					if sub.ServerSubHandle != "" {
-						check("SubscriptionPolledRefresh", decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, opElement("SubscriptionPolledRefresh",
+						check("SubscriptionPolledRefresh", decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, opElement("SubscriptionPolledRefresh",
 							`ReturnAllItems="true"`, `<Options `+attrs+`/><ServerSubHandles>`+sub.ServerSubHandle+`</ServerSubHandles>`))).Result.RevisedLocaleID)
 					}
-					check("Browse", decodeResponse[xmlda.BrowseResponse](t, postSOAP(t, h, opElement("Browse", attrs, ""))).Result.RevisedLocaleID)
-					check("GetProperties", decodeResponse[xmlda.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", attrs, ids.String()))).Result.RevisedLocaleID)
+					check("Browse", decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, opElement("Browse", attrs, ""))).Result.RevisedLocaleID)
+					check("GetProperties", decodeResponse[wire.GetPropertiesResponse](t, postSOAP(t, h, opElement("GetProperties", attrs, ids.String()))).Result.RevisedLocaleID)
 				})
 			}
 		}

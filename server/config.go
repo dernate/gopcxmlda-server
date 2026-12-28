@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/subscription"
+	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -163,7 +164,7 @@ type Config struct {
 	// super-linearly in encoding/xml's own bookkeeping, so a body of
 	// nothing but nested start tags turns 4 MiB into roughly 128 MiB of
 	// live heap and a second of CPU per request. Zero applies the built-in
-	// default (xmlda.DefaultMaxElementDepth, 64 — the deepest conforming
+	// default (wire.DefaultMaxElementDepth, 64 — the deepest conforming
 	// shape in the schema is seven levels); a negative value explicitly
 	// requests no limit.
 	MaxElementDepth int
@@ -696,7 +697,7 @@ func (c Config) WithDefaults() Config {
 		c.MaxBufferedBytes = max(256<<20, c.largestRequest())
 	}
 	if c.MaxElementDepth == 0 {
-		c.MaxElementDepth = xmlda.DefaultMaxElementDepth
+		c.MaxElementDepth = wire.DefaultMaxElementDepth
 	}
 	if c.RequestTimeout == 0 {
 		c.RequestTimeout = 30 * time.Second
