@@ -107,6 +107,52 @@ func TestReduce_CountsTheMark(t *testing.T) {
 	}
 }
 
+// TestReduce_AllItemsCountTheMark: the same with ReturnAllItems if the latest
+// value has to give way to E_OUTOFMEMORY, so that an older one gets the mark.
+func TestReduce_AllItemsCountTheMark(t *testing.T) {
+	const older, latest, other = 2, 5, 4
+	sample := func(n int32) RefreshItemResult {
+		return RefreshItemResult{HaveSample: true, Sample: backend.ItemSample{Value: xmlda.NewInt32(n)}}
+	}
+	size := func(e RefreshItemResult) int64 {
+		n := int64(1)
+		if v, _ := e.Sample.Value.Int32(); e.HaveSample {
+			n = int64(v)
+		}
+		if e.ResultID == xmlda.SuccessDataQueueOverflow {
+			n += 2
+		}
+		return n
+	}
+	for room, want := range map[int64]string{
+		8:  "4 | 1",     // no room for an older one with the mark
+		9:  "4 | 4 1",   // now there is; that both would fit without a mark is not noticed
+		11: "4 | 7",     // the latest with the mark
+		12: "4 | 7",     // and not two marks
+		13: "4 | 4 5",   // the mark is with the older one
+		15: "4 | 2 2 5", // everything
+	} {
+		a, b := &itemState{}, &itemState{}
+		entries := []RefreshItemResult{sample(other), sample(older), sample(older), sample(latest)}
+		entries[0].item = a
+		for i := range entries[1:] {
+			entries[1+i].item = b
+		}
+		res := RefreshResult{all: true, Subscriptions: []RefreshSubscriptionResult{{Items: entries}}}
+		res.Reduce(room, size)
+		got, total := "", int64(0)
+		for i, e := range res.Subscriptions[0].Items {
+			if i == 1 {
+				got += " |"
+			}
+			got, total = fmt.Sprint(got, " ", size(e)), total+size(e)
+		}
+		if got = strings.TrimSpace(got); got != want || total > room {
+			t.Errorf("room for %d: entries that take %s, %d together; want %s", room, got, total, want)
+		}
+	}
+}
+
 // TestReduce_MarksOnce: an item whose buffer has overflowed already is
 // marked, not necessarily on its oldest entry, and keeps that mark.
 func TestReduce_MarksOnce(t *testing.T) {

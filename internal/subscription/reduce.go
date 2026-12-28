@@ -395,6 +395,7 @@ func (f *fitting) allItems(items []*portion) {
 			it.total = n
 		}
 		it.entries[len(it.entries)-1], f.changed = least[i], true
+		it.markCounted = false // what had room for it is gone
 	}
 }
 
