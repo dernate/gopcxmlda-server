@@ -483,7 +483,7 @@ func TestServeHTTP_OverloadDoesNotCallErrorText(t *testing.T) {
 
 // --- the server-state fault matrix is a policy, not a constant ---
 
-// TestServeHTTP_RequiresFaultHook pins the policy hook. xmlda.RequiresFault encodes a
+// TestServeHTTP_RequiresFaultHook pins the policy hook. DefaultRequiresFault encodes a
 // defensible but not obligatory reading of §2.6 — it lets
 // SubscriptionPolledRefresh through under "suspended" and treats
 // "commFault" as fully operational — and an operator who wants writes

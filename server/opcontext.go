@@ -13,7 +13,7 @@ import (
 // opContext carries the per-request facts every operation handler needs
 // but cannot derive for itself: when the request was received, and the
 // server status ServeHTTP already fetched to evaluate
-// xmlda.RequiresFault.
+// Config.RequiresFault.
 //
 // It exists so RcvTime, ReplyTime, RevisedLocaleID and ServerState are
 // assembled in exactly one place (replyBase) for all eight operations,

@@ -32,7 +32,7 @@ func TestRequiresFault(t *testing.T) {
 			t.Fatalf("RequiresFault(%q, %q) = %v, want %v", tc.op, tc.state, fault, tc.wantFault)
 		}
 		if fault && code != xmlda.ErrServerState {
-			t.Fatalf("RequiresFault(%q, %q): got code %v, want xmlda.ErrServerState", tc.op, tc.state, code)
+			t.Fatalf("RequiresFault(%q, %q): got code %v, want ErrServerState", tc.op, tc.state, code)
 		}
 	}
 }

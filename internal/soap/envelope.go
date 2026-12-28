@@ -1,7 +1,7 @@
 // Package soap implements generic SOAP 1.1/1.2 envelope and fault
 // handling, with no OPC XML-DA vocabulary of its own — see
 // docs/architecture/package-structure.md for why this is split from
-// package xmlda. Output is the spec-conformant shape of the SOAP version
+// package wire. Output is the spec-conformant shape of the SOAP version
 // asked for, 1.1 by default (see ADR-004); input tolerates SOAP 1.1, SOAP 1.2, and the
 // non-conformant legacy fault shapes observed in testdata/faults/.
 //

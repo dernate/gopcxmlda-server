@@ -201,7 +201,7 @@ func TestWrite_OnlyLiteralsOfTheType(t *testing.T) {
 }
 
 // TestWrite_FormsOfClientLibraries: what they write in place of a literal
-// (toleratedLiterals in package xmlda) reaches the backend as the value it
+// (toleratedLiterals in package wire) reaches the backend as the value it
 // means, and is read back as that value's literal.
 func TestWrite_FormsOfClientLibraries(t *testing.T) {
 	inf, nan := math.Inf(1), math.NaN()

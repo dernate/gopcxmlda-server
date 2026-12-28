@@ -23,7 +23,7 @@ func (p oneProperty) GetProperties(_ context.Context, reqs []backend.PropertyReq
 
 // TestImpossibleLiterals: a value that is none of the type it names is refused
 // whether the type is one the library understands or one it passes through.
-// Which literals the types have is tested in package xmlda.
+// Which literals the types have is tested in package wire.
 func TestImpossibleLiterals(t *testing.T) {
 	const inArray = `<Value xmlns:p="` + xmlda.Namespace + `" xsi:type="p:ArrayOfAnyType"><anyType `
 	for name, v := range map[string]string{

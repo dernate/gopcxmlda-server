@@ -214,7 +214,7 @@ func validateServerStatus(st backend.ServerStatus) []string {
 	return problems
 }
 
-// requiresFault applies Config.RequiresFault, or xmlda.RequiresFault when
+// requiresFault applies Config.RequiresFault, or DefaultRequiresFault when
 // the application supplied none.
 func (h *Handler) requiresFault(op string, state xmlda.ServerState) (bool, xmlda.ErrorCode) {
 	if h.cfg.RequiresFault != nil {
@@ -262,7 +262,7 @@ func acquire(sem chan struct{}) (release func(), ok bool) {
 }
 
 // statusFor returns the server status ServeHTTP uses to evaluate
-// xmlda.RequiresFault before dispatching opName (REQ-SERVER-002),
+// Config.RequiresFault before dispatching opName (REQ-SERVER-002),
 // reusing a recent fetch for up to Config.StatusCacheTTL.
 //
 // GetStatus is deliberately exempt: that operation *is* the status

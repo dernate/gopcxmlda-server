@@ -380,11 +380,11 @@ type Config struct {
 	// RequiresFault decides whether an operation must be rejected with a
 	// whole-operation fault given the server's current state, before any
 	// backend call is made (REQ-SERVER-002). nil applies
-	// xmlda.RequiresFault, this library's own reading of §2.6.
+	// DefaultRequiresFault, this library's own reading of §2.6.
 	//
 	// It is a hook because the reading is a policy, not a protocol
 	// constant, and the specification's serverState descriptions leave
-	// room: xmlda.RequiresFault lets SubscriptionPolledRefresh through
+	// room: DefaultRequiresFault lets SubscriptionPolledRefresh through
 	// under "suspended", and treats "commFault" and "test" as fully
 	// operational — all defensible, none obligatory. An operator who
 	// wants writes blocked while the data source is unreachable, say,
@@ -454,7 +454,7 @@ type Config struct {
 	ErrorText func(code xmlda.ErrorCode, locale string) string
 
 	// StatusCacheTTL is how long the ServerStatus fetched for a request's
-	// state check (REQ-SERVER-002 evaluates xmlda.RequiresFault before
+	// state check (REQ-SERVER-002 evaluates RequiresFault before
 	// every operation) may be reused across requests. Without it every
 	// single request — Read, Write, Cancel, all of them — costs one extra
 	// backend GetStatus call, which for a backend that reaches a device to

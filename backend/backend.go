@@ -83,7 +83,7 @@ type Result[T any] struct {
 
 // ServerStatus is the server status reported by GetStatus. It is also
 // consulted by the server layer on every request (not just GetStatus) to
-// evaluate xmlda.RequiresFault before any other backend call is made
+// evaluate its Config.RequiresFault before any other backend call is made
 // (REQ-SERVER-002) — State is the one field every operation's dispatch
 // path depends on, not just GetStatus's own response.
 type ServerStatus struct {

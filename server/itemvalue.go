@@ -34,7 +34,7 @@ func hasUsableValue(c xmlda.ErrorCode) bool {
 var checkEncodable = func(v *xmlda.Value) error { return valuecheck.Check(v) }
 
 // valueIsSent reports whether a client gets sample's value: whether there is
-// one, and its quality allows it (xmlda.ResolveValuePresence). A nil value is
+// one, and its quality allows it (quality.ResolveValuePresence). A nil value is
 // none (see xmlda.NewNil): the element is left out. It has to be
 // asked before anything else is done with the value, because one that is not
 // sent must not be the reason for a result code either.
@@ -120,7 +120,7 @@ func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string
 
 // buildItemValue constructs the wire ItemValue for one item's outcome,
 // applying the quality-driven Value/Timestamp presence rule
-// (xmlda.ResolveValuePresence) and the RequestOptions gating for
+// (quality.ResolveValuePresence) and the RequestOptions gating for
 // ItemName/ItemPath/Timestamp/DiagnosticInfo — the single place this
 // logic lives so every operation's response construction applies it
 // identically (docs/architecture/data-flow.md). haveSample is false when
