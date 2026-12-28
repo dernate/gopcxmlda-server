@@ -188,8 +188,8 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 
 // writeUnknown writes v as start's element: v's type, the bindings its
 // content relies on, and the content.
-func writeUnknown(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
-	raw, ok := valuecheck.SharedContent(&v).(xmlda.RawValue)
+func writeUnknown(e *xml.Encoder, start xml.StartElement, v *xmlda.Value) error {
+	raw, ok := valuecheck.SharedContent(v).(xmlda.RawValue)
 	if !ok {
 		return fmt.Errorf("xmlda: a value of type %s has no raw content", v.TypeName())
 	}

@@ -417,7 +417,8 @@ func transmitted(v xmlda.Value) (xml.Marshaler, xmlda.QName, error) {
 	if v.IsNil() {
 		return ValueElement{Value: xmlda.NewNil(typeName)}, v.TypeName(), nil
 	}
-	if err := valuecheck.Check(&v); err != nil {
+	checked := v // so that not every value of a reply is copied to the heap, but these
+	if err := valuecheck.Check(&checked); err != nil {
 		return nil, xmlda.QName{}, err
 	}
 	var text string

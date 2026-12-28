@@ -135,7 +135,7 @@ func TestValueTypeQualifier_IgnoredForOtherTypes(t *testing.T) {
 // sentAs is the literal that is sent for v, a scalar.
 func sentAs(t *testing.T, v xmlda.Value) string {
 	t.Helper()
-	val, err := scalarOf(v)
+	val, err := scalarOf(&v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,8 @@ func TestScalarValue_UnknownType(t *testing.T) {
 	if v, err := scalarValue(xmlda.TypeInt, struct{}{}); err == nil {
 		t.Errorf("got %+v", v)
 	}
-	if v, err := scalarOf(xmlda.NewArrayValue(xmlda.NewInt32Array(nil))); err == nil {
+	array := xmlda.NewArrayValue(xmlda.NewInt32Array(nil))
+	if v, err := scalarOf(&array); err == nil {
 		t.Errorf("got %+v", v)
 	}
 }

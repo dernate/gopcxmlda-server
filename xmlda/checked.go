@@ -121,8 +121,5 @@ func (v *Value) sharedContent() any {
 	case KindUnknown:
 		return v.raw
 	}
-	if b, ok := v.scalar.([]byte); ok {
-		return b
-	}
-	return nil
+	return v.scalar
 }

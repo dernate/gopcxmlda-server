@@ -402,7 +402,7 @@ func (v ValueElement) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if err := valuecheck.Check(&v.Value); err != nil {
 		return err
 	}
-	return writeValue(e, start, v.Value)
+	return writeValue(e, start, &v.Value)
 }
 
 // writeValue is MarshalXML for a value that has been checked. The
@@ -411,7 +411,11 @@ func (v ValueElement) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 //
 // It writes a nil value with xsi:nil. That is for those elements: the server
 // leaves a nil Value of an item out, whatever its quality (see NewNil).
-func writeValue(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
+//
+// It and those that it calls only read v, which may be an element of an array
+// that other replies are made from at the same time. A pointer, because a copy
+// would be on the heap for each element.
+func writeValue(e *xml.Encoder, start xml.StartElement, v *xmlda.Value) error {
 	if v.Kind() == xmlda.KindQuality && !v.IsNil() {
 		// Delegated with start's attributes untouched, because
 		// QualityElement writes the xsi:type itself. Adding it
@@ -480,7 +484,7 @@ func writeText(e *xml.Encoder, start xml.StartElement, text string) error {
 	return e.EncodeToken(start.End())
 }
 
-func writeQName(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
+func writeQName(e *xml.Encoder, start xml.StartElement, v *xmlda.Value) error {
 	qn, err := v.QNameValue()
 	if err != nil {
 		return err
@@ -513,7 +517,7 @@ func writeQName(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
 	return e.EncodeToken(start.End())
 }
 
-func writeArray(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
+func writeArray(e *xml.Encoder, start xml.StartElement, v *xmlda.Value) error {
 	array, err := v.Array()
 	if err != nil {
 		return err
@@ -521,10 +525,10 @@ func writeArray(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
 	if err := e.EncodeToken(start); err != nil {
 		return err
 	}
-	content := valuecheck.SharedContent(&v)
+	content := valuecheck.SharedContent(v)
 	if elems, ok := content.([]xmlda.Value); ok {
-		for _, elem := range elems {
-			if err := writeValue(e, xml.StartElement{Name: xml.Name{Local: "anyType"}}, elem); err != nil {
+		for i := range elems {
+			if err := writeValue(e, xml.StartElement{Name: xml.Name{Local: "anyType"}}, &elems[i]); err != nil {
 				return err
 			}
 		}
@@ -555,49 +559,18 @@ func writeArray(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
 	return e.EncodeToken(start.End())
 }
 
-// scalarOf returns what v, a scalar and no QName, holds.
-func scalarOf(v xmlda.Value) (any, error) {
+// scalarOf returns what v, a scalar that is not nil and no QName, holds.
+func scalarOf(v *xmlda.Value) (any, error) {
+	if v.Kind() != xmlda.KindScalar {
+		return nil, fmt.Errorf("xmlda: a value of type %s is no scalar", v.TypeName())
+	}
 	switch v.Type() {
-	case xmlda.TypeString:
-		return v.StringValue()
-	case xmlda.TypeBoolean:
-		return v.Bool()
-	case xmlda.TypeFloat:
-		return v.Float32()
-	case xmlda.TypeDouble:
-		return v.Float64()
-	case xmlda.TypeDecimal:
-		return v.Decimal()
-	case xmlda.TypeLong:
-		return v.Int64()
-	case xmlda.TypeInt:
-		return v.Int32()
-	case xmlda.TypeShort:
-		return v.Int16()
-	case xmlda.TypeByte:
-		return v.Int8()
-	case xmlda.TypeUnsignedLong:
-		return v.Uint64()
-	case xmlda.TypeUnsignedInt:
-		return v.Uint32()
-	case xmlda.TypeUnsignedShort:
-		return v.Uint16()
-	case xmlda.TypeUnsignedByte:
-		return v.Uint8()
-	case xmlda.TypeBase64Binary:
-		return sharedBytes(v), nil
 	case xmlda.TypeDateTime, xmlda.TypeTime, xmlda.TypeDate:
-		return v.Time()
-	case xmlda.TypeDuration:
-		return v.Duration()
+		return v.Time() // which has a timezone for each dateTime
 	default:
-		return nil, fmt.Errorf("xmlda: unsupported scalar type %q", v.Type())
+		return valuecheck.SharedContent(v), nil // formatScalar checks its type
 	}
 }
-
-// sharedBytes is v.Bytes without the copy. Apart from scalarOf, because v has to
-// be on the heap for it.
-func sharedBytes(v xmlda.Value) any { return valuecheck.SharedContent(&v) }
 
 // scalarValue is the opposite of scalarOf: the value of type st that holds
 // what parseScalar returned for it.
