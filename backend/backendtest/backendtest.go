@@ -394,7 +394,7 @@ func testReadResultShape(t *testing.T, f Fixture) {
 }
 
 // testReadUnknownItemIsPerItem checks the separation docs/architecture/
-// decisions/005-backend-error-mapping.md defines: an unknown item is that
+// decisions/013-backend-error-mapping.md defines: an unknown item is that
 // item's ResultID, never a whole-operation error, because the latter
 // discards every other item in the request.
 func testReadUnknownItemIsPerItem(t *testing.T, f Fixture) {

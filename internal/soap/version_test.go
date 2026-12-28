@@ -40,7 +40,7 @@ func TestVersionOf(t *testing.T) {
 		NS11:                 Version11,
 		NS12:                 Version12,
 		"":                   Version11,
-		"urn:something-else": Version11, // never rejected over its namespace (ADR-004)
+		"urn:something-else": Version11, // this package rejects none over its namespace
 	} {
 		if got := VersionOf(ns); got != want {
 			t.Errorf("VersionOf(%q) = %v, want %v", ns, got, want)

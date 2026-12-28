@@ -14,7 +14,7 @@ import (
 // ErrTooManySubscriptions is returned by Create when
 // Config.MaxConcurrentSubscriptions has been reached — a whole-operation
 // SOAP fault at the server layer (E_OUTOFMEMORY is the closest standard
-// code; REQ-LIMITS-001, ADR-011: this limit is an implementation policy,
+// code; REQ-LIMITS-001, ADR-020: this limit is an implementation policy,
 // not a specification requirement).
 var ErrTooManySubscriptions = errors.New("subscription: maximum number of concurrent subscriptions reached")
 

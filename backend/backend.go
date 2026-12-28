@@ -79,7 +79,7 @@ type ItemSample struct {
 // method that reports per-item outcomes (Read, Write, GetProperties)
 // returns a slice of Result aligned 1:1 with its request slice. ResultID
 // is the zero xmlda.ErrorCode when there is no abnormal condition — see
-// docs/architecture/decisions/005-backend-error-mapping.md for why this
+// docs/architecture/decisions/013-backend-error-mapping.md for why this
 // is the one and only channel for item-level conditions, structurally
 // distinct from a method's whole-operation error return.
 //
@@ -600,7 +600,7 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 // ErrorCodeFor maps an error from a backend call to the xmlda.ErrorCode it is
-// reported as (ADR-005); Error says how. It is the single mapping used
+// reported as (ADR-013); Error says how. It is the single mapping used
 // both for whole-operation SOAP faults (server layer) and for the per-item
 // ResultID of an asynchronously-failing subscribed item (subscription
 // layer), so the two can never drift apart.

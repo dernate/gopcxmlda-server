@@ -17,8 +17,8 @@ import (
 )
 
 // failableReader is a testReader whose Read can be made to fail as a
-// whole — how docs/backend-implementation.md tells a backend author to
-// report "the device is unreachable".
+// whole — how a backend reports a failure that concerns the
+// whole call (docs/backend-implementation.md).
 type failableReader struct {
 	*testReader
 	errMu sync.Mutex

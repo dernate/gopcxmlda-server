@@ -33,7 +33,7 @@ func TestPush_ChangeEventUpdatesSubscription(t *testing.T) {
 
 	// The drain goroutine processes the pushed event concurrently — this
 	// is real-time synchronization with push mode's one documented
-	// always-alive goroutine (ADR-008), not a simulation of protocol
+	// always-alive goroutine (ADR-015), not a simulation of protocol
 	// timing, which is why it's a short bounded poll rather than a fixed
 	// sleep.
 	deadline := time.Now().Add(patience)

@@ -264,7 +264,7 @@ func TestValue_Nil(t *testing.T) {
 
 func TestValue_UnknownTypePassthrough(t *testing.T) {
 	// A vendor-specific type this library has never heard of must not
-	// crash decoding, and must round-trip unmodified (ADR-003).
+	// crash decoding, and must round-trip unmodified (ADR-021).
 	doc := []byte(`<Value xmlns:vendor="http://example.com/vendor" xsi:type="vendor:WeirdThing" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a>1</a><b>2</b></Value>`)
 	v := unmarshalValue(t, doc)
 	if !v.IsUnknown() {
@@ -869,7 +869,7 @@ func TestNewArrayValue_RoundTrip(t *testing.T) {
 // TestUnknownValue_DropsNonContentTokens pins the fix for
 // writeRawInnerXML having relayed every token it found, including
 // directives and processing instructions. That inner XML arrives verbatim
-// from a peer (ADR-003 preserves an unrecognized xsi:type's bytes), and a
+// from a peer (ADR-021 preserves an unrecognized xsi:type's bytes), and a
 // Write with ReturnValuesOnReply echoes it straight back into a response —
 // so a directive in the request became a directive in the middle of the
 // response document, making it invalid with no error to signal it, since

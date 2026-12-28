@@ -16,8 +16,8 @@ import (
 
 // waitForGoroutineCount polls runtime.NumGoroutine() until it is <= want,
 // or timeout elapses. This is this project's lightweight, dependency-free
-// stand-in for a goroutine-leak check (see docs/development/tasks.md WP-8
-// — no external leak-detection library is added; this project's own
+// stand-in for a goroutine-leak check (no external leak-detection library is
+// added; this project's own
 // concurrency primitives are all bounded and self-cleaning by
 // construction, and this check verifies that empirically).
 func waitForGoroutineCount(t *testing.T, want int, timeout time.Duration) {

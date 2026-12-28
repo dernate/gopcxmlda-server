@@ -15,7 +15,7 @@ import (
 
 // startRefreshing begins keeping s's items up to date: push-mode if the
 // backend's Reader also implements backend.ChangeNotifier, poll-mode
-// otherwise (see ADR-008).
+// otherwise (see ADR-015).
 // ctx is the caller's request context (Create's), used only to bound how
 // long the push-mode handshake waits on the backend — never as the
 // subscription's own lifetime, which is s.ctx. key identifies its
@@ -133,7 +133,7 @@ func (it *itemState) takeIfDue(now time.Time) bool {
 // schedulePoll arms s's poll timer for the earliest point at which anything
 // is due, unless it is armed for that or an earlier one already. No
 // goroutine exists while idle, only while a callback executes
-// (docs/architecture/subscription-model.md, ADR-008). Not arming it for a
+// (docs/architecture/subscription-model.md, ADR-015). Not arming it for a
 // cancelled or shut-down subscription is the cleanup path.
 //
 // stopPolling stops the timer on cancellation: an unstopped
@@ -203,7 +203,7 @@ func (s *subState) stopPolling() {
 }
 
 // pollTick is the callback of the subscription's single shared timer
-// (ADR-008: no per-item goroutine/timer), armed for the earliest point any
+// (ADR-015: no per-item goroutine/timer), armed for the earliest point any
 // one item is due. Only the items actually due are read: each keeps its
 // own grid of due times (itemState.nextDue), so a slower item is neither
 // read more often than its RevisedSamplingRate promises nor rounded up to

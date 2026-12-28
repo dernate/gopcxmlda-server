@@ -411,7 +411,7 @@ func TestHandlePolledRefresh_ItemEntersErrorState_ValidResponseNoValue(t *testin
 // TestServer_ShutdownDuringLongPoll confirms Handler.Shutdown unblocks an
 // in-flight SubscriptionPolledRefresh call promptly, rather than waiting
 // out the client's requested Hold time — the exact ordering documented in
-// docs/architecture/subscription-model.md. Uses a fake clock so the "long
+// docs/architecture/architecture.md. Uses a fake clock so the "long
 // hold" (30 minutes) never requires any real waiting.
 func TestServer_ShutdownDuringLongPoll(t *testing.T) {
 	fake := clocktest.New(testEpoch)

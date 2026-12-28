@@ -184,8 +184,8 @@ func TestRealClient_ReadInitialValue(t *testing.T) {
 // TestRealClient_WriteScalar_DecodesCorrectly confirms that a scalar value
 // written by the real client arrives typed. The client names it
 // xsi:type="xsd:boolean"; this library resolves xsi:type by namespace URI,
-// not by local name alone (ADR-004), so anything else would be stored as
-// an uninterpreted blob (Kind: Unknown, ADR-003).
+// not by local name alone (ADR-014), so anything else would be stored as
+// an uninterpreted blob (Kind: Unknown, ADR-021).
 func TestRealClient_WriteScalar_DecodesCorrectly(t *testing.T) {
 	client, be := newTestServer(t)
 	crh, cih := newHandles(t, 1)

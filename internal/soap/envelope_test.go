@@ -11,8 +11,7 @@ import (
 
 // dummyContent is a minimal successful-response type used to exercise
 // Envelope[T]/Body[T] independent of any real xmlda operation struct
-// (those are tested against soap.Envelope in the xmlda package once
-// built, per docs/development/tasks.md WP-5).
+// (those are tested against soap.Envelope where they are declared).
 type dummyContent struct {
 	XMLName xml.Name `xml:"DummyResponse"`
 	Foo     string   `xml:"Foo,attr"`

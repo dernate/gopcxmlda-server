@@ -252,8 +252,7 @@ func TestNumericToScalar_OtherWidths_RangeChecked(t *testing.T) {
 }
 
 // TestIntegerToScalar_EveryTargetWidth_BoundaryChecked directly targets
-// the exact-integer path of xmlda.Value.ConvertTo, per
-// testing-strategy.md's own emphasis on width-boundary coverage. Every
+// the exact-integer path of xmlda.Value.ConvertTo. Every
 // source type and every target type is hit at least once here, each with a
 // boundary value one step inside and (where a failure mode exists) one
 // step outside the legal range.
@@ -324,8 +323,8 @@ func TestIntegerToScalar_EveryTargetWidth_BoundaryChecked(t *testing.T) {
 // ±math.MaxFloat32 becomes ±Inf, and handing that back as the item's
 // value — empty ResultID, the backend's usually-good quality — is exactly
 // the silent substitution every other target here refuses:
-// docs/protocol-support.md promises "explicit range checking
-// (out-of-range → the value is not silently truncated)", and a client
+// a value outside the range of the target is E_RANGE
+// (docs/specification/error-mapping.md), and a client
 // reading "INF" as a measurement is worse than a truncation.
 func TestNumericToScalar_Float32OverflowIsRejected(t *testing.T) {
 	for _, tc := range []struct {

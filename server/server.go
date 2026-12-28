@@ -378,7 +378,7 @@ func closedIsNil(err error) error {
 // call immediately — before http.Server.Shutdown starts waiting for
 // in-flight handlers, so shutdown does not hang for the duration of a
 // client's requested Hold+Wait window. See
-// docs/architecture/subscription-model.md.
+// docs/architecture/architecture.md.
 //
 // It may be called more than once, also concurrently. A Server that was
 // shut down cannot be started again.

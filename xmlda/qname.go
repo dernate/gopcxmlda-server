@@ -14,7 +14,7 @@ const XSDNamespace = "http://www.w3.org/2001/XMLSchema"
 // QName is a namespace URI plus a local name. Unlike a "prefix:local"
 // string, a QName's identity never depends on which prefix a particular
 // document happened to bind to a namespace — see
-// docs/architecture/decisions/004-namespace-processing.md.
+// docs/architecture/decisions/014-namespace-processing.md.
 type QName struct {
 	Space string
 	Local string

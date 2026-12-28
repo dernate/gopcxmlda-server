@@ -529,7 +529,7 @@ func TestConfigWithDefaults_ResolvesForwardedFields(t *testing.T) {
 }
 
 // TestServeHTTP_SOAP12RequestGetsA12Response pins the version mirroring.
-// This library accepts either envelope version (ADR-004) and used to
+// This library accepts either envelope version (ADR-014) and used to
 // answer both in SOAP 1.1 — which a strict 1.2 stack discards, losing the
 // payload or the error code it was waiting for. The OPC XML-DA body is
 // identical either way; only the envelope and fault shapes differ.

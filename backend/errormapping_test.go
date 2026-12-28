@@ -10,7 +10,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// The error-mapping mechanism (ADR-005) is the single translation from an
+// The error-mapping mechanism (ADR-013) is the single translation from an
 // arbitrary Go error to the OPC result code a client sees, and it is used
 // by two packages that must never disagree: the server layer turns it into
 // a whole-operation SOAP fault, the subscription engine into the per-item

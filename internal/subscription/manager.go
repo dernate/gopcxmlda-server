@@ -26,7 +26,7 @@ import (
 type Handle string
 
 // Config holds Manager's tunable limits, all implementation defaults —
-// the specification mandates none of these numbers (ADR-011).
+// the specification mandates none of these numbers (ADR-020).
 type Config struct {
 	// MaxConcurrentSubscriptions caps how many subscriptions may exist at
 	// once; 0 means unlimited.
@@ -393,7 +393,7 @@ type itemState struct {
 	// poll mode (startPolling, takeIfDue). It advances by
 	// revisedSamplingRate from one DUE time to the next, never from the
 	// time a read actually ran, which is what keeps every item on its own
-	// rate within the subscription's single shared timer chain (ADR-008).
+	// rate within the subscription's single shared timer chain (ADR-015).
 	nextDue time.Time
 
 	// Guarded by the subState's mu, not by mu above.
@@ -497,7 +497,7 @@ func (s *subState) isBusy() bool {
 // Callers using this alongside an HTTP server must call the cancellation
 // step before http.Server.Shutdown so in-flight long-poll handlers are
 // already unblocked before the HTTP server starts waiting for them — see
-// docs/architecture/subscription-model.md.
+// docs/architecture/architecture.md.
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.BeginShutdown()
 	return m.Wait(ctx)

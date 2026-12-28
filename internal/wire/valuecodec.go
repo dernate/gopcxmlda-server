@@ -299,8 +299,7 @@ func formatScalar(st xmlda.ScalarType, val any) (string, error) {
 // v1.1.4) decodes a <Value> element's type by reading attribute index 0
 // and splitting its value on ":", rather than resolving by attribute
 // name. Putting xsi:type first costs nothing and happens to make that
-// client's Read/Write/Subscribe/GetProperties value decoding work; see
-// docs/interoperability.md.
+// client's Read/Write/Subscribe/GetProperties value decoding work (ADR-014).
 func typeAttrs(e *xml.Encoder, existing []xml.Attr, tn xmlda.QName) []xml.Attr {
 	out := make([]xml.Attr, 0, 3)
 	// xsi itself: declared here unless an ancestor already did, in which
@@ -679,7 +678,7 @@ func elements[T any](all []T) func(i int) any {
 const maxAnyTypeArrayDepth = 64
 
 // UnmarshalXML implements xml.Unmarshaler. It does not fail on the xsi:type
-// of a vendor — see ADR-003 — but on one in the namespace of XML Schema or of
+// of a vendor — see ADR-021 — but on one in the namespace of XML Schema or of
 // OPC XML-DA that is not defined there (see CheckEncodable). It never panics on
 // malformed input; all failures are returned as errors.
 //
@@ -998,8 +997,7 @@ func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, 
 				// its own end tag, and the misalignment propagated all
 				// the way up to <ItemList>, failing the WHOLE request
 				// with a transport-level Client fault. One item's bad
-				// array element must cost that item, not the request
-				// (docs/limitations.md).
+				// array element must cost that item, not the request.
 				if skipErr := d.Skip(); skipErr != nil {
 					return nil, errors.Join(
 						fmt.Errorf("array %s: unexpected child element %s, want %s", tn, xmlda.QName{Space: t.Name.Space, Local: t.Name.Local}, xmlda.QName{Space: xmlda.Namespace, Local: wantLocal}),

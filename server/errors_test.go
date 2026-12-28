@@ -12,15 +12,14 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// TestBackendErrorFault_ADR005Mapping exercises backendErrorFault (and, via
+// TestBackendErrorFault_ADR013Mapping exercises backendErrorFault (and, via
 // it, backend.ErrorCodeFor) end to end through a real handler call:
 // no existing test in this package previously drove any backend method's
 // err != nil return, so this whole mapping mechanism — the core of
-// ADR-005's two-channel error model — ran with 0% coverage despite the
-// package's own final-review.md treating it as verified. Browse is used
+// ADR-013's two-channel error model — ran with 0% coverage. Browse is used
 // as the vehicle since testBrowser is the one test double with an err
 // field wired up for this purpose.
-func TestBackendErrorFault_ADR005Mapping(t *testing.T) {
+func TestBackendErrorFault_ADR013Mapping(t *testing.T) {
 	cases := []struct {
 		name     string
 		err      error
@@ -61,7 +60,7 @@ func TestBackendErrorFault_ADR005Mapping(t *testing.T) {
 	}
 }
 
-// TestBackendErrorFault_NeverLeaksInternalErrorText guards ADR-005's
+// TestBackendErrorFault_NeverLeaksInternalErrorText guards ADR-013's
 // stated privacy property: only the fixed, generic description for the
 // resolved code reaches the client, never the backend's own internal
 // error string.

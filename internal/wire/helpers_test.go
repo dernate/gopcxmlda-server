@@ -13,8 +13,7 @@ import (
 
 // xmlMarshalNamed marshals v wrapped in a root element named rootName —
 // used by tests that need a stable, named root regardless of v's own Go
-// type name (xml.Marshal on an unnamed/anonymous struct can fail; see
-// docs/architecture/testing-strategy.md).
+// type name (xml.Marshal on an unnamed/anonymous struct can fail).
 //
 // rootName is a fallback, not an override: a type that declares its own
 // root via an XMLName struct tag (every ...Response type does, carrying

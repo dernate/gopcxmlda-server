@@ -16,7 +16,7 @@ import (
 // (e.g. an XML parse error) with a standard faultcode and no OPC content;
 // and SOAP 1.2's Code/Reason/Detail structure. Producing code always
 // builds this; MarshalXML renders the spec-conformant shape of the SOAP
-// version of the Envelope around it (ADR-004).
+// version of the Envelope around it (ADR-014).
 type Fault struct {
 	// Code is the fault's symbolic code. Zero Space means either no
 	// meaningful namespace was resolvable (see resolveLenient) or this is
@@ -379,8 +379,8 @@ func resolveLenient(attrs []xml.Attr, raw string) QName {
 // The two versions do not share a shape, so answering a SOAP 1.2 request
 // with a 1.1 fault handed a strict 1.2 stack a document it discards —
 // losing the very error code the fault existed to convey. This package
-// accepts either version on input (ADR-004) and now answers in the one it
-// was asked in.
+// accepts either version on input and answers in the one it was asked in
+// (ADR-014).
 func (f Fault) marshalXML12(e *xml.Encoder, start xml.StartElement) error {
 	start.Name = xml.Name{Local: "SOAP-ENV:Fault"}
 	if err := e.EncodeToken(start); err != nil {

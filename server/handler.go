@@ -503,7 +503,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 // SubscriptionPolledRefresh calls immediately) and waits for background
 // goroutines to exit, bounded by ctx. Callers embedding Handler in their
 // own http.Server must call this before http.Server.Shutdown — see
-// docs/architecture/subscription-model.md.
+// docs/architecture/architecture.md.
 func (h *Handler) Shutdown(ctx context.Context) error {
 	h.BeginShutdown()
 	return h.wait(ctx)

@@ -8,8 +8,8 @@ import (
 
 // TestFault_RealFixtures decodes the three real captured SOAP fault
 // documents under testdata/faults/ and checks each normalizes to the
-// shape of Fault (see docs/architecture/decisions/004-namespace-processing.md;
-// the specification's own example of a fault is in §2.6, p.21).
+// shape of Fault (the specification's own example of
+// a fault is in §2.6, p.21).
 func TestFault_RealFixtures(t *testing.T) {
 	t.Run("legacy unqualified SOAP 1.1 (E_NOSUBSCRIPTION)", func(t *testing.T) {
 		doc := readFixture(t, "fault_legacy_unqualified_e_nosubscription.response.xml")

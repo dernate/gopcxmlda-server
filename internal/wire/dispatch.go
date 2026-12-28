@@ -41,14 +41,14 @@ func buildOperationRegistry() map[xmlda.QName]Operation {
 // never its prefix (REQ-NS-001/002).
 //
 // Three outcomes, matching the three fault shapes observed in
-// testdata/faults/ (see docs/architecture/data-flow.md):
+// testdata/faults/:
 //  1. err != nil: raw is not well-formed XML/SOAP at all (e.g. a parse
 //     error) — the caller has not identified any operation and should
 //     emit a transport-level fault with no OPC-specific code.
 //  2. err == nil, ok == false: raw is well-formed, but its Body's first
 //     child is not one of the 8 known operations (or there is no Body at
 //     all) — the caller should emit a clean fault, conventionally
-//     ErrNotSupported (REQ-SERVER-003, open-questions.md OQ-2).
+//     ErrNotSupported (open-questions.md OQ-2).
 //  3. err == nil, ok == true: the operation is identified; the caller
 //     should now attempt to decode raw into that operation's concrete
 //     request type. A failure at that later stage (e.g. an invalid

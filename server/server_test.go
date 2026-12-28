@@ -42,7 +42,7 @@ func listenAndServe(t *testing.T, srv *Server) string {
 }
 
 // TestServer_Shutdown_UnblocksLongPollBeforeWaitingOnHTTP is a regression
-// test for the ordering documented in architecture.md/README.md and
+// test for the ordering documented in docs/architecture/architecture.md and
 // server.go's own comment (BeginShutdown -> http.Server.Shutdown ->
 // subs.Wait): no existing test previously drove Server.Shutdown itself
 // against a real net/http.Server (TestServer_ShutdownDuringLongPoll only
@@ -144,9 +144,8 @@ func decodeResponseBody[T any](t *testing.T, resp *http.Response) *T {
 // end on a real listener. Handler() and Start() had no test at all, and
 // they are the entry points an application that does not assemble its own
 // http.Server actually calls — including the detail that a graceful stop
-// is reported as a nil error rather than http.ErrServerClosed, which is
-// what makes `log.Fatal(srv.Start())` in a goroutine the trap
-// docs/getting-started.md used to demonstrate.
+// is reported as a nil error rather than http.ErrServerClosed, so that a
+// program must not end when Start returns (docs/getting-started.md).
 func TestServer_ListensAndShutsDown(t *testing.T) {
 	be, _, r := newRWBackend(t)
 	r.Set(backend.ItemRef{ItemName: "good"}, xmlda.NewInt32(1))

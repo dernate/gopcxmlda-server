@@ -7,7 +7,7 @@ import (
 
 // startReaper begins the abandonment-reaper sweep: a self-rescheduling
 // clock.Clock.AfterFunc chain (the same idiom as poll scheduling,
-// ADR-008), not a permanently-blocked loop, waking every
+// ADR-015), not a permanently-blocked loop, waking every
 // Config.ReapInterval to free subscriptions the client has stopped
 // polling (REQ-SUBSCRIPTION-013). Lazy/on-demand checking alone would be
 // insufficient: a truly abandoned subscription has no future request to

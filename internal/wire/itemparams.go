@@ -21,7 +21,7 @@ import (
 // ItemParams has no xml struct tags of its own: ReqType is a QName-shaped
 // attribute value that needs decoder-scoped prefix resolution
 // (resolveQName), which plain struct-tag decoding cannot perform (see
-// ADR-004). Callers extract/render these attributes via
+// ADR-014). Callers extract/render these attributes via
 // decodeItemParamsAttrs/encodeItemParamsAttrs below, from within their own
 // element's custom UnmarshalXML/MarshalXML.
 type ItemParams struct {

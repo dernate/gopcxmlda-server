@@ -13,7 +13,7 @@ import (
 
 // TestPollOnce_HonorsPerItemSamplingRate reproduces the gap where a
 // slower item in a subscription got read/evaluated at the fastest item's
-// rate, since both share one timer chain (ADR-008: one shared timer per
+// rate, since both share one timer chain (ADR-015: one shared timer per
 // subscription, not one per item). fastRef requests 1s, slowRef requests
 // 10s; the shared timer necessarily ticks at least every 1s, but
 // slowRef must only actually be read from the backend roughly once per

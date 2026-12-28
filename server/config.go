@@ -14,7 +14,7 @@ import (
 // Config holds every tunable limit and policy for a Handler/Server. The
 // specification defines no numeric limits at all (REQ-LIMITS-001); every
 // field below is an implementation default, not a specification
-// requirement — see ADR-011.
+// requirement — see ADR-020.
 //
 // A field left at zero takes its built-in default, so Config{} is a safe
 // configuration. A negative value switches a limit off, but only where the

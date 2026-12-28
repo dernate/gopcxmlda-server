@@ -247,8 +247,8 @@ func TestNewDocumentLimited_RejectsDeepNesting(t *testing.T) {
 }
 
 // TestUnknownType_RoundTripPreservesNamespaces pins the fidelity promise
-// KindUnknown exists for: docs/protocol-support.md says an unknown or
-// vendor xsi:type is "preserved verbatim for round-trip". ,innerxml
+// KindUnknown exists for: an unknown or vendor
+// xsi:type is kept as it was and written again (ADR-021). ,innerxml
 // captures the bytes and nothing else, so a <v:inner> whose xmlns:v was
 // declared on an ancestor came back out with its prefix intact and its
 // binding gone — which is not the same value, and on a second decode the

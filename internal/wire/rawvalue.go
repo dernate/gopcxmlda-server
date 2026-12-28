@@ -17,7 +17,7 @@ import (
 )
 
 // This file handles the content of a <Value> whose xsi:type this package
-// does not know (KindUnknown, ADR-003). Such content is stored as it was
+// does not know (KindUnknown, ADR-021). Such content is stored as it was
 // received and sent back later — usually to other clients than the one it
 // came from. Both directions therefore work on the tokens as written, with
 // their prefixes unresolved, and what could not be sent back as

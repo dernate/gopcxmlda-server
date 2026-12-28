@@ -97,8 +97,7 @@ type ItemValue struct {
 	// being applied.
 	Quality *xmlda.OPCQuality
 	// Timestamp is nil if not present (gated by quality and by
-	// RequestOptions.ReturnItemTime — see quality.ResolveValuePresence and
-	// docs/architecture/data-flow.md).
+	// RequestOptions.ReturnItemTime — see quality.ResolveValuePresence).
 	Timestamp *time.Time
 	// ResultID is set if this item carries an abnormal condition; the
 	// zero ErrorCode means none.

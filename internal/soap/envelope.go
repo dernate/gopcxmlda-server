@@ -2,7 +2,7 @@
 // handling, with no OPC XML-DA vocabulary of its own — see
 // docs/architecture/package-structure.md for why this is split from
 // package wire. Output is the spec-conformant shape of the SOAP version
-// asked for, 1.1 by default (see ADR-004); input tolerates SOAP 1.1, SOAP 1.2, and the
+// asked for, 1.1 by default (see ADR-014); input tolerates SOAP 1.1, SOAP 1.2, and the
 // non-conformant legacy fault shapes observed in testdata/faults/.
 //
 // Receivers on the wire types in this package are deliberately mixed:
@@ -68,7 +68,8 @@ func (v Version) ContentType() string {
 
 // VersionOf reports the SOAP version an envelope namespace URI denotes,
 // defaulting to 1.1 for anything else — this package matches envelopes by
-// local name and never rejects one over its namespace (ADR-004).
+// local name and never rejects one over its namespace. That is the server's
+// part, which refuses one of no version of SOAP it speaks.
 func VersionOf(envelopeNS string) Version {
 	if envelopeNS == NS12 {
 		return Version12
@@ -106,7 +107,7 @@ func (q QName) String() string {
 // matched by local element name only, regardless of namespace or
 // prefix — encoding/xml's own default behavior for tag-less-of-namespace
 // struct tags — so the same Envelope decodes SOAP 1.1 and SOAP 1.2
-// envelopes interchangeably (see ADR-004). MarshalXML emits the shape of
+// envelopes interchangeably. MarshalXML emits the shape of
 // Version.
 type Envelope[T any] struct {
 	// Name is the resolved root element name observed on decode ({},
@@ -136,7 +137,7 @@ type Envelope[T any] struct {
 }
 
 // MarshalXML implements xml.Marshaler, emitting the envelope of e.Version
-// (ADR-004): a Header, empty except for Fault.NotUnderstood, then Body.
+// (ADR-014): a Header, empty except for Fault.NotUnderstood, then Body.
 func (e Envelope[T]) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
 	start.Name = xml.Name{Local: "SOAP-ENV:Envelope"}
 	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:SOAP-ENV"}, Value: e.Version.NS()})
@@ -200,8 +201,8 @@ func (e Envelope[T]) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 // namespace (SOAP 1.1, SOAP 1.2, or otherwise) as long as the root
 // element's local name is "Envelope" — namespace identity is recorded in
 // Name for informational use, never used to reject an otherwise
-// well-formed envelope, consistent with this package's "match by local
-// name" philosophy (ADR-004).
+// well-formed envelope: this package matches by local name, and leaves it to
+// the server to refuse an envelope of an unknown namespace.
 func (e *Envelope[T]) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	if start.Name.Local != "Envelope" {
 		return fmt.Errorf("soap: root element %q is not a SOAP Envelope", start.Name.Local)

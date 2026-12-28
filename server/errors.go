@@ -12,8 +12,8 @@ import (
 )
 
 // toSoapQName converts an xmlda.ErrorCode to the package-local soap.QName
-// soap.Fault needs — see docs/architecture/package-structure.md for why
-// soap cannot import xmlda directly.
+// soap.Fault needs — package soap
+// imports nothing of this repository (docs/architecture/package-structure.md).
 func toSoapQName(c xmlda.ErrorCode) soap.QName {
 	return soap.QName{Space: c.Space, Local: c.Local}
 }
@@ -36,7 +36,7 @@ func sendersFault(f *soap.Fault) *soap.Fault {
 
 // backendErrorFault maps a whole-operation error from a backend call (or
 // from subscription.Manager, which surfaces the same kind of plain Go
-// errors for whole-operation failures) to a soap.Fault, per ADR-005.
+// errors for whole-operation failures) to a soap.Fault, per ADR-013.
 //
 // The error-to-code mapping itself lives in backend.ErrorCodeFor, because
 // the subscription engine needs the identical mapping for the per-item
@@ -128,10 +128,9 @@ func checkedResults[T any](h *Handler, opName string, results []backend.Result[T
 // input rather than an OPC XML-DA condition: matches the real-world
 // fault_soap11_xml_syntax_error.response.xml (SOAP-ENV:Client) and
 // fault_soap12_invalid_datetime.response.xml (soap:Sender, SOAP 1.2's
-// equivalent) shapes — see docs/specification/error-mapping.md's note
-// that transport-level failures use a zero-XML-DA-namespace code, not an
-// xmlda.ErrorCode. A Fault with a zero Code marshals to an empty,
-// non-conformant <faultcode> element, so one must always be set.
+// equivalent) shapes. The code is one of SOAP, not an xmlda.ErrorCode
+// (docs/specification/error-mapping.md, "Faults on the wire"). A Fault with a
+// zero Code marshals to an empty, non-conformant <faultcode> element, so one must always be set.
 func soapClientFault(text string) *soap.Fault {
 	return &soap.Fault{Code: soap.QName{Space: soap.NS11, Local: "Client"}, Text: text}
 }
@@ -190,7 +189,7 @@ func (h *Handler) logUnreadable(opName string, err error) {
 
 // limitExceededFault builds the fault for a request that exceeds a
 // configured Config limit (REQ-LIMITS-001; these limits are
-// implementation policy, not spec-mandated — ADR-011). E_OUTOFMEMORY is
+// implementation policy, not spec-mandated — ADR-020). E_OUTOFMEMORY is
 // the closest standard code for "the server declines due to a resource
 // policy."
 func limitExceededFault(text string) *soap.Fault {

@@ -52,7 +52,7 @@ const (
 	KindArray
 	// KindUnknown is a value whose xsi:type was not recognized (a vendor
 	// or future type). Its exact wire bytes are preserved for round-trip;
-	// see ADR-003.
+	// see ADR-021.
 	KindUnknown
 	// KindQuality is an OPCQuality-typed value. It is the one complex
 	// type the specification puts in a <Value> position: standard item
@@ -134,7 +134,7 @@ func (d Decimal) Float64() (float64, error) {
 func (d Decimal) String() string { return string(d) }
 
 // RawValue preserves an unrecognized <Value> element exactly as received:
-// its declared xsi:type and its verbatim inner XML bytes. See ADR-003.
+// its declared xsi:type and its verbatim inner XML bytes. See ADR-021.
 type RawValue struct {
 	// TypeName is the xsi:type this value declared, resolved to a QName.
 	TypeName QName
@@ -150,8 +150,7 @@ type RawValue struct {
 	// gone. A peer re-reading the value then resolved v against whatever
 	// happened to be in scope — usually nothing, making the prefix an
 	// unbound one — which is precisely the fidelity KindUnknown exists to
-	// provide (docs/protocol-support.md: "unknown/vendor xsi:type
-	// preserved verbatim for round-trip").
+	// provide (ADR-021).
 	Namespaces map[string]string
 	// InnerXML is the exact captured child content (text and/or nested
 	// elements). The server writes its elements, attributes and text back
@@ -699,9 +698,8 @@ func NewUint8(u uint8) Value {
 }
 
 // NewBytes returns a scalar Value of XSD type base64Binary. b is copied.
-// A nil b and a non-nil empty b are preserved as distinct (see
-// docs/specification/type-mapping.md): append(nil-dst, empty-src...)
-// always yields nil in Go, so copying b's nil-ness must be done
+// A nil b and a non-nil empty b are preserved as distinct:
+// append(nil-dst, empty-src...) always yields nil in Go, so copying b's nil-ness must be done
 // explicitly rather than via a single unconditional append.
 func NewBytes(b []byte) Value {
 	var cp []byte

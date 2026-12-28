@@ -11,7 +11,7 @@ import (
 
 // startPush begins push-mode refresh for s using cn: exactly one
 // long-lived drain goroutine for the subscription's lifetime — the one
-// documented, accepted goroutine cost of push efficiency (ADR-008). It
+// documented, accepted goroutine cost of push efficiency (ADR-015). It
 // falls back to poll-mode if the initial WatchItems call fails.
 func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeNotifier, key callKey) {
 	s.mu.Lock()

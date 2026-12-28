@@ -21,12 +21,9 @@ import (
 // assertion) and checks the E_BUSY invariant: disjoint-handle calls must
 // never spuriously report busy.
 //
-// This is not a substitute for `go test -race` (blocked in this
-// environment's sandbox — see docs/architecture/testing-strategy.md) —
-// it catches logic bugs (deadlocks, incorrect counting, panics) but not
-// pure data races that don't happen to manifest as one of those. Running
-// this under `-race` once a C toolchain is available remains an
-// outstanding verification step.
+// Without `go test -race` it catches logic bugs (deadlocks, incorrect
+// counting, panics) but not data races that don't happen to show as one of
+// those.
 func TestStress_ConcurrentCreateCancelRefresh(t *testing.T) {
 	r := newFakeReader()
 	for i := range 20 {

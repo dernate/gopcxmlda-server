@@ -16,7 +16,7 @@ import (
 // primitive and then the derived ones here, and the two they all come from. The
 // protocol does not ask for them, but "Servers may support values of a type
 // other than those specified above" (§2.7.1, p.24): they are passed through as
-// they are, like those of a vendor (KindUnknown, ADR-003), if they are literals
+// they are, like those of a vendor (KindUnknown, ADR-021), if they are literals
 // of their type, which the function reports. An anyType has no literals: it can
 // have any content.
 //
@@ -42,13 +42,17 @@ var otherBuiltInTypes = map[string]func(literal string) bool{
 }
 
 // CheckEncodable reports whether v can be put on the wire, and if not,
-// why. A Value that passes is guaranteed to marshal, into content that is
-// valid for the type it declares, if that is a type of OPC XML-DA or one built
-// into XML Schema. Two kinds of content are passed through without a look at
-// whether they are valid: that of a vendor's type, which only the vendor's
-// schema can tell, and that of an xsd:anyType, in which everything is allowed
-// but an element whose own type, from its xsi:type or because it is one of
-// the protocol's, does not have its content.
+// why. A Value that passes is guaranteed to marshal. Of a type of OPC XML-DA,
+// or one built into XML Schema other than anyType, its content is also valid
+// for the type it declares.
+//
+// The content of a vendor's type and of an xsd:anyType is not checked for
+// validity against any schema, here or elsewhere. That includes an element
+// inside it that states a type with xsi:type, or that is one of the protocol's:
+// its content is not checked against that type, so a reply with such a value
+// can be invalid. What is assured is that the content can be written again as
+// well-formed XML. That is checked where such a value is read, which is the
+// only way to make one, not by this function (ADR-021).
 //
 // Most constructors cannot go wrong, but some take what only the caller
 // can get right: NewString (see ValidText), NewDecimalValue (Decimal is a
