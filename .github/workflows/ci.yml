@@ -148,6 +148,30 @@ jobs:
         working-directory: test/clientintegration
         run: go test ./...
 
+  # A module with a path of its own, like that of a user: the compiler lets it
+  # import the public packages only. The other jobs would not notice if one of
+  # them could no longer be used without an internal one.
+  consumer-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          # No go.sum to key a cache on; see build-and-test.
+          cache: false
+
+      - name: Build and test a server that uses only the public packages
+        working-directory: test/consumer
+        run: |
+          go mod tidy -diff
+          go vet ./...
+          go test ./...
+
   docker-integration-test:
     runs-on: ubuntu-latest
     strategy:
