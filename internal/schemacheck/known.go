@@ -42,6 +42,7 @@ var known = []finding{
 			"server.TestUndefinedTypeOfTheProtocol",
 			"server.TestVendorValue_CannotBreakOtherClientsResponses",
 			"server.TestVendorValue_ChangeOfNamespaceIsReported",
+			"server.TestVendorValue_ChangingWhatRawReturnsChangesNoReply",
 			"server.TestVendorValue_NamespacesCountAgainstTheResponseLimit",
 			"server.TestWrite_ValueTypeNamespacesAreIdentifiers",
 		},

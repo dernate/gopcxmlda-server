@@ -15,10 +15,10 @@ import (
 // into the bytes or the map that Value.Raw returned used to have the whole
 // reply refused, or sent with a document that is not well-formed.
 func TestVendorValue_ChangingWhatRawReturnsChangesNoReply(t *testing.T) {
-	const content = `xsi:type="q:T"><q:a>1</q:a>`
+	const content = `xsi:type="v:T"><v:a>1</v:a>`
 	for name, value := range map[string]string{
-		"value": `<Value xmlns:q="urn:q" ` + content + `</Value>`,
-		"element": `<Value xmlns:q="urn:q" xmlns:p="` + xmlda.Namespace + `" xsi:type="p:ArrayOfAnyType"><anyType ` + content + `</anyType>` +
+		"value": `<Value xmlns:v="urn:v" ` + content + `</Value>`,
+		"element": `<Value xmlns:v="urn:v" xmlns:p="` + xmlda.Namespace + `" xsi:type="p:ArrayOfAnyType"><anyType ` + content + `</anyType>` +
 			`<anyType xsi:type="p:ArrayOfAnyType"><anyType ` + content + `</anyType></anyType></Value>`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -29,7 +29,7 @@ func TestVendorValue_ChangingWhatRawReturnsChangesNoReply(t *testing.T) {
 			readBody(t, postSOAP(t, h, opElement("Write", ``, `<ItemList>`+writeItem("A", value)+`</ItemList>`)))
 			read := func() string { return readBody(t, postSOAP(t, h, readRequestBody([]string{"A"}))) }
 			want := read()
-			if !strings.Contains(want, "a>1</") || !strings.Contains(want, `"urn:q"`) {
+			if !strings.Contains(want, "a>1</") || !strings.Contains(want, `"urn:v"`) {
 				t.Fatal("the value was not written:\n", want)
 			}
 			changed := 0
@@ -38,7 +38,7 @@ func TestVendorValue_ChangingWhatRawReturnsChangesNoReply(t *testing.T) {
 				if raw, err := v.Raw(); err == nil {
 					changed++
 					raw.InnerXML[0] = 'x'
-					raw.Namespaces["q"] = "urn:other"
+					raw.Namespaces["v"] = "urn:other"
 					raw.Namespaces["bad prefix"] = "urn:x"
 				}
 				if array, err := v.Array(); err == nil {
