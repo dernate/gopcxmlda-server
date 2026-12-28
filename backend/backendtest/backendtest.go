@@ -199,7 +199,7 @@ func localeMatters(ctx context.Context, f Fixture, ids []string) bool {
 		ctx := backend.ContextWithLocale(ctx, id)
 		var out []string
 		add := func(v xmlda.Value) {
-			if s, err := v.String(); err == nil {
+			if s, err := v.StringValue(); err == nil {
 				out = append(out, s)
 			}
 		}

@@ -297,7 +297,7 @@ func TestValue_UnknownTypePassthrough(t *testing.T) {
 	if _, err := v.Int32(); err == nil {
 		t.Fatalf("expected Int32() to fail on an unknown-type value")
 	}
-	if _, err := v.String(); err == nil {
+	if _, err := v.StringValue(); err == nil {
 		t.Fatalf("expected String() to fail on an unknown-type value")
 	}
 }
@@ -513,7 +513,7 @@ func TestValue_ArrayOfAnyType_NestedAndHeterogeneous(t *testing.T) {
 	if err != nil || i32 != 42 {
 		t.Fatalf("element 0: got (%d, %v), want (42, nil)", i32, err)
 	}
-	s, err := any_[1].String()
+	s, err := any_[1].StringValue()
 	if err != nil || s != "hello" {
 		t.Fatalf("element 1: got (%q, %v), want (\"hello\", nil)", s, err)
 	}
@@ -556,7 +556,7 @@ func TestValue_EmptyStringIsAPresentValue(t *testing.T) {
 	// all" (which is represented by a nil *Value at the ItemValue level,
 	// not by any Value constructed here).
 	got := roundTrip(t, xmlda.NewString(""))
-	s, err := got.String()
+	s, err := got.StringValue()
 	if err != nil {
 		t.Fatalf("String: %v", err)
 	}
@@ -579,8 +579,8 @@ func assertValueEqual(t *testing.T, want, got xmlda.Value) {
 	// Compare via the appropriate typed accessor.
 	switch want.Type() {
 	case xmlda.TypeString:
-		w, _ := want.String()
-		g, _ := got.String()
+		w, _ := want.StringValue()
+		g, _ := got.StringValue()
 		if w != g {
 			t.Fatalf("String: got %q, want %q", g, w)
 		}

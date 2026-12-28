@@ -31,7 +31,7 @@ func TestOPCQuality_Predicates(t *testing.T) {
 // silently answering accessors meant for other shapes.
 func TestQualityValue_WrongAccessorsReportTypeError(t *testing.T) {
 	v := NewQualityValue(NewQuality(QualityBad, LimitNone, 0))
-	if _, err := v.String(); err == nil {
+	if _, err := v.StringValue(); err == nil {
 		t.Error("String() on a quality value returned no error")
 	}
 	if _, err := v.Int32(); err == nil {

@@ -208,7 +208,7 @@ func TestReadResponse_RealFixture(t *testing.T) {
 				t.Fatalf("item %d (%s): got Time=%v, err=%v, want %v", i, want.name, gotVal, err, wantVal)
 			}
 		case xmlda.TypeString:
-			gotVal, err := it.Value.String()
+			gotVal, err := it.Value.StringValue()
 			if err != nil || gotVal != want.want {
 				t.Fatalf("item %d (%s): got String=%q, err=%v, want %q", i, want.name, gotVal, err, want.want)
 			}

@@ -381,7 +381,7 @@ func TestBrowseResponse_RealFixture_Deep(t *testing.T) {
 		if access.Value == nil {
 			t.Fatalf("element %d (%s): accessRights property has nil Value", i, want.name)
 		}
-		s, err := access.Value.String()
+		s, err := access.Value.StringValue()
 		if err != nil {
 			t.Fatalf("element %d (%s): accessRights String: %v", i, want.name, err)
 		}

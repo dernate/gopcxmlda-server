@@ -37,7 +37,7 @@ func TestWriteRequest_RoundTrip(t *testing.T) {
 	if err != nil || i32 != 42 {
 		t.Fatalf("item 0 Value: got (%v, %v), want (42, nil)", i32, err)
 	}
-	s, err := got.ItemList.Items[1].Value.String()
+	s, err := got.ItemList.Items[1].Value.StringValue()
 	if err != nil || s != "hello" {
 		t.Fatalf("item 1 Value: got (%q, %v), want (\"hello\", nil)", s, err)
 	}

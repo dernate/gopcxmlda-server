@@ -145,7 +145,7 @@ func TestHandlePolledRefresh_InitialValuesInSeveralReplies(t *testing.T) {
 						t.Error("an empty item list")
 					}
 					for _, iv := range l.Items {
-						s, err := iv.Value.String()
+						s, err := iv.Value.StringValue()
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -353,7 +353,7 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 					for _, l := range res.RItemList {
 						for _, it := range l.Items {
 							i, _ := strconv.Atoi(it.ClientItemHandle)
-							s, _ := it.Value.String()
+							s, _ := it.Value.StringValue()
 							v, _ := strconv.Atoi(s)
 							got[i] = append(got[i], v)
 							if it.ResultID == xmlda.SuccessDataQueueOverflow {

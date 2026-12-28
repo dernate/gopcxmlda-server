@@ -184,7 +184,7 @@ func texts(t *testing.T, resp *wire.SubscriptionPolledRefreshResponse) string {
 			if iv.ResultID == xmlda.SuccessDataQueueOverflow {
 				out.WriteString("!")
 			}
-			s, err := iv.Value.String()
+			s, err := iv.Value.StringValue()
 			if err != nil || s == "" {
 				t.Fatalf("value %v: %v", iv.Value, err)
 			}

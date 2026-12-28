@@ -444,7 +444,7 @@ func coerceToCanonical(v xmlda.Value, want xmlda.QName) (xmlda.Value, bool) {
 			return xmlda.NewBool(b), true
 		}
 	case xmlda.QName{Space: xmlda.XSDNamespace, Local: "string"}:
-		if s, err := v.String(); err == nil {
+		if s, err := v.StringValue(); err == nil {
 			return xmlda.NewString(s), true
 		}
 	}

@@ -189,13 +189,13 @@ func TestGetPropertiesResponse_RealFixture(t *testing.T) {
 			t.Fatalf("property %d (%s): nil Value", i, p.Name.Local)
 		}
 	}
-	if s, err := list.Properties[0].Value.String(); err != nil || s != "readable" {
+	if s, err := list.Properties[0].Value.StringValue(); err != nil || s != "readable" {
 		t.Fatalf("accessRights: got %q, err=%v, want readable", s, err)
 	}
 	if qn, err := list.Properties[1].Value.QNameValue(); err != nil || qn != (xmlda.QName{Space: xmlda.XSDNamespace, Local: "int"}) {
 		t.Fatalf("dataType: got %+v, err=%v, want xsd:int", qn, err)
 	}
-	if s, err := list.Properties[2].Value.String(); err != nil || s != "noEnum" {
+	if s, err := list.Properties[2].Value.StringValue(); err != nil || s != "noEnum" {
 		t.Fatalf("euType: got %q, err=%v, want noEnum", s, err)
 	}
 	// The quality property used to come back as KindUnknown — decoded as

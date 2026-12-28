@@ -326,7 +326,7 @@ func TestWrite_ReferenceToNoCharacter(t *testing.T) {
 		codes, got := writeValues(t, typed("string", content))
 		if codes[0] != "" || got[0] == nil {
 			t.Errorf("%q: refused with %q", content, codes[0])
-		} else if s, err := got[0].String(); err != nil || s != want {
+		} else if s, err := got[0].StringValue(); err != nil || s != want {
 			t.Errorf("%q: the backend got %q (%v), want %q", content, s, err, want)
 		}
 	}

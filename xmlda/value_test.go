@@ -135,7 +135,7 @@ func TestArray_TypedAccessors_WrongTypeErrors(t *testing.T) {
 
 func TestTypeError_Messages(t *testing.T) {
 	v := NewInt32(5)
-	_, err := v.String()
+	_, err := v.StringValue()
 	if err == nil {
 		t.Fatalf("expected error")
 	}

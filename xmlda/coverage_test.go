@@ -88,11 +88,11 @@ func TestValue_NumericAsFloat64(t *testing.T) {
 // wrong type reports it rather than returning a plausible zero — a
 // backend reading a value it did not construct depends on that.
 func TestValue_TypedAccessorsRejectTheWrongType(t *testing.T) {
-	s, err := NewString("hello").String()
+	s, err := NewString("hello").StringValue()
 	if err != nil || s != "hello" {
 		t.Errorf("String() on a string value: %q, %v", s, err)
 	}
-	if _, err := NewInt32(1).String(); err == nil {
+	if _, err := NewInt32(1).StringValue(); err == nil {
 		t.Error("String() accepted an int value")
 	}
 	f, err := NewFloat64(1.25).Float64()

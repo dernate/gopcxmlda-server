@@ -562,7 +562,7 @@ func writeArray(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
 func scalarOf(v xmlda.Value) (any, error) {
 	switch v.Type() {
 	case xmlda.TypeString:
-		return v.String()
+		return v.StringValue()
 	case xmlda.TypeBoolean:
 		return v.Bool()
 	case xmlda.TypeFloat:

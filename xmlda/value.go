@@ -684,10 +684,10 @@ func (v Value) checkScalar(op string, want ScalarType) error {
 	return nil
 }
 
-// String returns v's value as a string, or a *TypeError if v is not a
+// StringValue returns v's value as a string, or a *TypeError if v is not a
 // scalar string.
-func (v Value) String() (string, error) {
-	if err := v.checkScalar("String", TypeString); err != nil {
+func (v Value) StringValue() (string, error) {
+	if err := v.checkScalar("StringValue", TypeString); err != nil {
 		return "", err
 	}
 	return v.scalar.(string), nil

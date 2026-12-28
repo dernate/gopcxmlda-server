@@ -532,7 +532,7 @@ func applyValueTypeQualifier(v *ValueElement, qn xmlda.QName) error {
 			v.Value = xmlda.NewNil(qn)
 			return nil
 		}
-		lit, err := v.Value.String()
+		lit, err := v.Value.StringValue()
 		if err != nil {
 			return fmt.Errorf("xmlda: ValueTypeQualifier %s on a value that holds no literal", qn)
 		}
