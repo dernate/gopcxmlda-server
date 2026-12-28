@@ -480,3 +480,10 @@ func TestSuite_Notes(t *testing.T) {
 
 // noteFlaw names the flaw for the process that TestSuite_Notes starts.
 const noteFlaw = "BACKENDTEST_NOTE_FLAW"
+
+// TestSuite_CatchesAReadOfFewerThanAsked when there are many: the server pairs by position.
+func TestSuite_CatchesAReadOfFewerThanAsked(t *testing.T) {
+	catches(t,
+		"Read of more than 3 items returns only 3",
+	)
+}

@@ -340,11 +340,13 @@ func localeMatters(ctx context.Context, f Fixture, ids []string) bool {
 // reorder or re-pair them, so a backend that returns a different number
 // silently mislabels every item after the discrepancy.
 func testReadResultShape(t *testing.T, f Fixture) {
-	items := []backend.ReadRequestItem{
-		{Ref: f.ReadableItem},
-		{Ref: f.ReadableItem, MaxAge: time.Second},
-		{Ref: f.ReadableItem},
+	// Many, as a subscription asks for them: a backend that answers only so
+	// many must be noticed.
+	items := make([]backend.ReadRequestItem, 50)
+	for i := range items {
+		items[i].Ref = f.ReadableItem
 	}
+	items[1].MaxAge = time.Second
 	got, err := f.Backend.Reader.Read(context.Background(), items)
 	if err != nil {
 		t.Fatalf("Read of %d readable items returned a whole-operation error: %v", len(items), err)
