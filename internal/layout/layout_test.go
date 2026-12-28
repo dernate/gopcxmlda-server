@@ -8,17 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"go/ast"
+	"go/build"
+	"go/build/constraint"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,10 +97,26 @@ func TestImports(t *testing.T) {
 		}
 	}
 	for pkg := range mayImport {
-		if !seen[pkg] && pkg != "internal/layout" {
+		switch {
+		case seen[pkg] || pkg == "internal/layout":
+		case strings.HasPrefix(pkg, "test/") && !inRepository(t):
+			t.Logf("NOT CHECKED: package %s is in a module of its own, which a download of this module does not include", pkg)
+		default:
 			t.Errorf("there is no package %s", pkg)
 		}
 	}
+}
+
+// inRepository reports whether this is a clone or worktree of the repository,
+// where nothing may be missing, and not the module as the go command downloads
+// it.
+func inRepository(t *testing.T) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(root, ".git"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
 }
 
 // sources returns the files of the packages that TestImports looks at, by their
@@ -116,7 +134,9 @@ func sources(t *testing.T) map[string]*ast.File {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata") {
+			// Not testdata: "./..." does not include a package there, but an
+			// application can import it.
+			if rel != "." && strings.HasPrefix(d.Name(), ".") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -125,7 +145,7 @@ func sources(t *testing.T) map[string]*ast.File {
 			strings.HasPrefix(rel, "test/") && mayImport[path.Dir(rel)] == nil {
 			return nil
 		}
-		files[rel], err = parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		files[rel], err = parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution|parser.ParseComments)
 		return err
 	})
 	if err != nil {
@@ -140,12 +160,68 @@ type goPackage struct {
 	Export     string // a file with its exported declarations
 }
 
-// list returns the packages and everything that they depend on.
-func list(t *testing.T, packages string, flags ...string) []goPackage {
+// configuration is what decides which files belong to a package.
+type configuration struct{ goos, goarch, tag string }
+
+// configurations returns the present configuration first and then as many
+// others as it takes for each file of the public packages, and of what they
+// consist of, to be in one of them. A file for another system, or with a build
+// tag, can declare something exported like any other.
+func configurations(t *testing.T) []configuration {
 	t.Helper()
-	args := append([]string{"list", "-deps", "-json=ImportPath,Export"}, flags...)
+	present := configuration{goos: runtime.GOOS, goarch: runtime.GOARCH}
+	found := []configuration{present}
+	isIn := func(name string, c configuration) bool {
+		build := build.Default
+		build.GOOS, build.GOARCH, build.BuildTags = c.goos, c.goarch, []string{c.tag}
+		ok, err := build.MatchFile(filepath.Join(root, path.Dir(name)), path.Base(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	for name, file := range sources(t) {
+		if strings.HasPrefix(name, "test/") || slices.ContainsFunc(found, func(c configuration) bool { return isIn(name, c) }) {
+			continue
+		}
+		others := []configuration{}
+		for _, group := range file.Comments {
+			for _, comment := range group.List {
+				expr, err := constraint.Parse(comment.Text)
+				if err != nil {
+					continue // an ordinary comment
+				}
+				expr.Eval(func(tag string) bool {
+					others = append(others, configuration{present.goos, present.goarch, tag})
+					return false
+				})
+			}
+		}
+		out, err := exec.Command("go", "tool", "dist", "list").Output()
+		if err != nil {
+			t.Fatal("go tool dist list: ", err)
+		}
+		for platform := range strings.FieldsSeq(string(out)) {
+			goos, goarch, _ := strings.Cut(platform, "/")
+			others = append(others, configuration{goos, goarch, ""})
+		}
+		i := slices.IndexFunc(others, func(c configuration) bool { return isIn(name, c) })
+		if i < 0 {
+			t.Errorf("%s: no system and no single build tag of the file includes it, so nobody checks what it declares", name)
+			continue
+		}
+		found = append(found, others[i])
+	}
+	return found
+}
+
+// list returns the packages and everything that they depend on.
+func list(t *testing.T, c configuration, packages string, flags ...string) []goPackage {
+	t.Helper()
+	args := append([]string{"list", "-deps", "-json=ImportPath,Export", "-buildvcs=false", "-tags=" + c.tag}, flags...)
 	cmd := exec.Command("go", append(args, packages)...)
 	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOOS="+c.goos, "GOARCH="+c.goarch)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -166,22 +242,25 @@ func list(t *testing.T, packages string, flags ...string) []goPackage {
 // TestVocabularyIsWithoutXML: not even indirectly does package xmlda depend on
 // encoding/xml, which would write a Value as an empty element.
 func TestVocabularyIsWithoutXML(t *testing.T) {
-	pkgs := list(t, "./xmlda")
-	if len(pkgs) < 2 {
-		t.Fatalf("xmlda depends on nothing: %v", pkgs)
-	}
-	for _, pkg := range pkgs {
-		if pkg.ImportPath == "encoding/xml" {
-			t.Error("package xmlda depends on encoding/xml")
+	for _, c := range configurations(t) {
+		pkgs := list(t, c, "./xmlda")
+		if len(pkgs) < 2 {
+			t.Fatalf("xmlda depends on nothing: %v", pkgs)
+		}
+		for _, pkg := range pkgs {
+			if pkg.ImportPath == "encoding/xml" {
+				t.Errorf("package xmlda depends on encoding/xml %v", c)
+			}
 		}
 	}
 }
 
-// publicPackages returns the packages that an application can import.
-func publicPackages(t *testing.T) map[string]*types.Package {
+// publicPackages returns the packages that an application can import, as they
+// are in the configuration.
+func publicPackages(t *testing.T, c configuration) map[string]*types.Package {
 	t.Helper()
 	exports := map[string]string{}
-	for _, pkg := range list(t, "./...", "-export") {
+	for _, pkg := range list(t, c, "./...", "-export") {
 		exports[pkg.ImportPath] = pkg.Export
 	}
 	imp := importer.ForCompiler(token.NewFileSet(), "gc", func(p string) (io.ReadCloser, error) { return os.Open(exports[p]) })
@@ -207,7 +286,9 @@ func publicPackages(t *testing.T) map[string]*types.Package {
 // to it.
 type api struct {
 	visit func(where string, name *types.TypeName)
-	seen  map[types.Type]bool
+	// any is called for each interface without methods, in which anything can be.
+	any  func(where string)
+	seen map[types.Type]bool
 }
 
 func (a api) object(obj types.Object) {
@@ -251,6 +332,9 @@ func (a api) typ(where string, t types.Type) {
 		for arg := range args.Types() {
 			a.typ(where, arg)
 		}
+		if name.Pkg() == nil && name.Name() == "any" {
+			a.any(where)
+		}
 		if name.Pkg() == nil || !strings.HasPrefix(name.Pkg().Path(), module+"/") {
 			return
 		}
@@ -269,7 +353,7 @@ func (a api) typ(where string, t types.Type) {
 	case *types.Pointer:
 		a.typ(where+"*", t.Elem())
 	case *types.Slice:
-		a.typ(where, t.Elem())
+		a.typ(where+"[]", t.Elem())
 	case *types.Array:
 		a.typ(where, t.Elem())
 	case *types.Chan:
@@ -292,6 +376,9 @@ func (a api) typ(where string, t types.Type) {
 			}
 		}
 	case *types.Interface:
+		if t.Empty() {
+			a.any(where)
+		}
 		for m := range t.ExplicitMethods() {
 			if m.Exported() {
 				a.typ(where+"."+m.Name(), m.Type())
@@ -307,51 +394,108 @@ func (a api) typ(where string, t types.Type) {
 	}
 }
 
-// forEachMention calls visit for each mention of a type of this module in the
-// exported declarations of the public packages.
-func forEachMention(t *testing.T, visit func(where string, name *types.TypeName)) {
+// forEachMention calls named for each mention of a type of this module in the
+// exported declarations of the public packages, and anything for each mention
+// of an interface without methods. It does so for all configurations, so that
+// most mentions come more than once.
+func forEachMention(t *testing.T, named func(where string, name *types.TypeName), anything func(where string)) {
 	t.Helper()
-	for _, pkg := range publicPackages(t) {
-		a := api{visit: visit, seen: map[types.Type]bool{}}
-		for _, name := range pkg.Scope().Names() {
-			if obj := pkg.Scope().Lookup(name); obj.Exported() {
-				a.object(obj)
+	for _, c := range configurations(t) {
+		for _, pkg := range publicPackages(t, c) {
+			a := api{visit: named, any: anything, seen: map[types.Type]bool{}}
+			for _, name := range pkg.Scope().Names() {
+				if obj := pkg.Scope().Lookup(name); obj.Exported() {
+					a.object(obj)
+				}
 			}
+		}
+	}
+}
+
+// compare reports the differences between the places found and those listed.
+func compare(t *testing.T, what string, got, want map[string]bool, question string) {
+	t.Helper()
+	for where := range got {
+		if !want[where] {
+			t.Errorf("%s mentions %s. %s If not, list it here", where, what, question)
+		}
+	}
+	for where := range want {
+		if !got[where] {
+			t.Errorf("%s does not mention %s any more", where, what)
 		}
 	}
 }
 
 // TestAPI_HasNoInternalTypes: an application could not name such a type, nor
 // find its documentation.
+//
+// What it does not prove, because the declarations do not show it:
+//
+//   - that no error, and nothing else that is declared as an interface with
+//     methods, has an internal type in it. An application can get at that with
+//     errors.As only by naming the type, which it cannot, but it sees the name
+//     of the type with %T.
+//   - the same for the places with an any. They are listed, so that a new one is
+//     noticed, but what is in them is not known.
 func TestAPI_HasNoInternalTypes(t *testing.T) {
-	mentions := 0
+	want := map[string]bool{"backend.Result": true} // its type parameter
+	for _, method := range []string{"Debug", "Info", "Warn", "Error"} {
+		want["telemetry.Logger."+method+"()[]"] = true
+	}
+	mentions, got := 0, map[string]bool{}
 	forEachMention(t, func(where string, name *types.TypeName) {
 		mentions++
 		if pkg := strings.TrimPrefix(name.Pkg().Path(), module+"/"); !isPublic(pkg) {
 			t.Errorf("%s is exported and has the type %s of package %s", where, name.Name(), pkg)
 		}
-	})
+	}, func(where string) { got[where] = true })
 	if mentions < 100 {
 		t.Errorf("only %d types found", mentions)
 	}
+	compare(t, "any", got, want, "Can something of an internal type be in it, or vendor content that nobody has checked?")
 }
 
 // TestAPI_NobodyMakesVendorContent: a value that passes CheckEncodable can be
 // sent. For the content of a type that package xmlda does not know this holds
 // because it always comes from a document that has been read: package
 // internal/wire hands it over with valuecheck.SetRaw, after a check. So nothing
-// exported may take a RawValue or make a Value of anything not listed here, and
-// nobody else may use the functions that skip a check. What this does not
-// prevent is that somebody writes into the bytes that Value.Raw returns.
+// exported may take a RawValue, whatever has to do with a Value or an Array is
+// listed here, and nobody else may use the functions that skip a check or hand
+// out what must not be changed. That a value does not change with what an
+// accessor returned is tested in package xmlda.
+//
+// What it does not prove:
+//
+//   - that the functions listed do what they are listed for. That NewBytes, say,
+//     makes no vendor's value is not looked at.
+//   - that nothing is done by way of an error, another interface with methods,
+//     or an any (see TestAPI_HasNoInternalTypes); a function could take an any
+//     that has to be a *Value.
+//   - that internal/wire, and the other files that may use a function of
+//     valuecheck, use it as they should, and do not pass it on to somebody else.
 func TestAPI_NobodyMakesVendorContent(t *testing.T) {
-	want := map[string]bool{}
+	values, arrays := map[string]bool{}, map[string]bool{}
 	for name := range strings.FieldsSeq(`ArrayValue Bool Bytes Date DateTime DecimalValue Duration Float32 Float64 Int8 Int16
 		Int32 Int64 Nil QNameValue QualityValue String Time Uint8 Uint16 Uint32 Uint64`) {
-		want["xmlda.New"+name+" result"] = true
+		values["xmlda.New"+name+" result"] = true
 	}
-	want["xmlda.Value.ConvertTo result"] = true
-	want["xmlda.Array.Any result"] = true
-	got := map[string]bool{}
+	for _, where := range []string{
+		"xmlda.Value.ConvertTo result", "xmlda.Value.Equal()", "xmlda.Array.Any result[]", "xmlda.NewAnyArray()[]",
+		// What passes between the server and the backend.
+		"backend.ItemSample.Value", "backend.Property.Value", "backend.WriteOutcome.Value*", "backend.WriteRequestItem.Value",
+		"backend/backendtest.Fixture.WriteValue",
+	} {
+		values[where] = true
+	}
+	for name := range strings.FieldsSeq(`Any Bool DateTime Decimal Float32 Float64 Int8 Int16 Int32 Int64 NullableString String
+		Uint16 Uint32 Uint64`) {
+		arrays["xmlda.New"+name+"Array result"] = true
+	}
+	arrays["xmlda.Value.Array result"] = true
+	arrays["xmlda.NewArrayValue()"] = true
+
+	gotValues, gotArrays := map[string]bool{}, map[string]bool{}
 	forEachMention(t, func(where string, name *types.TypeName) {
 		switch name.Pkg().Path() + "." + name.Name() {
 		case module + "/xmlda.RawValue":
@@ -359,58 +503,59 @@ func TestAPI_NobodyMakesVendorContent(t *testing.T) {
 				t.Errorf("%s has a RawValue; only Value.Raw may", where)
 			}
 		case module + "/xmlda.Value":
-			if strings.Contains(where, " result") {
-				got[where] = true
-			}
-			if strings.HasPrefix(where, "xmlda.") && strings.HasSuffix(where, "()*") {
-				t.Errorf("%s has a pointer to a Value and could change what has been checked", where)
-			}
+			gotValues[where] = true
+		case module + "/xmlda.Array":
+			gotArrays[where] = true
 		}
-	})
-	if !maps.Equal(got, want) {
-		for where := range got {
-			if !want[where] {
-				t.Errorf("%s is a Value. Can it have content nobody has checked? If not, list it here", where)
-			}
-		}
-		for where := range want {
-			if !got[where] {
-				t.Errorf("there is no %s", where)
-			}
-		}
-	}
+	}, func(string) {})
+	const question = "Can it have content nobody has checked, or change a value that has been checked?"
+	compare(t, "a Value", gotValues, values, question)
+	compare(t, "an Array", gotArrays, arrays, question)
 
 	// A method that changes a value, like UnmarshalText, would be another way.
-	xmlda := publicPackages(t)["xmlda"]
-	for _, name := range []string{"Value", "Array"} {
-		typ := xmlda.Scope().Lookup(name).Type().(*types.Named)
-		for m := range typ.Methods() {
-			if _, ok := m.Signature().Recv().Type().(*types.Pointer); ok && m.Exported() {
-				t.Errorf("%s.%s has a pointer receiver and could change what has been checked", name, m.Name())
+	for _, c := range configurations(t) {
+		xmlda := publicPackages(t, c)["xmlda"]
+		for _, name := range []string{"Value", "Array"} {
+			typ := xmlda.Scope().Lookup(name).Type().(*types.Named)
+			for m := range typ.Methods() {
+				if _, ok := m.Signature().Recv().Type().(*types.Pointer); ok && m.Exported() {
+					t.Errorf("%s.%s has a pointer receiver and could change what has been checked", name, m.Name())
+				}
 			}
-		}
-		for f := range typ.Underlying().(*types.Struct).Fields() {
-			if f.Exported() || f.Embedded() {
-				t.Errorf("anybody can set %s.%s", name, f.Name())
+			for f := range typ.Underlying().(*types.Struct).Fields() {
+				if f.Exported() || f.Embedded() {
+					t.Errorf("anybody can set %s.%s", name, f.Name())
+				}
 			}
 		}
 	}
 
-	unchecked := []string{"SetRaw", "SetDuration", "AllowLongNamespace", "SharedContent"}
-	uses := map[string]bool{}
+	// The packages or files that may use what valuecheck has, apart from
+	// xmlda/checked.go, which sets most of it.
+	users := map[string][]string{
+		"SetRaw":             {"internal/wire"},
+		"SetDuration":        {"internal/wire"},
+		"AllowLongNamespace": {"internal/wire"},
+		"RawText":            {"internal/wire", "xmlda/encodable.go"},
+		"SharedContent":      {"internal/wire", "server/limits.go"},
+	}
+	used := map[string]bool{}
 	for name, file := range sources(t) {
+		if path.Dir(name) == "internal/valuecheck" {
+			continue
+		}
 		ast.Inspect(file, func(n ast.Node) bool {
-			// Whatever the name of the import. xmlda/checked.go sets them.
-			if id, ok := n.(*ast.Ident); ok && slices.Contains(unchecked, id.Name) && path.Dir(name) != "internal/valuecheck" {
-				uses[id.Name] = true
-				if path.Dir(name) != "internal/wire" && name != "xmlda/checked.go" && (id.Name != "SharedContent" || name != "server/limits.go") {
-					t.Errorf("%s uses valuecheck.%s; only internal/wire may", name, id.Name)
+			// Whatever the name of the import.
+			if id, ok := n.(*ast.Ident); ok && users[id.Name] != nil {
+				used[id.Name] = true
+				if name != "xmlda/checked.go" && !slices.Contains(users[id.Name], name) && !slices.Contains(users[id.Name], path.Dir(name)) {
+					t.Errorf("%s uses valuecheck.%s; only %v may", name, id.Name, users[id.Name])
 				}
 			}
 			return true
 		})
 	}
-	if len(uses) != len(unchecked) {
-		t.Errorf("found only %v of the functions %v", uses, unchecked)
+	if len(used) != len(users) {
+		t.Errorf("found only %v of the functions %v", used, users)
 	}
 }
