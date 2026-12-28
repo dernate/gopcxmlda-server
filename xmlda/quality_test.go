@@ -228,9 +228,8 @@ func TestQualityValue_RoundTrip(t *testing.T) {
 }
 
 // TestQualityValue_EqualIgnoresAttributePresence pins that Equal compares
-// what a quality MEANS, not how it was spelled: OPCQuality keeps its enum
-// fields as pointers so an absent attribute stays distinguishable from a
-// present one, and the schema's defaults make an omitted QualityField
+// what a quality MEANS, not how it was spelled: OPCQuality keeps an absent
+// attribute distinguishable from a present one, and the schema's defaults make an omitted QualityField
 // mean "good".
 func TestQualityValue_EqualIgnoresAttributePresence(t *testing.T) {
 	explicit := NewQualityValue(NewQuality(QualityGood, LimitNone, 0))
@@ -315,5 +314,32 @@ func TestOPCQuality_OnlyDefinedValues(t *testing.T) {
 	out, err := xml.Marshal(NewQuality("", "", 0))
 	if err != nil || strings.Contains(string(out), "Field") {
 		t.Errorf("the default quality: %s, %v", out, err)
+	}
+}
+
+// TestOPCQuality_SaysWhatWasSet pins which attributes are sent: those that
+// were set, even to their default. An application that names good and none
+// gets them named.
+func TestOPCQuality_SaysWhatWasSet(t *testing.T) {
+	for _, tc := range []struct {
+		q        OPCQuality
+		q1, l, v bool
+	}{
+		{NewGoodQuality(), false, false, false},
+		{NewQuality("", "", 0), false, false, false},
+		{NewQuality(QualityGood, LimitNone, 0), true, true, false},
+		{NewQuality(QualityGood, "", 0), true, false, false},
+		{NewQuality("", LimitNone, 1), false, true, true},
+		{NewQuality(QualityBad, LimitLow, 255), true, true, true},
+	} {
+		doc := marshalQuality(t, tc.q)
+		for attr, want := range map[string]bool{"QualityField=": tc.q1, "LimitField=": tc.l, "VendorField=": tc.v} {
+			if strings.Contains(string(doc), attr) != want {
+				t.Errorf("%s in %s: want %v", attr, doc, want)
+			}
+		}
+		if got := unmarshalQuality(t, doc); got != tc.q {
+			t.Errorf("%s came back as %+v, was %+v", doc, got, tc.q)
+		}
 	}
 }

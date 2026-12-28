@@ -47,9 +47,14 @@ const (
 // OPCQuality is Good/None/0, matching the specification's own wire
 // defaults (a Good-quality value may omit the QualityField attribute
 // entirely — REQ-QUALITY-002).
+//
+// Compare two of them by their fields or with Value.Equal: a field that was
+// never set and one that was set to its default mean the same, but are
+// different for ==.
 type OPCQuality struct {
-	qualityField *QualityField
-	limitField   *LimitField
+	// "" if not set, which is sent as no attribute.
+	qualityField QualityField
+	limitField   LimitField
 	vendorField  uint8
 }
 
@@ -62,32 +67,25 @@ func NewGoodQuality() OPCQuality { return OPCQuality{} }
 // Only the constants of this package are possible values. CheckEncodable
 // reports others, which cannot be sent.
 func NewQuality(q QualityField, l LimitField, vendor uint8) OPCQuality {
-	out := OPCQuality{vendorField: vendor}
-	if q != "" {
-		out.qualityField = &q
-	}
-	if l != "" {
-		out.limitField = &l
-	}
-	return out
+	return OPCQuality{qualityField: q, limitField: l, vendorField: vendor}
 }
 
 // QualityField returns q's quality indicator, defaulting to Good if not
 // explicitly set (REQ-QUALITY-002).
 func (q OPCQuality) QualityField() QualityField {
-	if q.qualityField == nil {
+	if q.qualityField == "" {
 		return QualityGood
 	}
-	return *q.qualityField
+	return q.qualityField
 }
 
 // LimitField returns q's limit indicator, defaulting to None if not
 // explicitly set.
 func (q OPCQuality) LimitField() LimitField {
-	if q.limitField == nil {
+	if q.limitField == "" {
 		return LimitNone
 	}
-	return *q.limitField
+	return q.limitField
 }
 
 // VendorField returns q's vendor-specific quality bits (0 by default).
@@ -161,11 +159,11 @@ func (q OPCQuality) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		return err
 	}
 	start.Attr = mergeAttrs(start.Attr, typeAttrs(e, start.Attr, QName{Space: Namespace, Local: "OPCQuality"})...)
-	if q.qualityField != nil {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "QualityField"}, Value: string(*q.qualityField)})
+	if q.qualityField != "" {
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "QualityField"}, Value: string(q.qualityField)})
 	}
-	if q.limitField != nil {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "LimitField"}, Value: string(*q.limitField)})
+	if q.limitField != "" {
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "LimitField"}, Value: string(q.limitField)})
 	}
 	if q.vendorField != 0 {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "VendorField"}, Value: strconv.Itoa(int(q.vendorField))})
@@ -194,14 +192,14 @@ func (q *OPCQuality) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		if !definedQualities[qf] {
 			return fmt.Errorf("xmlda: %q is not a QualityField", v)
 		}
-		q.qualityField = &qf
+		q.qualityField = qf
 	}
 	if v, ok := presentAttr(start.Attr, "LimitField"); ok {
 		lf := LimitField(v)
 		if !definedLimits[lf] {
 			return fmt.Errorf("xmlda: %q is not a LimitField", v)
 		}
-		q.limitField = &lf
+		q.limitField = lf
 	}
 	if v, ok := presentAttr(start.Attr, "VendorField"); ok {
 		u, err := parseUnsigned(v, 8)
