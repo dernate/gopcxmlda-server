@@ -13,6 +13,7 @@ the Go test can attribute a failure without parsing tracebacks. The exit
 code is 0 only if every check passed.
 """
 
+import math
 import os
 import sys
 import datetime
@@ -30,6 +31,8 @@ TANK_LEVEL = "Plant/BuildingB/Tank1/Level"
 TANK_VALVE = "Plant/BuildingB/Tank1/Valve"
 TANK_LABEL = "Plant/BuildingB/Tank1/Label"
 TANK_SENSORS = "Plant/BuildingB/Tank1/Sensors"
+TANK_OFFSET = "Plant/BuildingB/Tank1/Offset"  # double
+TANK_TRIM = "Plant/BuildingB/Tank1/Trim"  # float
 RESET_CODE = "Plant/BuildingB/Tank1/ResetCode"  # write-only
 TANK_SHIFT_START = "Plant/BuildingB/Tank1/ShiftStart"
 TANK_CLEANED_AT = "Plant/BuildingB/Tank1/CleanedAt"
@@ -176,6 +179,40 @@ def run():
     )
     check("write-read-back", float(rb.RItemList.Items[0].Value) == 1500.0,
           repr(rb.RItemList.Items[0].Value))
+
+    # Python's own bool and float, as an application has them. For NaN and
+    # the infinities zeep writes str(value), in upper case for a float: nan,
+    # inf, -inf, NAN. These are not literals of XML Schema, and the server
+    # accepts them only for clients like this one. The last value of each
+    # item is the one it started with.
+    nan, inf = float("nan"), float("inf")
+    for name, type_, value in [
+        (TANK_VALVE, "boolean", True),
+        (TANK_VALVE, "boolean", False),
+        (TANK_OFFSET, "double", nan),
+        (TANK_OFFSET, "double", inf),
+        (TANK_OFFSET, "double", -inf),
+        (TANK_OFFSET, "double", 0.0),
+        (TANK_TRIM, "float", nan),
+        (TANK_TRIM, "float", inf),
+        (TANK_TRIM, "float", -inf),
+        (TANK_TRIM, "float", 0.0),
+    ]:
+        native = svc.Write(
+            ReturnValuesOnReply=False,
+            Options=opts(client),
+            ItemList=client.get_type("{%s}WriteRequestItemList" % NS)(
+                Items=[client.get_type("{%s}ItemValue" % NS)(ItemName=name, Value=typed(type_, value))]),
+        ).RItemList.Items[0]
+        check("write-native-%s-%s" % (type_, value), native.ResultID is None, str(native.ResultID))
+        got = svc.Read(
+            Options=opts(client),
+            ItemList=item_list(client, [name], "{%s}ReadRequestItemList" % NS, "{%s}ReadRequestItem" % NS),
+        ).RItemList.Items[0].Value
+        check("read-back-native-%s-%s" % (type_, value),
+              type(got) is type(value)
+              and (got == value or math.isnan(value) and math.isnan(got)),
+              repr(got))
 
     # A clamped write must come back as a SUCCESS code carrying a value,
     # not as an error that discards it.

@@ -39,7 +39,7 @@ import System.Exit (exitFailure, exitSuccess)
 opcNs :: Text
 opcNs = "http://opcfoundation.org/webservices/XMLDA/1.0/"
 
-speed, temperature, running, level, label, capacity, sensors, resetCode :: Text
+speed, temperature, running, level, label, capacity, sensors, resetCode, valve, offset, trim :: Text
 speed = "Plant/BuildingA/Line1/Motor1/Speed"
 temperature = "Plant/BuildingA/Line1/Motor1/Temperature"
 running = "Plant/BuildingA/Line1/Motor1/Running"
@@ -48,6 +48,9 @@ label = "Plant/BuildingB/Tank1/Label"
 capacity = "Plant/BuildingB/Tank1/Capacity"
 sensors = "Plant/BuildingB/Tank1/Sensors"
 resetCode = "Plant/BuildingB/Tank1/ResetCode" -- write-only
+valve = "Plant/BuildingB/Tank1/Valve"
+offset = "Plant/BuildingB/Tank1/Offset" -- double
+trim = "Plant/BuildingB/Tank1/Trim" -- float
 
 -- | Items whose type is transmitted as another one: a time and a date in UTC,
 -- and a duration.
@@ -130,6 +133,12 @@ browseUnder name =
 -- namespace plus the E_/S_ local name.
 opcCode :: Text -> Opc.QName
 opcCode = Opc.NamespacedQName opcNs
+
+-- | Equality of what was written and what was read, with NaN equal to itself.
+sameValue :: Opc.Value -> Opc.Value -> Bool
+sameValue (Opc.DoubleValue a) (Opc.DoubleValue b) = a == b || isNaN a && isNaN b
+sameValue (Opc.FloatValue a) (Opc.FloatValue b) = a == b || isNaN a && isNaN b
+sameValue a b = a == b
 
 main :: IO ()
 main = do
@@ -342,6 +351,35 @@ main = do
       "write-with-values-on-reply-states-quality"
       (all (isJust . #quality) items)
       (show (map (fmap show . #quality) items))
+
+  -- Booleans, NaN and the infinities as Haskell has them. This client writes
+  -- a number as show gives it: NaN, Infinity, -Infinity. The latter two are
+  -- not literals of XML Schema, and the server accepts them only for clients
+  -- like this one. The last value of each item is the one it started with.
+  let native =
+        [ ("boolean-true", valve, Opc.BooleanValue True),
+          ("boolean-false", valve, Opc.BooleanValue False),
+          ("double-nan", offset, Opc.DoubleValue (0 / 0)),
+          ("double-infinity", offset, Opc.DoubleValue (1 / 0)),
+          ("double-minus-infinity", offset, Opc.DoubleValue (-1 / 0)),
+          ("double-zero", offset, Opc.DoubleValue 0),
+          ("float-nan", trim, Opc.FloatValue (0 / 0)),
+          ("float-infinity", trim, Opc.FloatValue (1 / 0)),
+          ("float-minus-infinity", trim, Opc.FloatValue (-1 / 0)),
+          ("float-zero", trim, Opc.FloatValue 0)
+        ]
+  forM_ native $ \(name, item, value) -> do
+    nativeWrite <- op Opc.write (writeReq [writeItem item value] False)
+    withOk ("write-native-" <> name) nativeWrite $ \resp -> do
+      let results = map #resultId (V.toList (maybe V.empty #items (#rItemList resp)))
+      check ("write-native-" <> name) (results == [Nothing]) (show results)
+    nativeRead <- op Opc.read (readReq [item])
+    withOk ("read-back-native-" <> name) nativeRead $ \resp -> do
+      let values = map #value (V.toList (maybe V.empty #items (#rItemList resp)))
+      check
+        ("read-back-native-" <> name)
+        (case values of [Just v] -> sameValue v value; _ -> False)
+        (show values)
 
   roRes <- op Opc.write (writeReq [writeItem temperature (Opc.DoubleValue 99)] False)
   withOk "write-read-only-parses" roRes $ \resp ->

@@ -170,7 +170,7 @@ func foreignClients() []foreignClientSpec {
 			dockerfile:  "test/dockerintegration/clients/pyopcxmlda/Dockerfile",
 			realClient:  true,
 			exitTimeout: 180 * time.Second,
-			minChecks:   40,
+			minChecks:   60,
 		},
 		{
 			name:       "haskell",
@@ -182,13 +182,13 @@ func foreignClients() []foreignClientSpec {
 			// expensive layer depends only on stack.yaml and
 			// driver.cabal, so editing the driver does not rebuild it.
 			exitTimeout: 180 * time.Second,
-			minChecks:   50,
+			minChecks:   70,
 		},
 		{
 			name:        "zeep",
 			dockerfile:  "test/dockerintegration/clients/zeep/Dockerfile",
 			exitTimeout: 180 * time.Second,
-			minChecks:   25,
+			minChecks:   45,
 		},
 	}
 

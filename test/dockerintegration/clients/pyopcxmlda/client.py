@@ -6,6 +6,7 @@ opaque non-zero exit, and "ALL CHECKS PASSED" at the end so a client that
 died halfway is distinguishable from one that found nothing wrong.
 """
 
+import math
 import os
 import sys
 import time
@@ -21,6 +22,9 @@ RUNNING = "Plant/BuildingA/Line1/Motor1/Running"
 LEVEL = "Plant/BuildingB/Tank1/Level"
 LABEL = "Plant/BuildingB/Tank1/Label"
 CAPACITY = "Plant/BuildingB/Tank1/Capacity"
+VALVE = "Plant/BuildingB/Tank1/Valve"
+OFFSET = "Plant/BuildingB/Tank1/Offset"  # double
+TRIM = "Plant/BuildingB/Tank1/Trim"  # float
 RESET_CODE = "Plant/BuildingB/Tank1/ResetCode"  # write-only
 SHIFT_START = "Plant/BuildingB/Tank1/ShiftStart"
 CLEANED_AT = "Plant/BuildingB/Tank1/CleanedAt"
@@ -169,6 +173,39 @@ def main():
         len(running) == 1 and running[0].value is True,
         repr(running),
     )
+
+    # The same with Python's own types, as an application has them. This
+    # client puts str(value) into the request, so it writes True, False,
+    # nan, inf and -inf. None of them is a literal of XML Schema, and the
+    # server accepts them only for clients like this one. The last value of
+    # each item is the one it started with.
+    nan, inf = float("nan"), float("inf")
+    for name, type_, value in [
+        (VALVE, "boolean", True),
+        (VALVE, "boolean", False),
+        (OFFSET, "double", nan),
+        (OFFSET, "double", inf),
+        (OFFSET, "double", -inf),
+        (OFFSET, "double", 0.0),
+        (TRIM, "float", nan),
+        (TRIM, "float", inf),
+        (TRIM, "float", -inf),
+        (TRIM, "float", 0.0),
+    ]:
+        w = client.write(itemList=[Tag(itemName=name, value=value, type=type_)])
+        check(
+            "write-native-%s-%s" % (type_, value),
+            len(w) == 1 and not w[0].error,
+            repr(w),
+        )
+        r = client.read(itemList=[Tag(itemName=name)])
+        got = r[0].value if len(r) == 1 else None
+        check(
+            "read-back-native-%s-%s" % (type_, value),
+            type(got) is type(value)
+            and (got == value or math.isnan(value) and math.isnan(got)),
+            repr(r),
+        )
 
     # A read-only item must be refused per item, and the refusal must
     # name the condition rather than a generic failure.

@@ -123,6 +123,13 @@ func New() *Backend {
 		xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{0, 0, 0})), true,
 		"Writable array of three sensor setpoints (ArrayOfInt).")
 
+	// Writable numbers without a range, for the values that are no ordinary
+	// number: NaN and the infinities, which every foreign client writes in
+	// its library's own spelling. Like Setpoints they are not in the browse
+	// tree.
+	b.addItem("Plant/BuildingB/Tank1/Offset", xmlda.NewFloat64(0), true, "Writable level offset (double).")
+	b.addItem("Plant/BuildingB/Tank1/Trim", xmlda.NewFloat32(0), true, "Writable level trim (float).")
+
 	// A write-only item. How a response represents one is where clients
 	// differ most, so every foreign client reads it next to healthy items.
 	// Like Setpoints it is not in the browse tree.
@@ -416,6 +423,10 @@ func coerceToCanonical(v xmlda.Value, want xmlda.QName) (xmlda.Value, bool) {
 	case xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"}:
 		if f, ok := v.NumericAsFloat64(); ok {
 			return xmlda.NewFloat64(f), true
+		}
+	case xmlda.QName{Space: xmlda.XSDNamespace, Local: "float"}:
+		if f, ok := v.NumericAsFloat64(); ok {
+			return xmlda.NewFloat32(float32(f)), true
 		}
 	case xmlda.QName{Space: xmlda.XSDNamespace, Local: "int"}:
 		f, ok := v.NumericAsFloat64()
