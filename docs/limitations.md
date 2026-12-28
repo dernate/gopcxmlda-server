@@ -16,6 +16,25 @@ In a one-off probe with Microsoft's .NET SOAP stack, a fault with status 400 rea
 prescribes: `Code/Value` is `Sender` or `Receiver` and the OPC code is in the `Subcode`. **What to do:** read
 the fault in the body of a 500 response.
 
+### A request that cannot be read is a fault with a code of SOAP
+
+Such a fault has no OPC result code. §2.6 (p.21) asks for the fault code to be set to a code of the
+specification whenever possible, but none of them says that a request cannot be read. It is so for:
+
+- a body that is no well-formed XML, is empty, or nests elements deeper than `MaxElementDepth`;
+- XML in which the server finds no operation: no SOAP envelope, no body, or an empty one;
+- a request for a known operation that cannot be decoded, for example with a `RequestDeadline` that is no
+  `dateTime`.
+
+The code is `Client` in SOAP 1.1 and `Sender` in SOAP 1.2, without a `Subcode`. The text begins with
+`malformed request:` or `invalid <Operation> request:` and says what is wrong. The HTTP status is 500. The
+reply has the SOAP version of the envelope, and SOAP 1.1 if there is none to see. A header block with
+`mustUnderstand` that the server does not know is a `MustUnderstand` fault, also without an OPC code. **What
+to do:** do not expect an OPC code in every fault; correct the request before sending it again.
+
+Other refusals are different: an operation that does not exist is `E_NOTSUPPORTED`, a request over a limit
+is `E_OUTOFMEMORY`, and 403, 405, 408 and 415 are plain HTTP errors without a SOAP fault.
+
 ### A nil value is sent by leaving out `Value`
 
 The text asks for an empty value element of type `xsi:nil`, for write-only items and for items without a
