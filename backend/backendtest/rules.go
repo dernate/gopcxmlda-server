@@ -32,6 +32,15 @@ var (
 	watchDrain = 100 * time.Millisecond
 )
 
+// aType is the name of the type of v with its article: "a string", "an int".
+func aType(v xmlda.Value) string {
+	name := v.TypeName().Local
+	if name != "" && strings.ContainsRune("aeiouAEIOU", rune(name[0])) {
+		return "an " + name
+	}
+	return "a " + name
+}
+
 // usable reports whether a value next to code is of use to a client: with no
 // code and with an S_ code (§2.6, p.21).
 func usable(code xmlda.ErrorCode) bool { return code.IsZero() || code.IsSuccess() }
@@ -75,8 +84,8 @@ func checkProperties(t *testing.T, what string, props []backend.Property) {
 			t.Errorf("%s: the property %v has the code %s and a value. The client gets no value with such a code; "+
 				"use an S_ code if the value is of use, and leave it out if not.", what, p.QName(), p.ResultID.Local)
 		} else if _, err := p.Value.QNameValue(); err != nil && p.QName() == xmlda.StandardPropertyName(xmlda.PropDataType) {
-			t.Errorf("%s: the property dataType is a %s; it names a type, so it is an xmlda.NewQNameValue",
-				what, p.Value.TypeName().Local)
+			t.Errorf("%s: the property dataType is %s; it names a type, so it is an xmlda.NewQNameValue",
+				what, aType(p.Value))
 		} else if err := p.Value.CheckEncodable(); err != nil {
 			t.Errorf("%s: the server cannot send the value of the property %v, the client gets E_FAIL for it: %v",
 				what, p.QName(), err)
@@ -186,35 +195,44 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 	other := otherType(before.Value)
 	got, err := f.Backend.Writer.Write(context.Background(), []backend.WriteRequestItem{{Ref: f.WritableItem, Value: other}})
 	if err != nil {
-		t.Fatalf("Write of a %s to an item of the type %s returned a whole-operation error: %v — that is the item's "+
-			"xmlda.ErrBadType", other.TypeName().Local, before.Value.TypeName().Local, err)
+		t.Fatalf("Write of %s to an item of the type %s returned a whole-operation error: %v — that is the item's "+
+			"xmlda.ErrBadType", aType(other), before.Value.TypeName().Local, err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("Write returned %d results for 1 item", len(got))
 	}
 	checkCode(t, "Write's ResultID", got[0].ResultID)
 	after, ok := readOne(f, f.WritableItem)
+	// A write may be applied late: what it does to the item shows only then.
+	if !moves && !got[0].ResultID.IsError() {
+		for end := time.Now().Add(applyWait); ok && after.Value.Equal(before.Value) && time.Now().Before(end); {
+			time.Sleep(applyWait / 100)
+			if s, read := readOne(f, f.WritableItem); read {
+				after = s
+			}
+		}
+	}
 	switch {
 	case !ok:
 	case after.Value.TypeName() == before.Value.TypeName():
 		if !got[0].ResultID.IsError() && !moves && after.Value.Equal(before.Value) {
-			t.Logf("NOTE: Write of a %s to an item of the type %s reports success and changes nothing; the client "+
-				"should get xmlda.ErrBadType", other.TypeName().Local, before.Value.TypeName().Local)
+			t.Logf("NOTE: Write of %s to an item of the type %s reports success and changes nothing; the client "+
+				"should get xmlda.ErrBadType", aType(other), before.Value.TypeName().Local)
 		}
 		if got[0].ResultID.IsError() && !after.Value.Equal(before.Value) &&
 			!movesByItself(t, f, f.WritableItem, after.Value, "that a refused write leaves it as it was") {
-			t.Errorf("Write of a %s reports %v, but the item had %s and has %s now; an item that is refused is left "+
-				"as it was", other.TypeName().Local, got[0].ResultID, show(before.Value), show(after.Value))
+			t.Errorf("Write of %s reports %v, but the item had %s and has %s now; an item that is refused is left "+
+				"as it was", aType(other), got[0].ResultID, show(before.Value), show(after.Value))
 		}
 	case f.Backend.Properties == nil && !got[0].ResultID.IsError():
-		t.Logf("NOTE: after a Write of a %s the item is of the type %s, before it was of the type %s. That is right "+
+		t.Logf("NOTE: after a Write of %s the item is of the type %s, before it was of the type %s. That is right "+
 			"for an item that takes any type, which without a PropertyReader cannot be told. If it is not one, "+
-			"convert what is written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType.", other.TypeName().Local,
+			"convert what is written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType.", aType(other),
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
 	default:
-		t.Errorf("after a Write of a %s the item is of the type %s, before it was of the type %s; convert what is "+
+		t.Errorf("after a Write of %s the item is of the type %s, before it was of the type %s; convert what is "+
 			"written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType. An item that takes every type declares its "+
-			"dataType as xsd:anyType.", other.TypeName().Local,
+			"dataType as xsd:anyType.", aType(other),
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
 	}
 }

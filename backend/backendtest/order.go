@@ -143,8 +143,8 @@ func checkWriteOrder(t *testing.T, f Fixture) {
 			t.Fatalf("Write returned %d results for %d items and the error %v", len(got), len(items), err)
 		}
 		if got[at].ResultID.IsError() && !got[1-at].ResultID.IsError() {
-			t.Errorf("Write of Fixture.WriteValue and of a %s reports %v for the former and no error for the latter; "+
-				"results are in the order of the items", other.Value.TypeName().Local, got[at].ResultID)
+			t.Errorf("Write of Fixture.WriteValue and of %s reports %v for the former and no error for the latter; "+
+				"results are in the order of the items", aType(other.Value), got[at].ResultID)
 			return
 		}
 	}

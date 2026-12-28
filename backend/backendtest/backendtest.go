@@ -39,7 +39,7 @@
 //	    backendtest.Run(t, func(t *testing.T) backendtest.Fixture {
 //	        be := newMyBackend(t)
 //	        return backendtest.Fixture{
-//	            Backend:      be.AsBackend(),
+//	            Backend:      backend.Backend{Status: be, Reader: be},
 //	            ReadableItem: backend.ItemRef{ItemName: "Plant.Line1.Temp"},
 //	            UnknownItem:  backend.ItemRef{ItemName: "no.such.item"},
 //	        }
@@ -95,7 +95,8 @@
 //   - requests of more than 50 items in a Read, or more than a few in the
 //     other methods;
 //   - an item that takes a value of any type although it should not, in a
-//     backend without a PropertyReader;
+//     backend without a PropertyReader, or if it applies a write more than
+//     2 seconds late;
 //   - which E_ code an unknown item gets in Read, Write and GetProperties;
 //   - Browse: a Ref that cannot be read, elements lost only between pages of
 //     other sizes than one and two, a level of more than 1000 pages, anything beyond
