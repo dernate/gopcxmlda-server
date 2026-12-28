@@ -186,10 +186,14 @@ func (p *testProperties) GetProperties(ctx context.Context, reqs []backend.Prope
 }
 
 // bubbleClock is clock.Real for a Handler in a synctest bubble, except that no
-// timer is due at once. Go 1.26 runs such a timer of a bubble on the goroutine
-// that arms it, and with the race detector that crashes now and then (SIGSEGV
-// in runtime.(*timer).modify, or a failed check of ThreadSanitizer). A
-// nanosecond of the bubble's time later the runtime's timer scheduler runs it.
+// timer is due at once. This works around a bug of Go 1.26 (seen with
+// go1.26.12): a timer of zero delay in a bubble is run by the goroutine that
+// arms it, and all of them use one race-detector context per bubble, from
+// several threads. With -race that crashes now and then (SIGSEGV in
+// runtime.(*timer).modify, or a failed check of ThreadSanitizer); a program
+// of the standard library alone does too. A nanosecond of the bubble's time
+// later the runtime's timer scheduler runs the timer. Go 1.27 (go1.27.5)
+// changed those lines: this can go when go.mod requires 1.27.
 type bubbleClock struct{ clock.Real }
 
 func (c bubbleClock) AfterFunc(d time.Duration, f func()) clock.Timer {
