@@ -1,239 +1,410 @@
-# Backend Implementation
+# Implementing a backend
 
-Your backend is a plain Go value — no interface it implements ever needs to know about HTTP, SOAP, or XML
-encoding. Package `backend` defines the contract; this document describes what each part must guarantee
-beyond what the Go doc comments already say. Read `backend/backend.go`'s doc comments alongside this — they
-are kept in sync.
+A backend connects the server to the data: a PLC, a database, a simulation. It implements interfaces of
+package [`backend`](../backend/backend.go), which knows nothing of HTTP, SOAP or XML. The vocabulary of
+values, qualities and result codes is in package `xmlda`. The doc comments of package `backend` are the
+contract; this page explains it. To test an implementation, see [the conformance kit](#the-conformance-kit).
 
-## The `backend.Backend` struct
+## The interfaces
+
+`server.New` and `server.NewServer` check the `backend.Backend` with its `Validate` method and return
+`backend.ErrMissingStatus` or `backend.ErrMissingReader` if a required field is nil.
 
 ```go
 type Backend struct {
 	Status     StatusProvider // required
-	Reader     Reader         // required; MAY additionally implement ChangeNotifier
-	Writer     Writer         // optional; nil ⇒ every Write item → E_ACCESS_DENIED
-	Browser    Browser        // optional; nil ⇒ Browse faults E_NOTSUPPORTED
-	Properties PropertyReader // optional; nil ⇒ GetProperties faults E_NOTSUPPORTED
+	Reader     Reader         // required
+	Writer     Writer         // nil: read-only
+	Browser    Browser        // nil: no Browse
+	Properties PropertyReader // nil: no GetProperties
 }
 ```
 
-`Backend.Validate()` (called by `server.New`) only checks `Status` and `Reader` are non-nil. A nil
-`Writer`/`Browser`/`Properties` is a normal, well-defined feature-detection signal, not a misconfiguration —
-you don't need a stub implementation just to leave a capability unsupported.
+| Interface | Method | Without it |
+| --- | --- | --- |
+| `StatusProvider` | `GetStatus` | required |
+| `Reader` | `Read` | required |
+| `Writer` | `Write` | every written item is `E_ACCESS_DENIED` |
+| `Browser` | `Browse` | `Browse` is a fault, `E_NOTSUPPORTED` |
+| `PropertyReader` | `GetProperties` | `GetProperties` is a fault, `E_NOTSUPPORTED` |
 
-## `StatusProvider` — required
+Two more are optional and are found by a type assertion on the `Reader`:
+
+| Interface | Method | Without it |
+| --- | --- | --- |
+| `ChangeNotifier` | `WatchItems` | subscriptions poll `Read` |
+| `SamplingRateReviser` | `ReviseSamplingRates` | a client gets the rate it asked for, within the server's limits |
+
+With `server.Config.ReadOnly` every written item is `E_ACCESS_DENIED` and `Writer` is not called.
+
+## Rules for all methods
+
+**Calls are concurrent.** Every method can be called from several goroutines at once, the same method too.
+
+**Results match the request.** `Read`, `Write` and `GetProperties` return one `backend.Result` per requested
+item, in the same order. `ReviseSamplingRates` returns one rate per request. With the wrong number of
+results from `Read`, `Write` or `GetProperties`, every item of the call is answered `E_FAIL`; a wrong number
+of rates is ignored.
+
+**Do not change what you have returned.** This covers the slices of a result, what pointers in them point
+to, and what a `ChangeEvent`'s `Err` points to. The server does not copy all of it, and reads it after the
+method has returned, while other calls run. Changing it then is a data race that can put one item's value
+into another's place or end the process, and a lock in the backend does not prevent it.
 
 ```go
-GetStatus(ctx context.Context, locale string) (ServerStatus, error)
+// Wrong: the next Read, on another goroutine, overwrites what the server still reads.
+b.results = b.results[:0]
+
+// Right: a new slice for each call.
+results := make([]backend.Result[backend.ItemSample], len(items))
 ```
 
-`ServerStatus.State` is consulted by the server layer **on every request**, not just `GetStatus` — before
-any other backend call is made, the server checks `server.DefaultRequiresFault(operation, state)` and faults with
-`E_SERVERSTATE` if the current state forbids that operation. `StartTime` must stay constant across the
-server process's lifetime (a client may poll it to detect a restart). `SupportedLocaleIDs` must list at
-least one entry.
+A slice that never changes may be returned as often as you like. An `xmlda.Value` cannot be changed at all
+and may be kept and shared; its constructors copy the slices they are given.
 
-## Checking your backend: `backendtest`
+**Items are named by an `ItemRef`**, the pair `ItemPath` and `ItemName`. The server has already applied an
+`ItemPath` that the request gives for a whole list or operation to each item.
 
-Everything on this page is a contract, and until now every part of it was
-prose. `backend/backendtest` turns the checkable parts into a test suite
-you run from your own package:
+**What you are given is yours.** The slices passed to a method, and what pointers in them point to, are for
+this call only. The server neither reads nor changes them again, so the backend may keep and change them.
+(The `PropertyRequest`s of one call can share their `Names` slice among themselves.)
+
+**Honour the context.** The server stops waiting for a call made for a request when the call's context
+ends, and answers the request; the call itself keeps running, because Go cannot stop it.
+`server.Config.BackendTimeout` is a second bound on that wait, see
+[server configuration](server-configuration.md#calls-into-the-backend). The contexts differ:
+
+| Call | Its context ends |
+| --- | --- |
+| `Read`, `Write`, `Browse`, `GetProperties` for a request | after `Config.RequestTimeout` (30 s), and for `Read`, `Write` and `Subscribe` at an earlier `RequestDeadline` |
+| `GetStatus` for the `GetStatus` operation | after `Config.RequestTimeout`; the first call also at an earlier `RequestDeadline` |
+| `GetStatus` for the state check of other requests, kept for `StatusCacheTTL` | never: it has no deadline |
+| `Read` for a polled subscription | after `Config.PollTimeout` (30 s) |
+| `WatchItems` | with the subscription |
+
+**A panic in a method**, and `runtime.Goexit`, are caught and logged. In a call made for a request they fail
+the request with `E_FAIL`; after a `Write`, a panic of the `Read` that fetches the values only leaves them
+out. In a poll the items get `E_FAIL`. In `WatchItems` they lead to polling, in `ReviseSamplingRates` to the
+requested rates, and in the `GetProperties` for deadbands to ignored deadbands.
+
+### Serial devices
+
+Many devices take one request at a time. The server does not arrange that: its limits bound parts of the
+load, but there is no setting that limits all calls to one device, and calls that were given up can still
+be running. **The backend locks the device itself**, and lets a waiting call give up with its context:
+
+```go
+type device struct {
+	lock chan struct{} // capacity 1: one access at a time
+}
+
+func (d *device) acquire(ctx context.Context) error {
+	select {
+	case d.lock <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *device) release() { <-d.lock }
+```
+
+`server.Config.MaxConcurrentPolls` bounds the subscription polls in flight; see
+[server configuration](server-configuration.md#device-load).
+
+## Errors and result codes
+
+There are two channels, and they are not interchangeable.
+
+- A method's **`error`** says that the call failed. For `GetStatus`, `Read`, `Write`, `Browse` and
+  `GetProperties` made for a request, including the first `Read` of a `Subscribe`, the client gets a SOAP
+  fault. An error of `WatchItems`, `ReviseSamplingRates`, a poll or the `GetProperties` for deadbands is not
+  a fault; see [subscriptions](#subscriptions).
+- **`Result.ResultID`** is the condition of one item. The other items are answered as usual.
+
+An unknown item, a refused value or a device point that cannot be reached is a `ResultID`. Return an `error`
+only for what concerns the whole call.
+
+To say which code a fault has, return a `*backend.Error`, directly or wrapped:
+
+```go
+return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
+```
+
+`Code` is an `E_` code of package `xmlda` or one of your own, and `Err` an optional cause. The client gets
+the code and the text for it, **never** `Err`, which is only logged. A `Code` that is missing or does not
+begin with `E_` becomes `E_FAIL`. Any other error becomes `E_TIMEDOUT` if it is `context.DeadlineExceeded`
+and `E_FAIL` otherwise. `backend.ErrorCodeFor` does this mapping.
+
+`E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE` and `E_TIMEDOUT` fit every operation. For `Browse` the
+specification also names `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDITEMNAME`,
+`E_INVALIDITEMPATH`, `E_UNKNOWNITEMNAME` and `E_UNKNOWNITEMPATH` (§3.8.2, p.74). For `Read`, `Write` and
+`GetProperties` it names no other: what is wrong with one item belongs in its result.
+
+In a `ResultID`, an `S_` code qualifies a value and an `E_` code replaces it. A code that begins with
+neither is treated like an `E_` code. The server adds some codes itself:
+
+- `E_ACCESS_DENIED` for writes to a read-only server,
+- `E_RANGE` or `E_BADTYPE` where it cannot convert a value to the client's `ReqType`,
+- `S_CLAMP` where `WriteOutcome.Clamped` is set and the backend set no code,
+- `S_UNSUPPORTEDRATE` in a `SubscribeResponse` and `S_DATAQUEUEOVERFLOW` in a refresh. Each **replaces** an
+  `S_` code of the backend on that entry.
+
+`Result.DiagnosticInfo` is free text about one item. It is sent to every client that sets
+`ReturnDiagnosticInfo`, so put no secrets into it.
+
+A vendor's code needs its own namespace (§3.1.9, p.38). A reply cannot carry every name: if the name is not
+one XML allows, or the namespace is not a URI or has `}` or U+FFFD in it, an `E_` code becomes `E_FAIL`, and
+an `S_` code is left out while value and quality stay. Both are logged.
+
+## Status
+
+`GetStatus` returns the state, the start time, texts and the supported locales:
+
+- `State` is used on every request, not only for `GetStatus`. In `failed` every operation but `GetStatus` is
+  a fault `E_SERVERSTATE`; in `suspended` and `noConfig`, `Read`, `Write` and `Subscribe` are
+  (`server.Config.RequiresFault` changes this). An empty state counts as `running`, an unknown one as
+  `failed`.
+- `StartTime` stays the same while the process runs.
+- `SupportedLocaleIDs` has at least one entry; the first is the default. `""` is the invariant locale
+  (§2.4, p.11).
+
+The server keeps one result for `Config.StatusCacheTTL` (250 ms) and uses it for several requests, and it
+asks on its own account, with a context that has no locale. The `GetStatus` operation itself always asks.
+
+## Locales
+
+`backend.LocaleFromContext(ctx)` is the locale in which the client gets the result: one of the
+`SupportedLocaleIDs`, chosen from what the client asked for, and reported to it as `RevisedLocaleID`. Use it
+for descriptions, `StatusInfo`, `VendorInfo` and other texts. `ok` is false if there is none to follow; use
+the default. All calls for a subscription have the locale of its `Subscribe`.
+
+A `Writer` that reads numbers or dates from **strings** must not use it: a client asking for `fr` from a
+server with `en-US` and `de-DE` gets `en-US`. `backend.RequestedLocaleFromContext(ctx)` is the `LocaleID` as
+the client wrote it, unchecked. Answer `E_BADTYPE` for such a string if the Writer does not know that
+locale's rules, rather than read `1,5` by another's (§3.4.1, p.53). Values that are not strings do not
+depend on the locale.
+
+Tests of a backend can set both with `backend.ContextWithLocale` and `backend.ContextWithRequestedLocale`.
+
+## Values, quality and timestamps
+
+A value is an `xmlda.Value`, made by a constructor: `NewBool`, `NewString`, `NewInt8` to `NewInt64`,
+`NewUint8` to `NewUint64`, `NewFloat32`, `NewFloat64`, `NewDecimalValue`, `NewDateTime`, `NewDate`,
+`NewTime`, `NewDuration`, `NewBytes`, `NewQNameValue`, `NewQualityValue`, and `NewArrayValue` with
+`NewFloat64Array` and the like. The zero `xmlda.Value` is not a value; one that is returned cannot be sent.
+The [type mapping](specification/type-mapping.md) lists the XSD types.
+
+- **Text** has to be valid UTF-8 without characters that XML leaves out, such as most control characters
+  (`xmlda.ValidText`). Text from a device in another encoding has to be converted, or is returned with
+  `NewBytes`.
+- **A `dateTime` value is always sent in UTC with milliseconds**, also one made with `NewDateTime` in the
+  location `xmlda.NoTimezone`, which gets a `Z`. A `dateTime` without a timezone cannot be sent.
+- **A `time` or `date`** without a timezone is made with the location `xmlda.NoTimezone`. Both are sent in an
+  `xsd:dateTime` with a `ValueTypeQualifier`; a `time` of 10:00 is `1899-12-30T10:00:00`, with the
+  qualifier `xsd:time`.
+- **Years.** A `dateTime` or `date` before the year 1 cannot be sent. One after the year 9999 is sent, but
+  the server refuses it when a client writes it.
+- A value that cannot be encoded costs its item `E_FAIL`; the others are sent.
+
+What a client receives depends on the quality (§3.1.5, p.32):
+
+- With a **good or uncertain** quality, give a value and set `Timestamp`. A zero `Timestamp` is not sent.
+- With a **bad** quality no value is sent, except for `xmlda.QualityBadLastKnownValue`, the way to show a
+  stale last value.
+- Where there is **no value**, use `xmlda.NewNil(typeName)` with the item's data type, or
+  `xsd:anyType` if it has none. The `Value` element is then left out. Say why with a bad quality or a result
+  code, not with a made-up zero.
+
+```go
+results[i].Value = backend.ItemSample{
+	Value:   xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "double"}),
+	Quality: xmlda.NewQuality(xmlda.QualityBadCommFailure, xmlda.LimitNone, 0),
+}
+```
+
+A sample that is left empty (the zero `xmlda.Value`) with a good or uncertain quality and no `E_` code is a
+mistake: the client gets a bad quality and the server logs it. `xmlda.NewNil` with a good quality is not
+caught: the client gets a good quality and no `Value`.
+
+## Reading
+
+`ReadRequestItem.MaxAge` is the oldest cached value the client accepts; zero asks for the most accurate one,
+that is from the device. The server also calls `Read` with a `MaxAge` of zero for polls, for the values of a
+`Subscribe` and to read back the values after a `Write`. A client's `ReqType` is not the backend's concern: the server converts what `Read`
+returns. An item whose name a client left out arrives with an empty `ItemName`; answer it as unknown.
+
+## Writing
+
+`Value` is always a value, but can be nil (`Value.IsNil`): the client wants the item to have none. A backend
+that has no such state answers `E_BADTYPE`. The server converts nothing on the way in; a backend that
+accepts several types uses `Value.ConvertTo` for the item's type:
+
+```go
+v, err := item.Value.ConvertTo(xmlda.TypeDouble)
+switch {
+case errors.Is(err, xmlda.ErrValueOutOfRange):
+	results[i].ResultID = xmlda.ErrRange
+case err != nil:
+	results[i].ResultID = xmlda.ErrBadType
+default:
+	err = writeDevice(ctx, item.Ref, v) // your function
+}
+```
+
+`go doc ./xmlda Value.ConvertTo` lists which conversions exist. Its strings are the same for every locale.
+
+If `Quality` or `Timestamp` is set, write value, quality and timestamp **together or not at all**: apply all
+three, or reject the item with `E_NOTSUPPORTED`. A write that is refused changes nothing, and a write does
+not change the item's type.
+
+A `WriteOutcome` reports what was stored where it differs: `Clamped` for a value limited to the item's range,
+and `Value`, `Quality`, `Timestamp`. Point them at copies, never at the live state of an item. For a client
+that asked for the values (`ReturnValuesOnReply`) the server uses them if all three are set; otherwise it
+calls `Read` for the written items (§3.4.1, p.52).
+
+## Browsing
+
+`Browse` returns the children of `Ref`, one level. A blank `ItemName` is the root. Apply `Filter`,
+`ElementNameFilter` and `VendorFilter`, and return at most `MaxElementsReturned` elements (zero: no limit).
+`ReturnAllProperties`, `PropertyNames` and `ReturnPropertyValues` say which properties each element is to
+have, as for `GetProperties`.
+
+- A `Ref` that is not part of the address space, or a filter or continuation point that cannot be used, is
+  an `error` with its code. An empty result means that the level exists and has nothing to show.
+- The server cuts off elements beyond `MaxElementsReturned` and drops the cursor, so a client cannot reach
+  them: apply the limit yourself and return a `ContinuationPoint`.
+- A `BrowseElement` with a nil `Ref` is a hint node without an item identity. Report `HasChildren: true` if
+  that is not cheap to find out.
+- `ContinuationPoint` is your own cursor; set `MoreElements` with it. The server sends it to the client in a
+  token that is signed and bound to the request's filters, so a changed or foreign token never reaches the
+  backend. It can still be **replayed**, and the address space can have changed: treat it as untrusted
+  input, and answer a cursor that no longer fits with `E_INVALIDCONTINUATIONPOINT`. The client can read it,
+  so put nothing secret into it.
+
+## Properties
+
+`GetProperties` answers several items. `All` asks for every property; otherwise `Names` lists those to
+return, standard names and vendor's, to be compared with `Property.QName()`. The server answers a name
+that is missing in the result with `E_INVALIDPID`. `IncludeValues` says whether `Property.Value` is needed;
+the property itself is returned either way.
+
+A `Property` has either a standard `ID`, such as `xmlda.PropDataType`, or a `Name` with a `Namespace` of
+your own. A vendor's property without a namespace is left out and logged (§3.1.10, p.39). `Result.ResultID`
+is about the item as a whole, `Property.ResultID` about one property.
+
+A backend that offers `highEU` and `lowEU` for an analog item enables deadbands for it, see below.
+
+## Subscriptions
+
+The server manages subscriptions. It reads the items with `Read` when a subscription is created, and then
+keeps them current in one of two ways.
+
+**Polling** (no `ChangeNotifier`): the server calls `Read` at each item's sampling rate and reports changes.
+A poll is bounded by `Config.PollTimeout`.
+
+**Push** (`ChangeNotifier`): `WatchItems` is called once per subscription with its items and returns a
+channel of `ChangeEvent`s. Close the channel when the context is done, or when the watch cannot go on; the
+server then polls. An error from `WatchItems` also leads to polling. The server reads the items again after
+the watch has started, so that nothing is lost in between.
+
+A `ChangeEvent` has the same meaning as a `Result` of `Read`: `Sample`, `ResultID`, `DiagnosticInfo`. With
+`Err` set it is a failure, whose code is `ResultID` if that is an `E_` code and `ErrorCodeFor(Err)`
+otherwise. Each event replaces the item's previous state, so an item recovers with an event that has a value
+and no code. The channel's sends are copies; only what `Err` points to must not change.
+
+`WatchRequest.RequestedSamplingRate` is the rate the client was promised and is never zero. **Keeping it is
+the backend's job**: the server does not thin events out to that rate. It does not report an event that
+changes nothing or stays within the deadband, and without `EnableBuffering` it keeps only the latest change
+until the next refresh.
+
+**Deadband** is a percentage of the item's engineering unit range, `highEU - lowEU` (§3.5.1, p.57). The
+server asks for those two properties of an item subscribed with a deadband, and for an item without both it
+reports every change. Deadbands need a `Backend.Properties` that answers within 2 s, or sooner if the
+request's deadline is near; if it does not, the server ignores all deadbands of that `Subscribe`.
+
+A refresh may ask to wait (`HoldTime`, `WaitTime`); the server shortens `WaitTime` so that both together stay
+within `Config.MaxPolledRefreshWait`.
+
+### Sampling rates
+
+The server cannot know how fast a device can be read. Implement `SamplingRateReviser` if it cannot serve any
+rate. `ReviseSamplingRates` gets one `RateRequest` per item and returns, in the same order, the rate it will
+achieve:
+
+- `RequestedSamplingRate` is what the client asked for, but no shorter than `Config.MinSamplingRate`.
+- **Zero** asks for the fastest practical rate (§2.5.3, p.15). Return the shortest interval at which
+  sampling the item makes sense. Expect it often: some clients send 0 when no rate was set.
+- `Default` says that the client named no rate, and the request holds the server's default.
+- A returned value of zero or less means no opinion. An error leaves all requested rates.
+- A returned rate shorter than `Config.MinSamplingRate` is raised to it.
+
+The client gets the returned rate as `RevisedSamplingRate`, with `S_UNSUPPORTEDRATE` if it had asked for a
+certain other one. Without a
+reviser, and for no opinion on a zero, the fastest rate is `Config.MinSamplingRate` (100 ms by default).
+
+## Vendor data types
+
+A value of a type outside OPC XML-DA and XML Schema (§2.7.1, p.24) is passed through, not interpreted. A
+backend can receive one in a `Write` (`Kind()` is `xmlda.KindUnknown`, `TypeName()` its name, `Raw()` a copy
+of its content), keep it, compare it with `Equal`, return it from `Read`, and put it into an array of
+`xsd:anyType`. `xmlda.NewNil` with its name says that there is none.
+
+**A backend cannot construct such a value with content**, change its content, or rebuild it after a restart
+from stored bytes. This is not supported in the first public beta. `xml.Unmarshal` into an `xmlda.Value`
+yields no value and no error, and `xml.Marshal` of one writes an empty element.
+
+## The conformance kit
+
+Package [`backend/backendtest`](../backend/backendtest/) checks an implementation against the rules on this
+page that a test can check.
+
+> **The kit writes to your backend.** It writes to the item that `Fixture.WritableItem` names: the value of
+> `Fixture.WriteValue`, also with a quality and timestamp, and a value of the **wrong type**. After a check
+> that wrote, it writes back the previous value, and the quality as far as the backend lets it. It cannot
+> restore everything, and nothing is restored if the test process is killed. Run it against a test instance,
+> or against items reserved for it, **never against setpoints of a live plant**. Give `WritableItem` a value
+> that can be written before the run.
+
+Call it from a test of your own package:
 
 ```go
 func TestConformance(t *testing.T) {
 	backendtest.Run(t, func(t *testing.T) backendtest.Fixture {
-		be := newMyBackend(t)
+		be := newTestBackend(t) // returns a backend.Backend
 		return backendtest.Fixture{
-			Backend:      be.AsBackend(),
-			ReadableItem: backend.ItemRef{ItemName: "Plant.Line1.Temp"},
-			UnknownItem:  backend.ItemRef{ItemName: "no.such.item"},
-			WritableItem: backend.ItemRef{ItemName: "Plant.Line1.Setpoint"},
+			Backend:      be,
+			ReadableItem: backend.ItemRef{ItemName: "Test/Temperature"},
+			UnknownItem:  backend.ItemRef{ItemName: "Test/NoSuchItem"},
+			WritableItem: backend.ItemRef{ItemName: "Test/Setpoint"},
 			WriteValue:   xmlda.NewFloat64(42),
 		}
 	})
 }
 ```
 
-It checks result length and order, that an unknown item is a per-item
-`ResultID` rather than a whole-operation error, that every returned
-`Value` can actually be encoded, that a continuation cursor is treated as
-untrusted input, that `WatchItems` closes its channel when its context is
-done, and more. Anything the fixture does not describe is skipped, so a
-backend implementing only `Status` and `Reader` is a supported shape.
-`examples/basic-server/memorybackend` runs the suite as a worked example.
-
-## The context you are given
-
-Every method receives a `context.Context`, and it is the request's — so
-values an HTTP middleware placed in it (an authenticated principal, a
-tenant, a trace) reach you. A subscription's polls and its `WatchItems`
-call carry the values of the `Subscribe` request that created it, but
-none of its cancellation or deadline: a subscription outlives the call
-that created it, and its lifetime is the manager's to end.
-
-**Honor cancellation.** The server bounds every backend call itself
-(`Config.BackendTimeout`), so a blocking call no longer wedges it — but
-the goroutine, and whatever it holds, stays alive with nobody waiting for
-the result. A backend that checks `ctx.Done()` releases its connection or
-transaction when the client has already gone.
-
-**Do not end the goroutine you are called on.** `runtime.Goexit`, which `testing.T.Fatal` uses, counts as a
-panic: the call has no result, and the client gets a fault.
-
-**Do not block indefinitely without checking `ctx`.** In poll mode this is
-sharper than it looks: `Config.MaxConcurrentPolls` (32 by default) bounds
-how many poll calls run at once across *all* subscriptions, so 32 stuck
-reads stop the refresh of every subscription on the server.
-
-## Who may change what
-
-**Do not change what you have returned or sent.** That goes for the elements of every slice (`[]Result[…]`,
-`BrowseResult.Elements`, `[]Property`, `SupportedLocaleIDs`, the rates of `ReviseSamplingRates`) and for what
-their pointers point to (`WriteOutcome.Value`/`Quality`/`Timestamp`, `BrowseElement.Ref`, `Property.Ref`). The
-server does not copy all of it and reads it after your method has returned. A mutex of yours does not help,
-since you have released it by then: this is a data race, and it can mix up values or end the process.
-
-```go
-// Wrong: the next Read, on another goroutine, overwrites what the server is still reading.
-b.results = b.results[:0]
-// Right: a new slice for each call.
-results := make([]backend.Result[backend.ItemSample], len(items))
+```sh
+go test -race -v -timeout 30m ./...
 ```
 
-You need not copy anything that never changes. The server does not modify what it gets, so a fixed list of
-properties, locales or elements can be returned every time. An `xmlda.Value` cannot be changed and can be shared
-freely; its constructors copy the slices they are given, so a receive buffer is yours again as soon as
-`xmlda.NewFloat64Array(buf)` has returned.
+The function is called once for each check. Only `ReadableItem` is required. `WritableItem` and `WriteValue`
+belong together. `BrowseRoot` is the level a Browse starts at, and `Cleanup` runs after the checks. A check
+that needs what the fixture does not describe is skipped.
 
-**What you are given is yours.** The slices of a request, and what their pointers point to, are made for this
-call. The server neither changes them nor reads their elements again, so you may keep and modify them, also after
-the call has been given up because of its timeout.
+A backend that passed an earlier conformance kit of this library may fail this one.
 
-## `Reader` — required
+**Cost and limits.** About nine checks write to `WritableItem`, and each takes about a second to see that the
+item keeps the value written back, or 5 to 6 seconds if its value changes by itself. With several calls of
+`Run` or a slow device, a run can exceed the 10 minutes that `go test` allows by default, so give a longer
+`-timeout`. No call is waited for longer than 30 seconds (a `Read` of several items: one second more for
+each further item), and a method that does not return is not judged further. A backend whose calls rightly
+take longer cannot be tested with the kit.
 
-```go
-Read(ctx context.Context, items []ReadRequestItem) ([]Result[ItemSample], error)
-```
+**A passing run is not a proof.** Read the `NOTE` lines of `go test -v`, run with `-race`, and read the
+section "What the suite cannot detect" in `go doc ./backend/backendtest`.
 
-- The returned slice must have **exactly one `Result` per requested item, in the same order** — the server
-  does not reorder or re-pair them.
-- A non-nil `error` return is interpreted as a **whole-operation** failure (a SOAP Fault) — use it only for
-  infrastructure problems (backend unreachable, context deadline exceeded), never for a single bad item.
-- Per-item conditions (unknown item, access denied, out of range, ...) go in that item's own
-  `Result.ResultID` — see [Error mapping](#error-mapping-mechanism) below.
-- `Reader` is also called by the subscription engine: once at `Subscribe` time (to validate items and seed
-  initial values) and, for poll-mode subscriptions, on every sampling tick.
-- `Value.IsNil()` (not the Go zero value) is how you signal "Bad quality, no last-known value at all" as
-  opposed to a stale-but-present value — set `Value` to `xmlda.NewNil(declaredType)` for the former.
+## An example
 
-### `ChangeNotifier` — optional enhancement of `Reader`
-
-```go
-WatchItems(ctx context.Context, items []WatchRequest) (<-chan ChangeEvent, error)
-```
-
-Detected via a type assertion (`reader.(backend.ChangeNotifier)`), the same idiom as `http.Flusher` off
-`http.ResponseWriter` — not a separate `Backend` field. If your `Reader` implements this, the subscription
-engine pushes changes through it instead of polling `Read` on a schedule. Implement it only if your data
-source can genuinely notify on change; a `Reader` without it is polled at
-`ItemParams.RequestedSamplingRate` (or `Config.DefaultSamplingRate` if the client requested "fastest
-practical"). See `examples/basic-server/memorybackend/backend.go` for a complete implementation (one drain
-goroutine per subscription, and one cleanup goroutine per `WatchItems` call — both bounded by `ctx` with no
-other exit path, which is the pattern to follow for your own implementation: **never start a goroutine here
-without a documented, ctx-bound way for it to stop**).
-
-## `Writer` — optional
-
-```go
-Write(ctx context.Context, items []WriteRequestItem) ([]Result[WriteOutcome], error)
-```
-
-If `WriteRequestItem.Quality` and/or `.Timestamp` are non-nil, you **must apply Value+Quality+Timestamp
-atomically**: accept all three, or reject the whole item with `xmlda.ErrNotSupported`. Partially applying
-them (e.g. writing the value but silently dropping the supplied quality) is a specification violation, not
-a graceful degradation.
-
-`WriteOutcome.Clamped` reports whether you clamped an out-of-range value to the item's valid range — a
-clamped write still counts as success, surfaced to the client as `S_CLAMP`, not an error.
-
-A nil `Writer`, or `server.Config.ReadOnly = true`, makes every `Write` item resolve to `E_ACCESS_DENIED`
-**without your backend being called at all** — the global read-only switch the specification itself
-recommends (§2.8).
-
-## `Browser` — optional
-
-```go
-Browse(ctx context.Context, req BrowseRequest) (BrowseResult, error)
-```
-
-`BrowseRequest.ContinuationPoint`/`BrowseResult.ContinuationPoint` are **your own private, opaque cursor** —
-never re-implement continuation-point *filter-consistency* validation yourself. Before your cursor reaches
-the wire the server wraps it as
-
-```
-<hex HMAC-SHA256>:<expiry unix seconds>:<your cursor>
-```
-
-where the MAC is keyed with a 32-byte random key generated per `server.Handler` and covers the expiry, the
-cursor, and a SHA-256 digest of the request's filter fields (`ItemName`/`ItemPath`/`Filter`/
-`ElementNameFilter`/`VendorFilter`/`ReturnAllProperties`/`ReturnPropertyValues`/`PropertyNames`). A continued
-call whose filters changed, whose token this process did not issue, or whose token has outlived
-`Config.ContinuationPointTTL` (default 10 minutes) is rejected with `E_INVALIDCONTINUATIONPOINT` before your
-`Browse` is even called (see `server/continuation.go`). You only ever see your own cursor half, exactly as
-you issued it.
-
-`MaxElementsReturned` is deliberately **not** part of the digest: a continuation point denotes a position in
-the result set, not a page size, so a client may legitimately change its page size between calls.
-
-**The MAC is an authenticity guarantee, not a validity one — keep validating the cursor.** It tells you the
-cursor is one *this* server process handed out, for *these* filters, recently. It does not tell you the
-cursor still makes sense: a token can be replayed any number of times inside its TTL, and your address space
-may have changed underneath it in the meantime. So if your cursor format could misbehave on unexpected input
-(an index or offset you would otherwise trust, a slice index, a key, a path), range-check and
-existence-check it on your side and return an error or an empty page rather than dereferencing it blindly.
-Because the key is per-process and never persisted, tokens also stop working across a restart or between
-instances — which is correct, since a cursor is only meaningful to the live backend that issued it, and
-clients must already handle `E_INVALIDCONTINUATIONPOINT` by restarting the browse.
-
-A `BrowseElement` with `Ref == nil` is a non-actionable "hint" node (`IsItem` true but no addressable
-identity) — set it only if your address space genuinely has such nodes; most backends never need to.
-
-## `PropertyReader` — optional
-
-```go
-GetProperties(ctx context.Context, reqs []PropertyRequest) ([]Result[[]Property], error)
-```
-
-The outer `Result.ResultID` is the per-**item** condition (e.g. `E_UNKNOWNITEMNAME` ⇒ no properties at
-all); each `Property.ResultID` is a per-**property** condition (e.g. `E_INVALIDPID` for one unrecognized
-property among several valid ones on an otherwise-known item). Use `xmlda.StandardPropertyName(id)` /
-the `xmlda.PropX` constants for the standard property IDs (1–8, 100–108); see
-[`docs/specification/type-mapping.md`](specification/type-mapping.md).
-
-## Error-mapping mechanism
-
-The two OPC XML-DA error channels are picked automatically by the *shape* of what your backend method
-returns — you never choose between them with conditional logic:
-
-- A **plain Go `error`** return from any backend method is always a whole-operation SOAP Fault (there is no
-  per-item slot for it). The server applies a deterministic default: `context.DeadlineExceeded` →
-  `E_TIMEDOUT`, anything else → `E_FAIL`.
-- A **`backend.Result[T].ResultID`** is always a per-item condition (there is no whole-operation slot it
-  could occupy) — set it directly to the `xmlda.ErrorCode` that matches the situation (`xmlda.ErrUnknownItemName`,
-  `xmlda.ErrReadOnly`, `xmlda.ErrRange`, ...).
-- If a whole-operation failure needs to be more specific than the `E_TIMEDOUT`/`E_FAIL` default (e.g.
-  "busy" or "access denied" at the whole-operation level), return `&backend.Error{Fault: backend.FaultBusy, Err: err}`
-  instead of a bare `error` — the server checks for this via `errors.As` before falling back to the default.
-
-See [`docs/specification/error-mapping.md`](specification/error-mapping.md) for the full standard-code table
-and [`docs/architecture/decisions/005-backend-error-mapping.md`](architecture/decisions/005-backend-error-mapping.md)
-for the rationale. Never return an error whose message you'd be uncomfortable showing a client verbatim —
-whole-operation fault text is always one of the fixed, spec-defined descriptions or a generic message; put
-anything more specific into your own logging instead.
-
-## A complete reference implementation
-
-`examples/basic-server/memorybackend/backend.go` implements every interface above (including
-`ChangeNotifier`) against a handful of in-memory items, and `examples/basic-server/e2e_test.go` exercises
-all of them through a real HTTP round trip. Reading both together is the fastest way to see this contract
-satisfied end to end.
+[`examples/basic-server/memorybackend`](../examples/basic-server/memorybackend/) implements all interfaces
+but `SamplingRateReviser`, and its tests run the conformance kit.
