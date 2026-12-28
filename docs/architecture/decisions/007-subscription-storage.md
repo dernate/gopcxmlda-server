@@ -11,7 +11,7 @@ check, and a periodic sweep for abandoned subscriptions (REQ-SUBSCRIPTION-013).
 ## Decision
 `map[Handle]*subState` guarded by one `sync.RWMutex` for map-level operations (insert/lookup/delete — held
 briefly; `RLock` for lookups), with each `subState` additionally guarded by its own `sync.Mutex` for that
-subscription's private mutable state. A background reaper (self-rescheduling, see ADR-008's timer idiom)
+subscription's private mutable state. A background reaper (self-rescheduling, see ADR-015)
 handles abandonment cleanup; lazy/on-demand checking alone is not used as the sole mechanism.
 
 ## Alternatives considered
@@ -28,5 +28,7 @@ handles abandonment cleanup; lazy/on-demand checking alone is not used as the so
 ## Consequences
 - Correctness and simple reasoning about atomic limit checks and `E_BUSY` win over micro-optimized
   concurrent-map throughput, appropriate at the expected scale; revisit only if profiling shows contention.
-- The reaper's `Config.ReapInterval`/`Config.ReapGraceMultiplier` are implementation defaults (ADR-011), not
+- Each item has a mutex of its own as well. The manager counts the subscribed items, so that
+  `MaxTotalSubscribedItems` is checked at insertion without a scan.
+- The reaper's `ReapInterval` and `ReapGraceMultiplier` are implementation defaults (ADR-020), not
   spec-mandated.

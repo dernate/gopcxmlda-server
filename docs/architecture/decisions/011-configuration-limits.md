@@ -1,7 +1,7 @@
 # ADR-011: Every numeric resource limit is an implementation default, never a spec mandate
 
 ## Status
-Accepted
+Superseded by ADR-020
 
 ## Context
 The OPC XML-DA 1.0 specification defines no numeric limits anywhere: no maximum item count per request or

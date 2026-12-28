@@ -13,8 +13,13 @@ against real wall-clock time would make tests slow and flaky (real sleeps propor
 A small `Clock`/`Timer` interface (`Now`, `After`, `NewTimer`, `AfterFunc`, `Sleep` / `Stop`, `Reset`, `C`),
 with `clock.Real` wrapping the stdlib directly (zero behavioral change, zero overhead) and
 `clock/clocktest.Fake` (a hand-rolled fake, kept in its own sub-package so production code never imports it)
-exposing `Advance(d)`/`Set(t)` for deterministic test control. Every Hold/Wait/PingRate/reaper computation in
-`subscription` goes through this interface exclusively.
+exposing `Advance(d)`/`Set(t)` for deterministic test control. Sampling, Hold/Wait, the ping rate and the
+reaper go through this interface.
+
+Some bounds are on real time, because they concern the process or the connection and not the protocol: the
+read and write deadlines of a connection, how long the server waits for a backend call of a request
+(`Config.BackendTimeout`), the deadline of a call's context, and the engine's waiting for a free poll slot and
+for engineering unit ranges.
 
 ## Alternatives considered
 - **No abstraction — call `time.*` directly, accept real-sleep tests**: rejected — directly conflicts with
@@ -25,7 +30,7 @@ exposing `Advance(d)`/`Set(t)` for deterministic test control. Every Hold/Wait/P
   chosen is intentionally close to that library's own, so adopting it later costs nothing if ever desired.
 
 ## Consequences
-- Subscription lifecycle tests advance virtual time explicitly and assert deterministically, with zero real
-  sleeps (see `docs/architecture/testing-strategy.md`, item 9).
+- Tests advance virtual time with the fake clock. Where a bound is on real time, they use `testing/synctest`
+  instead or as well (see [testing-strategy.md](../testing-strategy.md)).
 - An application embedding this library can inject its own fake clock via `server.Deps.Clock` for its own
   deterministic tests, using the same mechanism this library uses internally.

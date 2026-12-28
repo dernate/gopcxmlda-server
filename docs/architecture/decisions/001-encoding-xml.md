@@ -12,9 +12,10 @@ generic XML tree library (e.g. `etree`), XSD-driven code generation, or `encodin
 `Marshaler`/`Unmarshaler` implementations.
 
 ## Decision
-Use `encoding/xml` as the primary mechanism, with custom `MarshalXML`/`UnmarshalXML` on exactly the types
-that need it: `xmlda.Value`, `soap.Fault`, and any element carrying a QName-shaped attribute (`ItemProperty`,
-`ItemValue`/`SubscribeItemValue` for `ResultID`, `OPCError` for `ID`).
+Use `encoding/xml` as the primary mechanism, in `internal/wire` and `internal/soap`, with custom
+`MarshalXML`/`UnmarshalXML` on the types that need it: among them `wire.ValueElement`, which reads and writes
+an `xmlda.Value`, `soap.Fault`, and the elements with a QName-shaped attribute (`ItemProperty`, `ItemValue`,
+`SubscribeItemValue`, `OPCError`). `xmlda.Value` itself has no such methods (ADR-012).
 
 ## Alternatives considered
 - **Hand-built string concatenation** (reference client's approach): rejected — forfeits automatic escaping
@@ -22,8 +23,7 @@ that need it: `xmlda.Value`, `soap.Fault`, and any element carrying a QName-shap
   gets right by construction.
 - **Generic XML tree library**: rejected as the primary mechanism — would mean re-implementing struct-tag
   style typed mapping on top of it for no net benefit. Retained conceptually only for the narrow
-  `Value{Kind: KindUnknown}` passthrough case, and even there raw `innerxml` capture via `encoding/xml`
-  itself is sufficient — no separate library needed.
+  passthrough of values of other types (ADR-021), and even there `encoding/xml` itself is sufficient.
 - **XSD code generation**: rejected — the spec's XSD does not cleanly express the hierarchical-parameter
   override semantics (§3.1.1) or the Good/Bad/Uncertain value-presence rules (§3.1.5); those need
   hand-written Go regardless, so code-gen would only cover the easy portion of the problem.
@@ -31,7 +31,9 @@ that need it: `xmlda.Value`, `soap.Fault`, and any element carrying a QName-shap
 ## Consequences
 - Verified experimentally (small throwaway programs) that `encoding/xml` struct tags without an explicit
   namespace match by local name only, regardless of actual namespace/prefix — this is exploited directly for
-  namespace-independent operation dispatch (ADR-004).
+  operation dispatch whatever prefix a client uses (ADR-014).
 - `encoding/xml` does *not* resolve prefixes inside attribute *values*, and `UnmarshalXMLAttr` receives no
-  decoder — both addressed by ADR-004's prefix-table mechanism.
+  decoder — both addressed by the prefix table of ADR-014.
+- `encoding/xml` accepts documents that a strict parser refuses, both on input and as a check of the server's
+  own output; see ADR-014 and ADR-019.
 - No third-party XML dependency is introduced.

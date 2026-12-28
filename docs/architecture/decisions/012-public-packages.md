@@ -22,7 +22,10 @@ Everything else is below `internal/`:
 - `internal/wire`: the requests and responses of the 8 operations, and how values and qualities are read and
   written. A value is written as a `wire.ValueElement`; `xmlda.Value` has no methods for `encoding/xml`.
 - `internal/soap`, `internal/subscription`: as before, but not public.
-- `internal/lexical`, `internal/valuecheck`, `internal/quality`: what more than one of these packages needs.
+- `internal/lexical`, `internal/valuecheck`, `internal/quality`, `internal/element`, `internal/repeated`: what
+  more than one package needs.
+- `internal/capture`, `internal/schemacheck`, `internal/logtest`, `internal/layout`: for the tests of this
+  module (ADR-019).
 
 There is still no second set of structures that mirrors the first, which is what ADR-006 decided against:
 `server` works with the structures of `internal/wire`, and a backend never sees them.
