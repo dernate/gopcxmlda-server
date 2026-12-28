@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,15 +142,28 @@ func TestWrite_NothingIsLeftOutOfAValue(t *testing.T) {
 	t.Run("base64", func(t *testing.T) {
 		expectRefused(t, []string{typed("base64Binary", "AR=="), typed("base64Binary", "AQJ="), typed("base64Binary", "AQIDAR=="), typed("base64Binary", "\u00a0AQ==")})
 	})
-	t.Run("declaration", func(t *testing.T) {
-		expectRefused(t, []string{typed("int", "1<!x>2"), typed("opc:ArrayOfInt", "<!x><int>1</int>"), typed("string", "a<!DOCTYPE b>")})
-	})
 	t.Run("quality", func(t *testing.T) {
 		codes, got := writeValues(t, intValue+`<Quality QualityField="good">bad</Quality>`, intValue+`<Quality QualityField="good"> </Quality>`)
 		if codes[0] != "E_BADTYPE" || got[0] != nil || codes[1] != "" || got[1] == nil {
 			t.Errorf("results %q, the backend got %v", codes, got)
 		}
 	})
+}
+
+// TestWrite_ADeclarationInAValueRefusesTheRequest: not only the item, since the
+// document is not well-formed (TestMarkupDeclaration_IsRefused).
+func TestWrite_ADeclarationInAValueRefusesTheRequest(t *testing.T) {
+	for _, c := range []string{typed("int", "1<!x>2"), typed("opc:ArrayOfInt", "<!x><int>1</int>"), typed("string", "a<!DOCTYPE b>")} {
+		calls := &atomic.Int64{}
+		be := calledBackend{calls}
+		h := newTestHandler(t, backend.Backend{Status: be, Reader: be, Writer: be}, Config{}, nil)
+		items := `<Items ItemName="0">` + intValue + `</Items><Items ItemName="1">` + c + `</Items>`
+		body := strings.Replace(writeBody("false", "", items), "<Write ", `<Write xmlns:opc="`+xmlda.Namespace+`" `, 1)
+		resp := postSOAP(t, h, body)
+		if raw := readBody(t, resp); resp.StatusCode != http.StatusInternalServerError || calls.Load() != 0 {
+			t.Errorf("%s: status %d and %d backend calls, want 500 and none\n%s", c, resp.StatusCode, calls.Load(), raw)
+		}
+	}
 }
 
 // TestWrite_WhatDoesNotChangeAValue: these say nothing about the value, by the

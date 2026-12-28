@@ -109,8 +109,16 @@ var protocolNamespaces = map[string]bool{
 }
 
 // errDocumentType refuses a document type declaration: "A SOAP message MUST NOT
-// contain a Document Type Declaration" (SOAP 1.1 §3; SOAP 1.2 Part 1 §5).
+// contain a Document Type Declaration" (SOAP 1.1 §3), "The XML infoset of a SOAP
+// message MUST NOT contain a document type declaration information item" (SOAP
+// 1.2 Part 1 §5).
 var errDocumentType = errors.New("xmlda: a document type declaration (DOCTYPE) is not allowed in a SOAP message")
+
+// errMarkupDeclaration refuses every other "<!" construct that is no comment
+// and no CDATA section. Inside or behind the root element none is well-formed
+// (XML 1.0 §2.1, §2.8), and before it only a document type declaration is.
+// encoding/xml hands each out as an xml.Directive, wherever it stands.
+var errMarkupDeclaration = errors.New("xmlda: a markup declaration (<!…>) is not allowed in a SOAP message")
 
 func isDocumentType(d xml.Directive) bool {
 	const keyword = "DOCTYPE"
@@ -196,7 +204,11 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 	// request. This pass already visits every start element.
 	var path []openElement
 	var head documentHead
-	rootSeen, doctype := false, false
+	rootSeen := false
+	// declared is why a declaration before the root element refuses the
+	// document. The scan goes on to the root, whose namespace says in which
+	// SOAP version to answer.
+	var declared error
 	// tooLong is set once a namespace name exceeds the limit. From then on
 	// the scan only looks for the operation. In particular it does not
 	// compare attribute names any more, which takes time proportional to
@@ -218,21 +230,21 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 		if err != nil {
 			// Also of an entity that a declaration would have defined,
 			// which encoding/xml does not read.
-			if doctype {
-				return nil, head, errDocumentType
+			if declared != nil {
+				return nil, head, declared
 			}
 			return nil, head, fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
 		}
-		// A declaration stands before the root element or, ill-formed,
-		// after it. Before it, the scan goes on to the root, whose
-		// namespace says in which SOAP version to answer. Inside an element
-		// it is no declaration of the document; a value with one is refused
-		// as that item's.
-		if dir, ok := tok.(xml.Directive); ok && depth == 0 && isDocumentType(dir) {
+		if dir, ok := tok.(xml.Directive); ok {
 			if rootSeen {
-				return nil, head, errDocumentType
+				return nil, head, errMarkupDeclaration
 			}
-			doctype = true
+			if declared == nil {
+				declared = errMarkupDeclaration
+				if isDocumentType(dir) {
+					declared = errDocumentType
+				}
+			}
 		}
 		if pi, ok := tok.(xml.ProcInst); ok && strings.EqualFold(pi.Target, "xml") {
 			// normalizeDocument has removed the one that is allowed. This
@@ -275,8 +287,8 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			}
 			rootSeen = true
 			head.envNS, head.rootLocal = se.Name.Space, se.Name.Local
-			if doctype {
-				return nil, head, errDocumentType
+			if declared != nil {
+				return nil, head, declared
 			}
 		}
 		// A Header and a Body are those in the namespace of the Envelope
@@ -332,7 +344,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 		if err := checkUniqueAttrs(se); err != nil {
 			return nil, head, err
 		}
-		var declared []string
+		var prefixes []string
 		for _, a := range se.Attr {
 			prefix, ok := declaredPrefix(a.Name)
 			if !ok {
@@ -344,15 +356,15 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			b := prefixBinding{offset: d.InputOffset(), uri: a.Value, bound: true, noURI: isLongNoURI(a.Value)}
 			inScope[prefix] = append(inScope[prefix], b)
 			table.bindings[prefix] = append(table.bindings[prefix], b)
-			declared = append(declared, prefix)
+			prefixes = append(prefixes, prefix)
 		}
-		path = append(path, openElement{local: se.Name.Local, own: own, declared: declared})
+		path = append(path, openElement{local: se.Name.Local, own: own, declared: prefixes})
 	}
 	if tooLong != nil {
 		return nil, head, tooLong
 	}
-	if doctype {
-		return nil, head, errDocumentType
+	if declared != nil {
+		return nil, head, declared
 	}
 	if !rootSeen {
 		return nil, head, errors.New("xmlda: the document has no root element")

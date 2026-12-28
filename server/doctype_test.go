@@ -60,7 +60,6 @@ func TestDocumentTypeDeclaration_IsRefused(t *testing.T) {
 		"entity in attribute":  {`<!DOCTYPE Envelope [<!ENTITY e "EXPANDED">]>`, write("&e;", "v")},
 		"external entity used": {`<!DOCTYPE Envelope [<!ENTITY e SYSTEM "file://` + secret + `">]>`, write("h", "&e;")},
 		"parameter entity":     {`<!DOCTYPE Envelope [<!ENTITY % p SYSTEM "file://` + secret + `"> %p;]>`, plain},
-		"after the root":       {"", plain},
 	} {
 		for version, ns := range map[string]string{"1.1": soap.NS11, "1.2": soap.NS12} {
 			t.Run(name+"/"+version, func(t *testing.T) {
@@ -68,9 +67,6 @@ func TestDocumentTypeDeclaration_IsRefused(t *testing.T) {
 				be := calledBackend{calls}
 				h := newTestHandler(t, backend.Backend{Status: be, Reader: be, Writer: be}, Config{}, nil)
 				doc := `<?xml version="1.0"?>` + tc.doctype + `<e:Envelope xmlns:e="` + ns + `"><e:Body>` + tc.body + `</e:Body></e:Envelope>`
-				if name == "after the root" {
-					doc += `<!DOCTYPE Envelope>`
-				}
 				resp := doPostSOAP(h, doc)
 				raw := readBody(t, resp)
 				if resp.StatusCode != http.StatusInternalServerError {
@@ -88,5 +84,101 @@ func TestDocumentTypeDeclaration_IsRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestMarkupDeclaration_IsRefused: inside or after the root element no "<!"
+// construct but a comment and a CDATA section is well-formed (XML 1.0 §2.1,
+// §2.8), and before it only a document type declaration is. encoding/xml lets
+// them all pass, so wherever one stands the request is refused as a whole.
+func TestMarkupDeclaration_IsRefused(t *testing.T) {
+	const (
+		doctype = "a document type declaration (DOCTYPE) is not allowed in a SOAP message"
+		other   = "a markup declaration (&lt;!…&gt;) is not allowed in a SOAP message"
+	)
+	item := func(xsiType, value string) string {
+		return `<Items ItemName="A"><Value xsi:type="` + xsiType + `">` + value + `</Value></Items>`
+	}
+	plain := item("xsd:string", "v")
+	for name, tc := range map[string]struct {
+		// What stands at the places of a request; %s of the text is the fault.
+		prolog, inEnvelope, beforeOp, afterOp, items, trailer, want string
+	}{
+		"lower case before the root":                   {prolog: `<!doctype Envelope>`, want: doctype},
+		"blank before DOCTYPE":                         {prolog: `<! DOCTYPE Envelope>`, want: other},
+		"line end before DOCTYPE":                      {prolog: "<!\nDOCTYPE Envelope>", want: other},
+		"ENTITY before the root":                       {prolog: `<!ENTITY e "x">`, want: other},
+		"ELEMENT before the root":                      {prolog: `<!ELEMENT a ANY>`, want: other},
+		"DOCTYPE, then a syntax error before the root": {prolog: `<!DOCTYPE Envelope> <a b="&nosuch;">`, want: doctype},
+		"ENTITY, then a syntax error before the root":  {prolog: `<!ENTITY e "x"> <a b="&nosuch;">`, want: other},
+		"in the Envelope":                              {inEnvelope: `<!DOCTYPE Envelope>`, want: other},
+		"in the Body":                                  {beforeOp: `<!DOCTYPE Envelope>`, want: other},
+		"behind the operation":                         {afterOp: `<!ENTITY e "x">`, want: other},
+		"in the ItemList":                              {items: `<!DOCTYPE Envelope>` + plain, want: other},
+		"in a string value":                            {items: item("xsd:string", "a<!DOCTYPE b>"), want: other},
+		"in an anyType value":                          {items: item("xsd:anyType", `<x>a<!DOCTYPE y SYSTEM "file:///nosuch">b</x>`), want: other},
+		"directly in an anyType value":                 {items: item("xsd:anyType", `a<!x>b`), want: other},
+		"in a vendor value":                            {items: item("v:Struct", `<x><!DOCTYPE y></x>`), want: other},
+		"behind the root":                              {trailer: `<!DOCTYPE Envelope>`, want: other},
+	} {
+		for version, ns := range map[string]string{"1.1": soap.NS11, "1.2": soap.NS12} {
+			t.Run(name+"/"+version, func(t *testing.T) {
+				items := tc.items
+				if items == "" {
+					items = plain
+				}
+				calls := &atomic.Int64{}
+				be := calledBackend{calls}
+				h := newTestHandler(t, backend.Backend{Status: be, Reader: be, Writer: be}, Config{}, nil)
+				resp := doPostSOAP(h, tc.prolog+`<e:Envelope xmlns:e="`+ns+`">`+tc.inEnvelope+`<e:Body>`+tc.beforeOp+
+					`<Write xmlns="`+xmlda.Namespace+`" xmlns:v="urn:v" xmlns:xsd="`+xmlda.XSDNamespace+`" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><ItemList>`+
+					items+`</ItemList></Write>`+tc.afterOp+`</e:Body></e:Envelope>`+tc.trailer)
+				raw := readBody(t, resp)
+				// A fault before the root element is read is one of SOAP 1.1.
+				if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(raw, tc.want) {
+					t.Errorf("status %d, want 500 and %q\n%s", resp.StatusCode, tc.want, raw)
+				}
+				if !strings.Contains(name, "syntax error") {
+					code := map[string]string{"1.1": "Client<", "1.2": "Sender<"}[version]
+					if !strings.Contains(raw, ns) || !strings.Contains(raw, code) {
+						t.Errorf("want a SOAP %s fault of the sender:\n%s", version, raw)
+					}
+				}
+				if n := calls.Load(); n != 0 {
+					t.Errorf("%d backend calls for a refused request", n)
+				}
+			})
+		}
+	}
+}
+
+// TestMarkupDeclaration_LookalikesPass: "<!DOCTYPE" is only text in a CDATA
+// section, in a comment, in a processing instruction and written as escaped
+// characters.
+func TestMarkupDeclaration_LookalikesPass(t *testing.T) {
+	const lookalike = `<!DOCTYPE x [<!ENTITY y "z">]>`
+	escaped := "&lt;!DOCTYPE x [&lt;!ENTITY y \"z\">]>"
+	codes, got := writeValues(t,
+		typed("string", "<![CDATA["+lookalike+"]]>"),
+		typed("string", escaped),
+		typed("string", "a<!-- "+lookalike+" -->b"),
+		typed("string", "a<?x "+lookalike+"?>b"),
+		`<!-- `+lookalike+` --><![CDATA[`+lookalike+`]]>`+typed("string", "c"),
+		typed("anyType", "<x><![CDATA["+lookalike+"]]><!-- "+lookalike+" --></x>"),
+	)
+	for i, want := range []string{lookalike, lookalike, "ab", "ab", "c"} {
+		if codes[i] != "" || got[i] == nil || !got[i].Equal(xmlda.NewString(want)) {
+			t.Errorf("item %d: result %q, value %v, want %q", i, codes[i], got[i], want)
+		}
+	}
+	if codes[5] != "" || got[5] == nil {
+		t.Errorf("anyType: result %q, value %v", codes[5], got[5])
+	}
+	be := calledBackend{&atomic.Int64{}}
+	h := newTestHandler(t, backend.Backend{Status: be, Reader: be}, Config{}, nil)
+	resp := doPostSOAP(h, `<?xml version="1.0"?><!-- `+lookalike+` --><e:Envelope xmlns:e="`+soap.NS11+`"><!-- `+lookalike+
+		` --><e:Body><Read xmlns="`+xmlda.Namespace+`"><ItemList><Items ItemName="A" ClientItemHandle="&lt;!DOCTYPE"/></ItemList></Read></e:Body></e:Envelope><!-- <!x> -->`)
+	if raw := readBody(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(raw, `ClientItemHandle="&lt;!DOCTYPE"`) {
+		t.Errorf("status %d\n%s", resp.StatusCode, raw)
 	}
 }

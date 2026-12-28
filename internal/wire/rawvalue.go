@@ -287,7 +287,9 @@ func writeUnknown(e *xml.Encoder, start xml.StartElement, v *xmlda.Value) error 
 // Only elements and text are relayed. An xml.Directive or xml.ProcInst
 // from the stored content would end up in the middle of a response, where
 // it is not allowed or not expected, with no error to signal it. Comments
-// are dropped because they carry no value.
+// are dropped because they carry no value. A request with a markup declaration
+// is refused as a whole, and no backend can make a RawValue, so this is where
+// it is guaranteed that no reply holds one.
 func writeRawInnerXML(e *xml.Encoder, raw []byte) error {
 	if !lexical.HasMarkup(raw) && xmlda.ValidText(string(raw)) {
 		return e.EncodeToken(xml.CharData(raw)) // what the loop does, ten times as fast
