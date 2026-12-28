@@ -100,13 +100,23 @@ func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.Writ
 		if !had.Timestamp.IsZero() {
 			stamp = &had.Timestamp
 		}
-		write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Timestamp: stamp})
+		send := stamp
+		write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Timestamp: send})
 		if refused != "" && stamp != nil {
 			write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
 		}
 		var restored bool
 		if refused == "" {
 			restored = settles(value)
+			// A backend may drop a Write that is stamped earlier than the item,
+			// and report success. Without the time, then.
+			if stamp != nil && !(restored && both(now)) {
+				send = nil
+				write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
+				if refused == "" {
+					restored = settles(value)
+				}
+			}
 		} else {
 			// Nothing to wait for.
 			var readable bool
@@ -115,7 +125,7 @@ func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.Writ
 		}
 		if restored && !both(now) {
 			// A backend that cannot write a quality refuses this as a whole.
-			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: stamp})
+			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: send})
 			settles(both)
 		}
 		switch {
