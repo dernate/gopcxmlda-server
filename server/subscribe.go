@@ -373,7 +373,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		}
 		iv := values.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
 			itemRes.DiagnosticInfo, req.Options)
-		if !haveSample && resultID.IsSuccess() {
+		if !haveSample && iv.ResultID.IsSuccess() {
 			// The entry has no value because none was asked for, not
 			// because the item has none: an S_ code leaves it healthy
 			// (§2.6), and buildItemValue's "bad" for a missing sample would

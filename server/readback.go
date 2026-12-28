@@ -97,6 +97,7 @@ func (h *Handler) readBack(ctx context.Context, reqs []backend.ReadRequestItem) 
 	failed := 0
 	var first xmlda.ErrorCode
 	for i, res := range checkedResults(h, "Write", results, len(reqs)) {
+		res.ResultID, _ = h.sendableCode("item ResultID", reqs[i].Ref.ItemName, res.ResultID)
 		if hasUsableValue(res.ResultID) {
 			values[i] = writtenValue{sample: res.Value, have: true, code: res.ResultID}
 			continue

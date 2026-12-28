@@ -197,12 +197,12 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 func (h *Handler) toItemProperty(values *replyValues, p backend.Property, includeValues bool) wire.ItemProperty {
 	h.noteCode(p.ResultID)
 	name := p.QName()
+	p.ResultID, _ = h.sendableCode("property ResultID", name.Local, p.ResultID)
 	ip := wire.ItemProperty{
 		Name:        name,
 		Description: p.Description,
 		ResultID:    p.ResultID,
 	}
-	h.logAlteredCode("property ResultID", name.Local, p.ResultID)
 	h.logAlteredText("property Description", name.Local, p.Description)
 	if p.Ref != nil {
 		ip.ItemName = p.Ref.ItemName

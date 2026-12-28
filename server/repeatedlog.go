@@ -2,6 +2,8 @@ package server
 
 import (
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
@@ -43,11 +45,38 @@ func (h *Handler) logAlteredText(field, subject, text string) {
 		"(see xmlda.ValidText)", "field", field, "of", quotedName(subject), "bytes", len(text))
 }
 
-// logAlteredCode is logAlteredText for a result code, which is a qualified
-// name.
-func (h *Handler) logAlteredCode(field, subject string, code xmlda.ErrorCode) {
-	h.logAlteredText(field, subject, code.Local)
-	h.logAlteredText(field, subject, code.Space)
+// impossibleCode is for the DiagnosticInfo of an item whose code was replaced
+// by sendableCode.
+const impossibleCode = "the server's result code for the item cannot be represented"
+
+// sendableCode returns the result code to send for code, which comes from the
+// backend or the application: E_FAIL, which is logged, if code cannot be a
+// qualified name in a reply, and else code itself. replaced tells the two apart.
+//
+// A namespace with U+FFFD in it is none that a strict parser accepts, and a name
+// with a blank no xs:QName, and either costs all the other items their reply
+// too. In the name U+FFFD is possible, so there it is as in logAlteredText.
+//
+// field and subject are those of logAlteredText.
+func (h *Handler) sendableCode(field, subject string, code xmlda.ErrorCode) (sendable xmlda.ErrorCode, replaced bool) {
+	if code.IsZero() {
+		return code, false
+	}
+	sent := strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !xmlda.ValidText(string(r)) {
+			return '_' // for U+FFFD, which CheckEncodable does not take for part of a name
+		}
+		return r
+	}, code.Local)
+	if xmlda.ValidText(code.Space) && code.Space != "http://www.w3.org/2000/xmlns/" &&
+		xmlda.NewQNameValue(xmlda.QName{Local: sent}).CheckEncodable() == nil {
+		h.logAlteredText(field, subject, code.Local)
+		return code, false
+	}
+	h.logItemProblem(h.log.Error, "code: "+field, subject, "a result code of the backend is not possible in XML; reporting E_FAIL instead, "+
+		"or for an item that was written none", "field", field, "of", quotedName(subject),
+		"namespace", quotedName(code.Space), "name", quotedName(code.Local))
+	return xmlda.ErrFail, true
 }
 
 // logDoubtfulCharset tells the operator about a client whose Content-Type
