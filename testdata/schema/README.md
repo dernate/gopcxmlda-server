@@ -12,7 +12,7 @@ Used by the tests and by CI to validate the server's responses
 | `W3C-SOFTWARE-LICENSE.txt` | The text of <http://www.w3.org/Consortium/Legal/copyright-software-19980720> | The words are; the page was HTML | It is the notice itself |
 | `soap12-strict.xsd` | Written for this repository: redefines the Body of `soap12-envelope.xsd` to be a Fault or an element of `opcxmlda.xsd` | Not a copy | LICENSE of this repository |
 | `xml-lang.xsd` | Written for this repository: declares `xml:lang`, the one attribute that `soap12-envelope.xsd` needs from the W3C's `xml.xsd`. That file is not here | Not a copy | LICENSE of this repository |
-| `selftest/*.xml` | Written for this repository: valid and invalid documents that show that the validation works | Not copies | LICENSE of this repository |
+| `selftest/*.xml` | Written for this repository: valid and invalid documents, and ones the schema permits that are no reply, that show that the validation works | Not copies | LICENSE of this repository |
 
 ## Terms of the OPC XML-DA Specification
 
