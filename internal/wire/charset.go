@@ -44,7 +44,9 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 // maxSize bounds the size of the result, which can be up to three times that
 // of raw; zero or less disables the check.
 //
-// use tells what charset did, also next to an error.
+// use tells what charset did, also next to an error, and whether raw has bytes
+// that are not legal in its encoding. The document is converted all the same,
+// for the SOAP version to answer in; the caller has to refuse it then.
 func normalizeDocument(raw []byte, charset string, maxSize int64) (doc []byte, use charsetUse, err error) {
 	// The byte-order mark, or the bytes themselves, already settle the
 	// encoding in these two cases. The label is then redundant — and in a
@@ -52,7 +54,11 @@ func normalizeDocument(raw []byte, charset string, maxSize int64) (doc []byte, u
 	knownEncoding := false
 	switch {
 	case looksLikeUTF16(raw):
-		raw, knownEncoding = decodeUTF16(raw, guessUTF16Endianness(raw)), true
+		bigEndian := guessUTF16Endianness(raw)
+		if !isUTF16(raw, bigEndian) {
+			use.invalid = "UTF-16"
+		}
+		raw, knownEncoding = decodeUTF16(raw, bigEndian), true
 	case bytes.HasPrefix(raw, utf8BOM):
 		raw, knownEncoding = raw[len(utf8BOM):], true
 	}
@@ -75,6 +81,11 @@ func normalizeDocument(raw []byte, charset string, maxSize int64) (doc []byte, u
 	if label != "" && !knownEncoding {
 		if strings.HasPrefix(normalizeCharsetLabel(label), "utf16") {
 			return nil, use, fmt.Errorf("xmlda: the document declares encoding %q but is not encoded in it", label)
+		}
+		// US-ASCII ends at 0x7F; the others decoded here have a character for
+		// every byte.
+		if normalizeCharsetLabel(label) == "usascii" && bytes.IndexFunc(raw, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			use.invalid = "US-ASCII"
 		}
 		r, err := newCharsetReader(label, bytes.NewReader(raw))
 		if err != nil {
@@ -104,6 +115,9 @@ type charsetUse struct {
 	// ever is by accident, or it has control characters now (U+0080 to
 	// U+009F), which no text contains.
 	doubtful bool
+	// invalid names the encoding of a document that has bytes which are not
+	// legal in it, so that the conversion is not exact; "" otherwise.
+	invalid string
 }
 
 // explain adds to err, which reading the document led to, how it was read.
@@ -268,6 +282,27 @@ func guessUTF16Endianness(raw []byte) bool {
 		}
 	}
 	return true
+}
+
+// isUTF16 reports whether raw is UTF-16: two bytes each, and every surrogate
+// one of a pair. decodeUTF16 puts U+FFFD for another and drops an odd byte.
+func isUTF16(raw []byte, bigEndian bool) bool {
+	if len(raw)%2 != 0 {
+		return false
+	}
+	msb := 0 // where in a unit its more significant byte is
+	if !bigEndian {
+		msb = 1
+	}
+	high := false // the unit before was a high surrogate
+	for i := 0; i < len(raw); i += 2 {
+		b := raw[i+msb]
+		if isLow := b >= 0xDC && b <= 0xDF; isLow != high {
+			return false
+		}
+		high = b >= 0xD8 && b <= 0xDB
+	}
+	return !high
 }
 
 // decodeUTF16 transcodes raw to UTF-8, dropping a leading BOM. An odd

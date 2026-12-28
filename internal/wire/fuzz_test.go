@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
@@ -208,6 +210,19 @@ func FuzzCharset(f *testing.F) {
 	f.Add([]byte("\xff\xfe<\x00a\x00/\x00>\x00"), "")
 	f.Add([]byte("\xfe\xff\x00<\x00a\x00/\x00>"), "iso-8859-1")
 	f.Add([]byte("<\x00a\x00>\x00\x00\xd8<\x00/\x00a\x00>\x00"), "")
+	// UTF-16 with surrogates that are not paired, an odd byte, a pair and
+	// U+FFFD; US-ASCII with a byte that it does not have.
+	for _, units := range [][]uint16{{0xd800}, {0xdc00}, {0xd800, 'x'}, {0xdc00, 0xd800}, {0xd83d, 0xde00, 0xfffd}} {
+		doc := slices.Concat(utf16Units("\ufeff<a>"), units, utf16Units("</a>"))
+		var le, be []byte
+		for _, u := range doc {
+			le, be = binary.LittleEndian.AppendUint16(le, u), binary.BigEndian.AppendUint16(be, u)
+		}
+		for _, b := range [][]byte{le, be, le[2:], be[2:], append(slices.Clone(le), 'x')} {
+			f.Add(b, "")
+		}
+	}
+	f.Add([]byte(`<?xml version="1.0" encoding="US-ASCII"?><a>`+"\x80</a>"), "")
 	f.Fuzz(func(t *testing.T, raw []byte, charset string) {
 		doc, _, err := normalizeDocument(raw, charset, fuzzLimits.MaxSize)
 		if err != nil {
@@ -223,6 +238,7 @@ func FuzzCharset(f *testing.F) {
 		if !utf8.Valid(d.raw) {
 			t.Fatalf("accepted, but not UTF-8: %q", d.raw)
 		}
+		checkExact(t, raw, d.raw)
 		if length, label, err := readXMLDeclaration(d.raw); err == nil && (length > 0 || label != "") {
 			t.Fatalf("an XML declaration is left: %q", d.raw)
 		}
@@ -535,4 +551,62 @@ func FuzzQNameScope(f *testing.F) {
 			t.Fatalf("resolved to %+v, want %+v:\n%s", got, want, doc)
 		}
 	})
+}
+
+// checkExact fails unless doc is what raw says in its encoding, with nothing
+// replaced and nothing left out: written in that encoding again it is the end of
+// raw, and what stands before it is a byte-order mark and an XML declaration.
+func checkExact(t *testing.T, raw, doc []byte) {
+	t.Helper()
+	declarationOnly := func(before []byte) bool {
+		s := string(before)
+		return s == "" || strings.HasPrefix(s, "<?xml") && strings.HasSuffix(s, "?>")
+	}
+	if looksLikeUTF16(raw) {
+		var order binary.AppendByteOrder = binary.LittleEndian
+		if guessUTF16Endianness(raw) {
+			order = binary.BigEndian
+		}
+		var wide []byte
+		for _, u := range utf16.Encode([]rune(string(doc))) {
+			wide = order.AppendUint16(wide, u)
+		}
+		before, ok := bytes.CutSuffix(raw, wide)
+		var narrow []byte
+		for i := 0; i+1 < len(before); i += 2 {
+			if u := order.(binary.ByteOrder).Uint16(before[i:]); u != 0xfeff {
+				narrow = utf8.AppendRune(narrow, rune(u))
+			}
+		}
+		if !ok || len(before)%2 != 0 || !declarationOnly(narrow) {
+			t.Fatalf("not what the UTF-16 document %q says: %q", raw, doc)
+		}
+		return
+	}
+	bare := bytes.TrimPrefix(raw, utf8BOM)
+	if before, ok := bytes.CutSuffix(bare, doc); ok && declarationOnly(before) {
+		return
+	}
+	// The single-byte encodings, of which US-ASCII has no byte above 0x7F.
+	if _, label, err := readXMLDeclaration(bare); err == nil && normalizeCharsetLabel(label) == "usascii" &&
+		bytes.IndexFunc(bare, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+		t.Fatalf("accepted, but not US-ASCII: %q", raw)
+	}
+	for _, table := range []*[32]rune{nil, &windows1252} {
+		bytesOf := map[rune]byte{}
+		for i := range 256 {
+			r, _ := utf8.DecodeRune(decodeSingleByte([]byte{byte(i)}, table))
+			bytesOf[r] = byte(i)
+		}
+		var single []byte
+		ok := true
+		for _, r := range string(doc) {
+			b, known := bytesOf[r]
+			single, ok = append(single, b), ok && known
+		}
+		if before, cut := bytes.CutSuffix(bare, single); ok && cut && declarationOnly(before) {
+			return
+		}
+	}
+	t.Fatalf("not what the document %q says: %q", raw, doc)
 }

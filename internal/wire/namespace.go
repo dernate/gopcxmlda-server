@@ -836,7 +836,12 @@ func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (
 	// encoding/xml looks at the encoding of character data and names only, not
 	// at that of comments and processing instructions. After the scan, which
 	// says in which SOAP version to answer.
-	if err == nil && !utf8.Valid(raw) {
+	// A conversion that was not exact is refused here too.
+	switch {
+	case err != nil:
+	case use.invalid != "":
+		err = fmt.Errorf("xmlda: the document is not valid %s", use.invalid)
+	case !utf8.Valid(raw):
 		err = errNotUTF8
 	}
 	if err != nil {
