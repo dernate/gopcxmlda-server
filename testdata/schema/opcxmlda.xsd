@@ -17,8 +17,9 @@
      <xs:schema> itself.
   2. ItemValue's <Value> and ArrayOfAnyType's <anyType> elements are
      declared without a type in the WSDL, which in XSD means anyType — kept
-     as-is, so a Value's xsi:type is not checked by the schema (the Go test
-     checkValueTypes checks it instead).
+     as-is. A validator nevertheless checks a Value against the type that
+     its xsi:type names, and refuses one that is not declared, such as a
+     vendor's. The Go test checkValueTypes looks at xsi:type without one.
   3. SubscriptionPolledRefresh's WaitTime attribute: see the comment at
      its declaration. The published WSDL is not schema-valid there.
 -->
