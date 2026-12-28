@@ -165,7 +165,7 @@ func TestHandleWrite_CompleteOutcomeNeedsNoRead(t *testing.T) {
 // write it is told has failed. If the write took effect and only its value
 // cannot be shown, that is what the reply has to say.
 func TestHandleWrite_ReadBackProblemIsNotAWriteFailure(t *testing.T) {
-	bad := xmlda.NewDuration("secret-garbage")
+	bad := duration("secret-garbage")
 	cases := map[string]struct {
 		read   funcReader
 		reason string

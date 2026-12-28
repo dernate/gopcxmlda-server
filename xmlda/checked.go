@@ -24,8 +24,9 @@ import (
 //     mark without it.
 //   - Nobody can change a Value: its fields are not exported, and the
 //     constructors and accessors copy what they are given and hand out. Copying
-//     a marked value copies its content too. The one function that changes a
-//     value in place, valuecheck.SetRaw, replaces it together with its mark.
+//     a marked value copies its content too. The functions that change
+//     a value in place, valuecheck.SetRaw and SetDuration, replace it together
+//     with its mark.
 //   - The exception are the bytes of RawValue.InnerXML, which Raw hands out
 //     without a copy. The mark therefore has a hash of them, taken before the
 //     check, and holds only as long as they have it. The hash is seeded at
@@ -87,6 +88,7 @@ func init() {
 		r := raw.(RawValue)
 		*value.(*Value) = Value{kind: KindUnknown, typeName: r.TypeName, raw: r}
 	}
+	valuecheck.SetDuration = func(value any, literal string) { *value.(*Value) = durationValue(literal) }
 	valuecheck.AllowLongNamespace = func(value any) { value.(*Value).longNamespaceOK = true }
 }
 

@@ -51,9 +51,9 @@ var otherBuiltInTypes = map[string]func(literal string) bool{
 // the protocol's, does not have its content.
 //
 // Most constructors cannot go wrong, but some take what only the caller
-// can get right: NewString (see ValidText), NewDuration, NewDecimalValue (Decimal is a string type
-// anyone can convert to), NewQNameValue, NewQualityValue, NewNil, and the
-// date types for years XML Schema does not have. A response is one
+// can get right: NewString (see ValidText), NewDecimalValue (Decimal is a
+// string type anyone can convert to), NewQNameValue, NewQualityValue, NewNil,
+// and the date types for years XML Schema does not have. A response is one
 // document, so a value like that has to be found before encoding starts:
 // afterwards it costs all the other items their response too. The server
 // package makes this check for every value a backend returns.

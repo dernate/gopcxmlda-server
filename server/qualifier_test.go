@@ -24,7 +24,7 @@ func TestQualifiedTypes(t *testing.T) {
 			`"xsd:time">10:00:00Z<`, `"xsd:dateTime">1899-12-30T10:00:00Z<`},
 		{xmlda.NewDate(time.Date(2026, 3, 14, 0, 0, 0, 0, xmlda.NoTimezone)), ` ValueTypeQualifier="xsd:date"`,
 			`"xsd:date">2026-03-14<`, `"xsd:dateTime">2026-03-14T00:00:00<`},
-		{xmlda.NewDuration("P1D"), ` ValueTypeQualifier="xsd:duration"`,
+		{duration("P1D"), ` ValueTypeQualifier="xsd:duration"`,
 			`"xsd:duration">P1D<`, `"xsd:string">P1D<`},
 	} {
 		for _, form := range [][2]string{{tc.attr, tc.sent}, {"", tc.direct}} {

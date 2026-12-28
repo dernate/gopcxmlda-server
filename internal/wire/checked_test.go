@@ -129,7 +129,7 @@ func elementsOfAny(t *testing.T, v xmlda.Value) []xmlda.Value {
 func TestLongLiteralsAreReadOnce(t *testing.T) {
 	digits := strings.Repeat("1", 1<<16)
 	for _, v := range []xmlda.Value{
-		xmlda.NewString(digits), xmlda.NewDecimalValue(xmlda.Decimal(digits)), xmlda.NewDuration("P" + digits + "D"), xmlda.NewQNameValue(xmlda.QName{Space: "urn:a", Local: "a" + digits}),
+		xmlda.NewString(digits), xmlda.NewDecimalValue(xmlda.Decimal(digits)), duration("P" + digits + "D"), xmlda.NewQNameValue(xmlda.QName{Space: "urn:a", Local: "a" + digits}),
 		xmlda.NewBytes([]byte(digits)), xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits, ""})), xmlda.NewArrayValue(xmlda.NewInt32Array(make([]int32, 1000))),
 		xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewInt8(1), xmlda.NewString(digits)})), xmlda.NewBool(true), xmlda.NewInt32(1),
 		decoded(t, "xsd:gYear", digits), decoded(t, "xsd:token", digits+"&amp;<!-- -->"), decoded(t, "opc:ArrayOfString", "<opc:string/>"),

@@ -104,16 +104,15 @@ func TestHandleSubscribe_EncodeFailureLeavesNoOrphan(t *testing.T) {
 
 // unencodableReader hands back a Value that is well-formed as far as the
 // type system is concerned — it has a declared type — but whose literal
-// the encoder rejects. xmlda.NewDuration takes the ISO 8601 lexical form
-// verbatim and does not validate it, so this is a mistake a real backend
-// can make.
+// the encoder rejects. A real backend can make that mistake with a
+// xmlda.Decimal, for example, which need not come from NewDecimal.
 type unencodableReader struct{}
 
 func (unencodableReader) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
 	out := make([]backend.Result[backend.ItemSample], len(items))
 	for i := range out {
 		out[i] = backend.Result[backend.ItemSample]{
-			Value: backend.ItemSample{Value: xmlda.NewDuration("not-a-duration"), Timestamp: time.Unix(0, 0).UTC()},
+			Value: backend.ItemSample{Value: duration("not-a-duration"), Timestamp: time.Unix(0, 0).UTC()},
 		}
 	}
 	return out, nil

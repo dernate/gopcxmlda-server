@@ -536,10 +536,11 @@ func applyValueTypeQualifier(v *ValueElement, qn xmlda.QName) error {
 		if err != nil {
 			return fmt.Errorf("xmlda: ValueTypeQualifier %s on a value that holds no literal", qn)
 		}
-		if !xmlda.ValidDuration(lit) {
+		d, err := xmlda.NewDuration(lit)
+		if err != nil {
 			return fmt.Errorf("xmlda: ValueTypeQualifier %s, but %q is not a valid xsd:duration literal", qn, lit)
 		}
-		v.Value = xmlda.NewDuration(lit)
+		v.Value = d
 	}
 	return nil
 }

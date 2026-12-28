@@ -409,7 +409,7 @@ func stringTo(s string, t ScalarType) (Value, error) {
 		}
 		return NewDecimalValue(d), nil
 	case TypeDuration:
-		out = NewDuration(s)
+		out = durationValue(s) // checked below
 	case TypeDateTime:
 		form, parse, construct = lexical.DateTimeForm, lexical.ParseDateTime, NewDateTime
 	case TypeTime:

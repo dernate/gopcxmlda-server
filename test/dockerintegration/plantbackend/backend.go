@@ -147,7 +147,11 @@ func New() *Backend {
 		xmlda.NewDate(time.Date(2026, 3, 14, 0, 0, 0, 0, xmlda.NoTimezone)), true, "Writable date without a timezone.")
 	b.addItem("Plant/BuildingB/Tank1/CommissionedOn",
 		xmlda.NewDate(time.Date(2020, 7, 1, 0, 0, 0, 0, time.UTC)), true, "Writable date in UTC.")
-	b.addItem("Plant/BuildingB/Tank1/CycleTime", xmlda.NewDuration("PT1H30M"), true, "Writable duration.")
+	cycle, err := xmlda.NewDuration("PT1H30M")
+	if err != nil {
+		panic(err) // not with this literal
+	}
+	b.addItem("Plant/BuildingB/Tank1/CycleTime", cycle, true, "Writable duration.")
 
 	b.wg.Go(func() { b.simulate(ctx) })
 	return b

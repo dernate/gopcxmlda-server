@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -319,7 +320,7 @@ func TestUnderstoodValues_MakeValidReplies(t *testing.T) {
 		"strings with nil": xmlda.NewArrayValue(xmlda.NewNullableStringArray([]*string{nil, new(string)})),
 	}
 	for _, d := range literals["duration"] {
-		build["duration "+d] = xmlda.NewDuration(d)
+		build["duration "+d] = duration(d)
 	}
 	for name, at := range times {
 		build["dateTime "+name], build["time "+name], build["date "+name] = xmlda.NewDateTime(at), xmlda.NewTime(at), xmlda.NewDate(at)
@@ -351,4 +352,12 @@ func TestUnderstoodValues_MakeValidReplies(t *testing.T) {
 	}
 	t.Logf("%d replies from %d accepted literals and arrays and %d values of %d that were built",
 		len(docs), len(docs)/2-accepted["built"], accepted["built"], len(build))
+}
+
+// duration is a value with a literal that need not be one, which
+// xmlda.NewDuration refuses.
+func duration(literal string) xmlda.Value {
+	var v xmlda.Value
+	valuecheck.SetDuration(&v, literal)
+	return v
 }

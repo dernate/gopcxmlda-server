@@ -169,7 +169,7 @@ func TestValueCost_IsBoundedByTheReply(t *testing.T) {
 		fault   bool // or else no item has a value
 	}{
 		"string":     {value: xmlda.NewString(digits), fault: true},
-		"duration":   {value: xmlda.NewDuration("P" + digits + "1Y"), fault: true},
+		"duration":   {value: duration("P" + digits + "1Y"), fault: true},
 		"decimal":    {value: xmlda.NewDecimalValue(xmlda.Decimal(digits)), fault: true},
 		"gYear":      {value: decodedValue(t, "xsd:gYear", digits), fault: true},
 		"hexBinary":  {value: decodedValue(t, "xsd:hexBinary", digits), fault: true},
@@ -177,7 +177,7 @@ func TestValueCost_IsBoundedByTheReply(t *testing.T) {
 		"array": {value: xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits[:costSize/2], digits[:costSize/2]})),
 			fault: true},
 		"no text":             {value: xmlda.NewString(digits + "\x01")},
-		"no duration":         {value: xmlda.NewDuration("P" + digits)},
+		"no duration":         {value: duration("P" + digits)},
 		"mostly comment":      {value: decodedValue(t, "xsd:token", "x<!--"+digits+"-->")},
 		"converted":           {value: xmlda.NewString("0." + digits), reqType: "xsd:double"},
 		"not convertible":     {value: xmlda.NewString(digits + "x"), reqType: "xsd:double"},
@@ -285,7 +285,7 @@ func TestValueCost_CheckedOnce(t *testing.T) {
 	for name, v := range map[string]xmlda.Value{
 		"string":        xmlda.NewString(digits),
 		"decimal":       xmlda.NewDecimalValue(xmlda.Decimal(digits)),
-		"duration":      xmlda.NewDuration("P" + digits + "Y"), // goes out as a string, with a ValueTypeQualifier
+		"duration":      duration("P" + digits + "Y"), // goes out as a string, with a ValueTypeQualifier
 		"hexBinary":     decodedValue(t, "xsd:hexBinary", digits),
 		"array of any":  decodedValue(t, "opc:ArrayOfAnyType", `<opc:anyType xsi:type="xsd:token">`+digits+`</opc:anyType>`),
 		"array":         xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits})),
@@ -431,7 +431,7 @@ func TestValueCost_SubscribeDecidesByType(t *testing.T) {
 		reqType string
 	}{
 		"decimal":  {xmlda.NewDecimalValue(xmlda.Decimal("0." + digits)), "xsd:dateTime"},
-		"duration": {xmlda.NewDuration("P" + digits + "Y"), "xsd:int"},
+		"duration": {duration("P" + digits + "Y"), "xsd:int"},
 		"string":   {xmlda.NewString(digits), "xsd:base64Binary"},
 		"token":    {decodedValue(t, "xsd:token", digits), "xsd:string"},
 		"array":    {xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits})), "xsd:string"},

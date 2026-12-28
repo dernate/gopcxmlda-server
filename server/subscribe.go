@@ -94,7 +94,11 @@ func representatives(v xmlda.Value) []xmlda.Value {
 	case xmlda.TypeDate:
 		return []xmlda.Value{xmlda.NewDate(time.Unix(0, 0))}
 	case xmlda.TypeDuration:
-		return []xmlda.Value{xmlda.NewDuration("PT0S")}
+		d, err := xmlda.NewDuration("PT0S")
+		if err != nil {
+			return nil // it is one
+		}
+		return []xmlda.Value{d}
 	}
 	return nil
 }

@@ -16,10 +16,10 @@ import (
 )
 
 // unencodableValues are values a backend can construct without an error
-// although no response can carry them.
+// although no response can carry them, and a duration that it cannot.
 func unencodableValues() map[string]xmlda.Value {
 	return map[string]xmlda.Value{
-		"duration": xmlda.NewDuration("secret-garbage"),
+		"duration": duration("secret-garbage"),
 		"decimal":  xmlda.NewDecimalValue("secret-garbage"),
 		"empty decimal in an array": xmlda.NewArrayValue(xmlda.NewDecimalArray(
 			[]xmlda.Decimal{"1.5", ""})),

@@ -26,7 +26,7 @@ func TestItemValue_TransmitsWithQualifier(t *testing.T) {
 		{xmlda.NewDate(at), "dateTime", "2026-03-14T00:00:00Z", "date"},
 		{xmlda.NewDate(at.In(east)), "dateTime", "2026-03-14T00:00:00+02:00", "date"},
 		{xmlda.NewDate(at.In(xmlda.NoTimezone)), "dateTime", "2026-03-14T00:00:00", "date"},
-		{xmlda.NewDuration("P1DT2H"), "string", "P1DT2H", "duration"},
+		{duration("P1DT2H"), "string", "P1DT2H", "duration"},
 		{xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "time"}), "dateTime", "", "time"},
 		{xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "duration"}), "string", "", "duration"},
 		// The types themselves have no qualifier.
@@ -57,7 +57,7 @@ func TestItemValue_TransmitsWithQualifier(t *testing.T) {
 			t.Errorf("%s: came back as %+v", got, *back.Value)
 		}
 	}
-	bad := xmlda.NewDuration("garbage")
+	bad := duration("garbage")
 	if out, err := xml.Marshal(ItemValue{Value: &bad}); err == nil {
 		t.Errorf("an invalid duration was sent: %s", out)
 	}
@@ -68,7 +68,7 @@ func TestItemValue_TransmitsWithQualifier(t *testing.T) {
 // named by the xsi:type.
 func TestDirectForm_WhereThereIsNoQualifier(t *testing.T) {
 	d := xmlda.NewDate(time.Date(2026, 3, 14, 0, 0, 0, 0, xmlda.NoTimezone))
-	array := xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{d, xmlda.NewDuration("P1D")}))
+	array := xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{d, duration("P1D")}))
 	for name, v := range map[string]any{
 		"property": ItemProperty{Name: xmlda.QName{Space: xmlda.Namespace, Local: "value"}, Value: &d},
 		"array":    ItemValue{Value: &array},

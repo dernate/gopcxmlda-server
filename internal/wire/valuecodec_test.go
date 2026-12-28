@@ -218,7 +218,7 @@ func TestValue_TimeAndDate_ExternalLexicalForms(t *testing.T) {
 }
 
 func TestValue_DurationRoundTrip(t *testing.T) {
-	got := roundTrip(t, xmlda.NewDuration("P1D"))
+	got := roundTrip(t, duration("P1D"))
 	d, err := got.Duration()
 	if err != nil {
 		t.Fatalf("Duration: %v", err)
@@ -936,12 +936,22 @@ func TestDuration_Validated(t *testing.T) {
 		t.Error("decoding a malformed xsd:duration succeeded; want an error")
 	}
 
-	// And a caller-constructed one is caught on the way out, since
-	// NewDuration has no error to return.
-	if _, err := xmlMarshalNamed(t, "Value", ValueElement{Value: xmlda.NewDuration("nonsense")}); err == nil {
+	// NewDuration does not return one, and if there is one all the same, it
+	// is caught on the way out.
+	for _, s := range valid {
+		if v, err := xmlda.NewDuration(s); err != nil || sentAs(t, v) != s {
+			t.Errorf("NewDuration(%q): %+v, %v", s, v, err)
+		}
+	}
+	for _, s := range invalid {
+		if v, err := xmlda.NewDuration(s); err == nil || v.IsValid() {
+			t.Errorf("NewDuration(%q): %+v, %v; want an error", s, v, err)
+		}
+	}
+	if _, err := xmlMarshalNamed(t, "Value", ValueElement{Value: duration("nonsense")}); err == nil {
 		t.Error("marshaling a malformed xsd:duration succeeded; want an error")
 	}
-	if _, err := xmlMarshalNamed(t, "Value", ValueElement{Value: xmlda.NewDuration("P1D")}); err != nil {
+	if _, err := xmlMarshalNamed(t, "Value", ValueElement{Value: duration("P1D")}); err != nil {
 		t.Errorf("marshaling a valid duration failed: %v", err)
 	}
 }

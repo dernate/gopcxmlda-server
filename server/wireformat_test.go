@@ -306,7 +306,7 @@ func newWireHandler(t *testing.T) (*Handler, *clocktest.Fake) {
 		{ItemName: "Time"}: {Value: backend.ItemSample{Value: xmlda.NewTime(goldenTime), Timestamp: goldenTime}},
 		{ItemName: "Date"}: {Value: backend.ItemSample{
 			Value: xmlda.NewDate(goldenTime.In(xmlda.NoTimezone)), Timestamp: goldenTime}},
-		{ItemName: "Duration"}: {Value: backend.ItemSample{Value: xmlda.NewDuration("P1DT2H"), Timestamp: goldenTime}},
+		{ItemName: "Duration"}: {Value: backend.ItemSample{Value: duration("P1DT2H"), Timestamp: goldenTime}},
 		{ItemName: "Unknown"}: {
 			ResultID:       xmlda.ErrUnknownItemName,
 			DiagnosticInfo: "no such tag in the address space",

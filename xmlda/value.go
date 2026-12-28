@@ -654,15 +654,19 @@ func NewDate(t time.Time) Value {
 	return Value{kind: KindScalar, typ: TypeDate, typeName: QName{XSDNamespace, "date"}, scalar: t}
 }
 
-// NewDuration returns a scalar Value of XSD type duration, wrapping the
-// given ISO-8601 duration literal (e.g. "P1D").
-//
-// The literal is stored as given; it is validated on the way to the wire
-// (see CheckEncodable), so a malformed one fails the encode with a clear
-// error rather than being shipped as an xsd:duration a peer cannot
-// parse. Callers wanting the check up front can use ValidDuration.
-func NewDuration(iso8601 string) Value {
-	return Value{kind: KindScalar, typ: TypeDuration, typeName: QName{XSDNamespace, "duration"}, scalar: iso8601}
+// NewDuration returns a scalar Value of XSD type duration with the given
+// ISO-8601 duration literal (e.g. "P1D"), or an error if it is none by the
+// rules of XML Schema (see ValidDuration).
+func NewDuration(iso8601 string) (Value, error) {
+	if !ValidDuration(iso8601) {
+		return Value{}, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", iso8601)
+	}
+	return durationValue(iso8601), nil
+}
+
+// durationValue is NewDuration for a literal that has been checked or will be.
+func durationValue(literal string) Value {
+	return Value{kind: KindScalar, typ: TypeDuration, typeName: QName{XSDNamespace, "duration"}, scalar: literal}
 }
 
 // NewQNameValue returns a scalar Value of XSD type QName, wrapping q as

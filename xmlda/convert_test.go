@@ -103,7 +103,7 @@ func TestConvertTo_Matrix(t *testing.T) {
 		"dateTime":               {NewDateTime(at), map[ScalarType]string{TypeDateTime: "2026-03-14T15:09:26.500Z", TypeString: "2026-03-14T15:09:26.500Z"}},
 		"time":                   {NewTime(at), map[ScalarType]string{TypeTime: "15:09:26.5Z", TypeString: "15:09:26.5Z"}},
 		"date":                   {NewDate(at.In(NoTimezone)), map[ScalarType]string{TypeDate: "2026-03-14", TypeString: "2026-03-14"}},
-		"duration":               {NewDuration("PT1H"), map[ScalarType]string{TypeDuration: "PT1H", TypeString: "PT1H"}},
+		"duration":               {durationValue("PT1H"), map[ScalarType]string{TypeDuration: "PT1H", TypeString: "PT1H"}},
 		"base64Binary":           {NewBytes([]byte("1")), map[ScalarType]string{TypeBase64Binary: "MQ=="}},
 		"QName":                  {NewQNameValue(QName{"urn:v", "a"}), map[ScalarType]string{TypeQName: "?"}},
 		"array":                  {NewArrayValue(NewInt32Array([]int32{1})), nil},
@@ -230,7 +230,7 @@ func TestConvertTo_RoundTrip(t *testing.T) {
 	}
 	others := []Value{
 		NewFloat64(math.NaN()), NewFloat64(math.Inf(1)), NewFloat32(float32(math.Inf(-1))),
-		NewDateTime(at), NewTime(clock), NewTime(clock.In(NoTimezone)), NewDate(at.Truncate(24 * time.Hour)), NewDuration("P1Y2DT3.5S"),
+		NewDateTime(at), NewTime(clock), NewTime(clock.In(NoTimezone)), NewDate(at.Truncate(24 * time.Hour)), durationValue("P1Y2DT3.5S"),
 	}
 	check := func(v Value, via ScalarType) {
 		there, err := v.ConvertTo(via)

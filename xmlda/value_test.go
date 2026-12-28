@@ -260,3 +260,13 @@ func mustArray(t *testing.T, v Value) Array {
 	}
 	return a
 }
+
+func TestNewDuration(t *testing.T) {
+	v, err := NewDuration("-P1Y2M3DT4H5M6.7S")
+	if got, gerr := v.Duration(); err != nil || gerr != nil || got != "-P1Y2M3DT4H5M6.7S" || v.Type() != TypeDuration {
+		t.Errorf("got %s %q, %v, %v", v.Type(), got, err, gerr)
+	}
+	if v, err := NewDuration("1 day"); err == nil || v.IsValid() {
+		t.Errorf("got %+v, %v; want an error", v, err)
+	}
+}

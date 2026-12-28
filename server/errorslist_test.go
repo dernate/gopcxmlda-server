@@ -41,7 +41,7 @@ func (b conditionBackend) sample(name string) backend.Result[backend.ItemSample]
 	case "vendor success":
 		return backend.Result[backend.ItemSample]{ResultID: vendorSuccess, Value: good(xmlda.NewInt32(1))}
 	case "unencodable":
-		return backend.Result[backend.ItemSample]{Value: good(xmlda.NewDuration("garbage"))}
+		return backend.Result[backend.ItemSample]{Value: good(duration("garbage"))}
 	case "text later":
 		// No value, and no type to judge a ReqType by, until it started.
 		if b.started != nil && !b.started.Load() {

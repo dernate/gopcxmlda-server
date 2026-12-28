@@ -19,6 +19,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/internal/logtest"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -470,4 +471,12 @@ func (m *recordingMetrics) seen() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.ops...)
+}
+
+// duration is a value with a literal that need not be one, which
+// xmlda.NewDuration refuses.
+func duration(literal string) xmlda.Value {
+	var v xmlda.Value
+	valuecheck.SetDuration(&v, literal)
+	return v
 }

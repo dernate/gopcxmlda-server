@@ -604,7 +604,9 @@ func scalarValue(st xmlda.ScalarType, val any) (xmlda.Value, error) {
 	switch val := val.(type) {
 	case string:
 		if st == xmlda.TypeDuration {
-			return xmlda.NewDuration(val), nil
+			var v xmlda.Value
+			valuecheck.SetDuration(&v, val) // parseScalar has verified it
+			return v, nil
 		}
 		return xmlda.NewString(val), nil
 	case bool:

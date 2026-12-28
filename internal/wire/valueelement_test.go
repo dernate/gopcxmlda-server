@@ -65,10 +65,10 @@ func TestEveryValueIsWritten(t *testing.T) {
 // TestNoUncheckedValueIsWritten: whatever way a value takes into a message, one
 // that CheckEncodable refuses does not get there.
 func TestNoUncheckedValueIsWritten(t *testing.T) {
-	text, duration := xmlda.NewString("\x01"), xmlda.NewDuration("P1")
+	text, period := xmlda.NewString("\x01"), duration("P1")
 	year := xmlda.NewInt32(1)
 	valuecheck.SetRaw(&year, xmlda.RawValue{TypeName: xmlda.QName{Space: xmlda.XSDNamespace, Local: "gYear"}, InnerXML: []byte("x")})
-	for _, v := range []xmlda.Value{{}, text, duration, year, xmlda.NewQualityValue(xmlda.NewQuality("BAD", "", 0)),
+	for _, v := range []xmlda.Value{{}, text, period, year, xmlda.NewQualityValue(xmlda.NewQuality("BAD", "", 0)),
 		xmlda.NewNil(xmlda.QName{Space: "urn:v"}), xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewInt32(1), year}))} {
 		for where, structure := range map[string]any{
 			"ValueElement": ValueElement{Value: v},

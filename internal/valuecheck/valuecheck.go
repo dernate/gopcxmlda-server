@@ -23,6 +23,10 @@ var (
 	// with the content raw, an xmlda.RawValue. The caller has to have verified
 	// that the content is well-formed, with its namespaces.
 	SetRaw func(value, raw any)
+	// SetDuration makes the value a duration with the literal, which the caller
+	// has verified. In tests it stands for a value that cannot be sent, because
+	// xmlda.NewDuration does not return one with a literal that is none.
+	SetDuration func(value any, literal string)
 	// AllowLongNamespace says of a value just decoded that the names of its
 	// namespaces need not be looked at again, however long they are. The
 	// caller has to have verified them.

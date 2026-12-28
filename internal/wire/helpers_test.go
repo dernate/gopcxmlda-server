@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -139,3 +140,11 @@ func (i *valueInto) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 // qualityPtr returns a pointer to q, for ItemValue.Quality (a *OPCQuality,
 // so an item with no sample can omit the element entirely).
 func qualityPtr(q xmlda.OPCQuality) *xmlda.OPCQuality { return &q }
+
+// duration is a value with a literal that need not be one, which
+// xmlda.NewDuration refuses.
+func duration(literal string) xmlda.Value {
+	var v xmlda.Value
+	valuecheck.SetDuration(&v, literal)
+	return v
+}
