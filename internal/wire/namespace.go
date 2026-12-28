@@ -108,10 +108,21 @@ var protocolNamespaces = map[string]bool{
 	"http://www.w3.org/2003/05/soap-encoding":   true,
 }
 
+// errDocumentType refuses a document type declaration: "A SOAP message MUST NOT
+// contain a Document Type Declaration" (SOAP 1.1 §3; SOAP 1.2 Part 1 §5).
+var errDocumentType = errors.New("xmlda: a document type declaration (DOCTYPE) is not allowed in a SOAP message")
+
+func isDocumentType(d xml.Directive) bool {
+	const keyword = "DOCTYPE"
+	return len(d) >= len(keyword) && strings.EqualFold(string(d[:len(keyword)]), keyword)
+}
+
 // documentHead is what buildPrefixTable learns about the request on the way.
 type documentHead struct {
 	op    xml.Name // the SOAP Body's first child
 	envNS string   // the namespace of the root element
+	// rootLocal is the local name of the root element.
+	rootLocal string
 	// localeID is that of the operation or of its Options.
 	localeID    string
 	localeIDSet bool
@@ -183,7 +194,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 	// request. This pass already visits every start element.
 	var path []openElement
 	var head documentHead
-	rootSeen := false
+	rootSeen, doctype := false, false
 	// tooLong is set once a namespace name exceeds the limit. From then on
 	// the scan only looks for the operation. In particular it does not
 	// compare attribute names any more, which takes time proportional to
@@ -203,7 +214,23 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			err = checkReferences(d, tok, raw[start:d.InputOffset()])
 		}
 		if err != nil {
+			// Also of an entity that a declaration would have defined,
+			// which encoding/xml does not read.
+			if doctype {
+				return nil, head, errDocumentType
+			}
 			return nil, head, fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
+		}
+		// A declaration stands before the root element or, ill-formed,
+		// after it. Before it, the scan goes on to the root, whose
+		// namespace says in which SOAP version to answer. Inside an element
+		// it is no declaration of the document; a value with one is refused
+		// as that item's.
+		if dir, ok := tok.(xml.Directive); ok && depth == 0 && isDocumentType(dir) {
+			if rootSeen {
+				return nil, head, errDocumentType
+			}
+			doctype = true
 		}
 		if pi, ok := tok.(xml.ProcInst); ok && strings.EqualFold(pi.Target, "xml") {
 			// normalizeDocument has removed the one that is allowed. This
@@ -245,7 +272,10 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 				return nil, head, fmt.Errorf("xmlda: second root element <%s>", lexical.Shortened(se.Name.Local))
 			}
 			rootSeen = true
-			head.envNS = se.Name.Space
+			head.envNS, head.rootLocal = se.Name.Space, se.Name.Local
+			if doctype {
+				return nil, head, errDocumentType
+			}
 		}
 		// Envelope / Body / operation: the first grandchild of a Body that
 		// is itself a child of the root. Matching on the local name alone
@@ -312,6 +342,9 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 	}
 	if tooLong != nil {
 		return nil, head, tooLong
+	}
+	if doctype {
+		return nil, head, errDocumentType
 	}
 	if !rootSeen {
 		return nil, head, errors.New("xmlda: the document has no root element")
@@ -594,6 +627,7 @@ type Document struct {
 	// the same pass. It is what tells a caller which SOAP version the
 	// peer spoke; this package does not interpret it.
 	envelopeNS string
+	rootLocal  string
 	// charset is what the encoding named by the transport meant for raw.
 	charset charsetUse
 }
@@ -602,6 +636,10 @@ type Document struct {
 // element — for a SOAP envelope, the one that says which SOAP version the
 // peer spoke. Empty when the root carries no namespace.
 func (doc *Document) EnvelopeNamespace() string { return doc.envelopeNS }
+
+// IsEnvelope reports whether the document's root element is called Envelope,
+// in whatever namespace.
+func (doc *Document) IsEnvelope() bool { return doc.rootLocal == "Envelope" }
 
 // NewDocument scans raw's namespace declarations, returning an error if raw
 // is not well-formed XML or exceeds one of the default limits
@@ -751,7 +789,7 @@ func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (
 			localeIDSet:       head.localeIDSet,
 		}
 	}
-	return &Document{raw: raw, table: table, operation: head.op, envelopeNS: head.envNS, charset: use}, nil
+	return &Document{raw: raw, table: table, operation: head.op, envelopeNS: head.envNS, rootLocal: head.rootLocal, charset: use}, nil
 }
 
 // DoubtfulCharset reports whether the charset given to
