@@ -181,7 +181,15 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 		t.Fatalf("Write returned %d results for 1 item", len(got))
 	}
 	checkCode(t, "Write's ResultID", got[0].ResultID)
-	if after, ok := readOne(f, f.WritableItem); ok && after.Value.TypeName() != before.Value.TypeName() {
+	after, ok := readOne(f, f.WritableItem)
+	switch {
+	case !ok || after.Value.TypeName() == before.Value.TypeName():
+	case f.Backend.Properties == nil && !got[0].ResultID.IsError():
+		t.Logf("NOTE: after a Write of a %s the item is of the type %s, before it was of the type %s. That is right "+
+			"for an item that takes any type, which without a PropertyReader cannot be told. If it is not one, "+
+			"convert what is written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType.", other.TypeName().Local,
+			after.Value.TypeName().Local, before.Value.TypeName().Local)
+	default:
 		t.Errorf("after a Write of a %s the item is of the type %s, before it was of the type %s; convert what is "+
 			"written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType", other.TypeName().Local,
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
