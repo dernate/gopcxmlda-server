@@ -113,6 +113,7 @@ Without a match the default locale is used (§2.4, p.11).
   Enumeration values with surrounding blanks (`BrowseFilter=" item "`) are refused.
 - A request with a character reference to a code point XML forbids, or that redefines the reserved prefixes
   or namespaces `xml` and `xmlns`, is refused as a whole.
+- A written value that declares a namespace prefix which is no XML name is `E_BADTYPE`.
 - **Not every breach of XML namespace well-formedness is refused**, for example an unused `xmlns:p=""`. This
   is planned for after the first public beta.
 - A `RequestDeadline` that passes while a request is processed gives the remaining items `E_TIMEDOUT` for

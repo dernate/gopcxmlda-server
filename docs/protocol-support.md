@@ -50,6 +50,9 @@ knows the request to be at fault, for example when it exceeds a limit.
 Not every refusal is a SOAP fault: a request from another web origin or for an unlisted host gets 403, and a
 request body that does not arrive in time 408.
 
+The text of `E_NOSUBSCRIPTION` is the one of §3.1.9, also in a reply where only some of the handles are
+invalid; `InvalidServerSubHandles` says which.
+
 ## Data types
 
 The scalar types and arrays of OPC XML-DA (§2.7, pp.23-25) are read and written, `OPCQuality` included; see
