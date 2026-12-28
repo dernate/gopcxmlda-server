@@ -197,12 +197,11 @@ func (e Envelope[T]) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 	return enc.EncodeToken(start.End())
 }
 
-// UnmarshalXML implements xml.Unmarshaler. It accepts any envelope
-// namespace (SOAP 1.1, SOAP 1.2, or otherwise) as long as the root
-// element's local name is "Envelope" — namespace identity is recorded in
-// Name for informational use, never used to reject an otherwise
-// well-formed envelope: this package matches by local name, and leaves it to
-// the server to refuse an envelope of an unknown namespace.
+// UnmarshalXML implements xml.Unmarshaler. It accepts a root element called
+// Envelope in any namespace, or in none, records it in Name, and leaves it to
+// the server to refuse an unknown one. Header and Body are those of the same
+// namespace as the Envelope: an Envelope without such a Body is refused, and
+// whatever else it holds is skipped.
 func (e *Envelope[T]) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	if start.Name.Local != "Envelope" {
 		return fmt.Errorf("soap: root element %q is not a SOAP Envelope", start.Name.Local)
