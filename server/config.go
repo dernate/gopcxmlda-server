@@ -220,7 +220,9 @@ type Config struct {
 	//
 	// How many calls left behind by polling and Subscribe there can be,
 	// MaxConcurrentPolls says. Those of Read, Write, Browse, GetProperties and
-	// GetStatus that requests leave behind have no limit.
+	// GetStatus that requests leave behind have no limit. Nor have those of the
+	// fetch of the state: while GetStatus ignores its context and does not
+	// return, requests leave behind one more for each BackendTimeout.
 	BackendTimeout time.Duration
 	// RequestTimeout bounds the processing of every operation except
 	// SubscriptionPolledRefresh, from the request having been read to its

@@ -316,12 +316,14 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 	// That distinction is the whole point of holding it across the backend
 	// call: it collapses a burst into one fetch. Releasing it when a
 	// waiter gives up instead let the next request start a second fetch
-	// against a backend that had not answered the first — so against a
-	// backend that ignores ctx and never returns, every request rate
-	// bought another permanently-blocked goroutine. Holding it until the
-	// call actually completes means at most ONE such goroutine exists,
-	// however long the backend stays stuck and however many requests
-	// arrive meanwhile; the rest give up cheaply below.
+	// against a backend that had not answered the first, so that the calls
+	// stuck in a backend that does not answer grew with the request rate.
+	// Held until the fetch ends, there is one fetch at a time, and the other
+	// requests give up cheaply below. The fetch ends with the call, or after
+	// BackendTimeout: a GetStatus that ignores its context is then left
+	// behind, and the next request starts another. So its stuck calls grow by
+	// one per BackendTimeout, without limit; with a negative BackendTimeout
+	// there is never more than one.
 	done := make(chan statusFetch, 1)
 	go func() {
 		var f statusFetch
@@ -341,7 +343,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		// Detached from the request's deadline on purpose. This fetch
 		// serves whoever asks next as much as the request that started
 		// it, and — more importantly — the lock must stay held until the
-		// CALL is finished, not until the first waiter's 50 ms elapses.
+		// fetch ends, not until the first waiter's 50 ms elapses.
 		// Bounding it by the request context instead released the lock
 		// while the backend was still stuck, so the next request started
 		// another fetch, and the count of permanently-blocked goroutines
