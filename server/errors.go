@@ -136,6 +136,15 @@ func soapClientFault(text string) *soap.Fault {
 	return &soap.Fault{Code: soap.QName{Space: soap.NS11, Local: "Client"}, Text: text}
 }
 
+// versionMismatchFault answers an Envelope whose namespace is that of no
+// version of SOAP this server speaks (SOAP 1.1 §4.4; SOAP 1.2 Part 1, §5.4.7).
+// It is written in the version that the Content-Type suggests, since the
+// envelope does not say.
+func versionMismatchFault() *soap.Fault {
+	return &soap.Fault{Code: soap.QName{Space: soap.NS11, Local: "VersionMismatch"},
+		Text: "the namespace of the Envelope is neither that of SOAP 1.1 nor that of SOAP 1.2"}
+}
+
 // mustUnderstandFault is SOAP 1.1 §4.4's own fault code for a header
 // block the recipient was told it had to understand and does not. It is
 // not an OPC XML-DA condition — nothing about the operation failed — so

@@ -738,6 +738,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// error code it was waiting for.
 	version = soapVersion(doc)
 	fw.doc = doc
+	// An Envelope of another version of SOAP is not to be processed (SOAP 1.1
+	// §4.1.2). One without a namespace is taken for SOAP 1.1: there are
+	// clients that send it.
+	if ns := doc.EnvelopeNamespace(); ns != "" && ns != soap.NS11 && ns != soap.NS12 && doc.IsEnvelope() {
+		h.metrics.IncParseError()
+		writeFault(w, apparentVersion(r, nil), versionMismatchFault())
+		return
+	}
 	h.logDoubtfulCharset(doc)
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
