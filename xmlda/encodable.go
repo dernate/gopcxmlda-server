@@ -15,14 +15,19 @@ import (
 // protocol does not ask for them, but "Servers may support values of a type
 // other than those specified above" (§2.7.1, p.24): they are passed through as
 // they are, like those of a vendor (KindUnknown, ADR-003).
+//
+// ENTITY, ENTITIES and NOTATION are not among them, as no message can have a
+// valid value of one: an entity has to be declared in a document type
+// declaration, which SOAP does not allow, and NOTATION can only be used through
+// a type derived from it (XML Schema Part 2, §3.2.19).
 var otherBuiltInTypes = map[string]bool{
 	"anyType": true, "anySimpleType": true,
 
 	"gYearMonth": true, "gYear": true, "gMonthDay": true, "gDay": true, "gMonth": true,
-	"hexBinary": true, "anyURI": true, "NOTATION": true,
+	"hexBinary": true, "anyURI": true,
 
 	"normalizedString": true, "token": true, "language": true, "NMTOKEN": true, "NMTOKENS": true,
-	"Name": true, "NCName": true, "ID": true, "IDREF": true, "IDREFS": true, "ENTITY": true, "ENTITIES": true,
+	"Name": true, "NCName": true, "ID": true, "IDREF": true, "IDREFS": true,
 	"integer": true, "nonPositiveInteger": true, "negativeInteger": true, "nonNegativeInteger": true, "positiveInteger": true,
 }
 
