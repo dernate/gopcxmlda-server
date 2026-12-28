@@ -127,3 +127,29 @@ func TestSuite_AcceptsAnElementWithoutAName(t *testing.T) {
 	d.els = []backend.BrowseElement{devElement("r"), nameless}
 	accepts(t, "an element without a Name", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), false) })
 }
+
+// TestSuite_AcceptsAnItemThatCannotBeGivenItsFirstValue, such as -1 for "not
+// set yet" of an item that takes no negative numbers. The log says so.
+func TestSuite_AcceptsAnItemThatCannotBeGivenItsFirstValue(t *testing.T) {
+	fixture := func() func() Fixture {
+		d := newDev()
+		d.v = xmlda.NewFloat64(-1)
+		d.write = func(old, v xmlda.Value) (xmlda.Value, xmlda.ErrorCode, bool) {
+			if x, _ := v.NumericAsFloat64(); x < 0 {
+				return old, xmlda.ErrRange, false
+			}
+			return v, xmlda.ErrorCode{}, false
+		}
+		return func() Fixture { return d.fix(xmlda.NewFloat64(2.5), false) }
+	}
+	shortWaits(t)
+	if _, ok := os.LookupEnv(childCase); ok {
+		f := fixture()
+		Run(t, func(*testing.T) Fixture { return f() })
+		return
+	}
+	accepts(t, "a first value that cannot be written", fixture())
+	if out := output(t, "first value"); !strings.Contains(out, "could not be restored") {
+		t.Error("the log does not say that the item could not be restored")
+	}
+}

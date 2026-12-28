@@ -41,5 +41,5 @@ func TestSuite_RestoresWhatItWrites(t *testing.T) {
 // TestSuite_SaysWhatItCannotRestore: a backend that does not take back what
 // the item had must not leave the suite passing.
 func TestSuite_SaysWhatItCannotRestore(t *testing.T) {
-	catches(t, "refuses the value the item had")
+	catches(t, "keeps another value when the item gets back what it had")
 }

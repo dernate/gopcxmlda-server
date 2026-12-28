@@ -58,6 +58,7 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 		both := func(s backend.ItemSample) bool {
 			return value(s) && s.Quality.QualityField() == had.Quality.QualityField()
 		}
+		// Why the item would not take what it had.
 		var refused string
 		write := func(item backend.WriteRequestItem) {
 			t.Helper()
@@ -67,6 +68,8 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 				refused = err.Error()
 			case len(got) == 1 && got[0].ResultID.IsError():
 				refused = got[0].ResultID.Local
+			case len(got) == 1 && got[0].Value.Clamped:
+				refused = "clamped"
 			default:
 				refused = ""
 			}
@@ -88,9 +91,14 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 			t.Logf("NOTE: Fixture.WritableItem has its value again, but the quality %q instead of %q",
 				now.Quality.QualityField(), had.Quality.QualityField())
 		case now.Value.IsValid() && movesByItself(t, f, ref, now.Value, "that it was restored"):
+		case refused != "":
+			// Not every value an item starts with can be written to it.
+			t.Logf("NOTE: Fixture.WritableItem could not be restored: before the Write it was %s, now it is %s, and the "+
+				"Write of the former is answered %q. Set it back by hand, or give the item a value that can be written "+
+				"before the suite runs.", show(had.Value), show(now.Value), refused)
 		default:
 			t.Errorf("Fixture.WritableItem could NOT be restored: before the Write it was %s, now it is %s (the Write "+
-				"back answered %q). Set it back by hand.", show(had.Value), show(now.Value), refused)
+				"back succeeded). Set it back by hand.", show(had.Value), show(now.Value))
 		}
 	}
 }
