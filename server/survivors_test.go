@@ -24,7 +24,7 @@ func testResponseBudget(t *testing.T) {
 	const timeout, rate = 30 * time.Second, 32 << 10
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "Big"}, xmlda.NewString(strings.Repeat("v", 1<<20)))
-	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ResponseWriteTimeout: timeout}, nil)
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{ResponseWriteTimeout: timeout}, bubbleClock{})
 	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), perWrite: 10 * time.Second}
 	start := time.Now()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(readRequestBody([]string{"Big"}))))

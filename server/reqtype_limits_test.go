@@ -17,7 +17,9 @@ import (
 // two cases have a short type name that is a piece of a long attribute
 // value; keeping the piece must not keep the whole.
 func TestSubscribe_ReqTypeCannotPinMemory(t *testing.T) {
-	const size = 256 << 10
+	// Far beyond any limit on a name, and the bound is a fourth of what four
+	// requests would leave if each kept one. The time goes with the size.
+	const size = 64 << 10
 	big := strings.Repeat("x", size)
 	reqTypes := map[string]string{
 		"local name":     `ReqType="xsd:` + big + `"`,
@@ -37,7 +39,9 @@ func TestSubscribe_ReqTypeCannotPinMemory(t *testing.T) {
 				for range 4 {
 					_ = postSOAP(t, h, body)
 				}
-				if grown := int64(liveHeap()) - int64(before); grown > size {
+				grown := int64(liveHeap()) - int64(before)
+				t.Log("grown", grown, "of", size)
+				if grown > size {
 					t.Errorf("4 requests left %d bytes on the heap (%d subscriptions)", grown, h.subs.Count())
 				}
 				runtime.KeepAlive(h)

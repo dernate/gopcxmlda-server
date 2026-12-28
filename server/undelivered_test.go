@@ -312,6 +312,7 @@ func TestPolledRefresh_LatestValuesOverTheLimit(t *testing.T) {
 // TestPolledRefresh_ClientThatDoesNotRead is the loss of a reply over a real
 // connection: the write deadline ends it, and the client comes back.
 func TestPolledRefresh_ClientThatDoesNotRead(t *testing.T) {
+	t.Parallel() // own handler, clock and listener, nothing global
 	h, r, fake, handles := undeliveredSetup(t, Config{ResponseWriteTimeout: 200 * time.Millisecond}, "A")
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"+strings.Repeat("v", 12<<20)))
 	fake.Advance(time.Second)
