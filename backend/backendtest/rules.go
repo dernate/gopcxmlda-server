@@ -584,8 +584,8 @@ func checkOutcome(t *testing.T, r backend.Result[backend.WriteOutcome]) {
 }
 
 // testBrowseElements checks that every element has a name, and that the filter
-// is obeyed: "item" asks for items only, "branch" for what has children
-// (§3.8.1, p.70).
+// is obeyed: "item" asks for items only, "branch" for everything but the items
+// without children (§3.8.1, p.71).
 func testBrowseElements(t *testing.T, f Fixture) {
 	if f.Backend.Browser == nil {
 		t.Skip("Backend has no Browser")
@@ -606,8 +606,10 @@ func testBrowseElements(t *testing.T, f Fixture) {
 					t.Errorf("Browse of %+v returns an element without a Name (%+v)", level, el.Ref)
 				case filter == xmlda.BrowseFilterItem && !el.IsItem:
 					t.Errorf("Browse of %+v for items only returns %q, which is none", level, el.Name)
-				case filter == xmlda.BrowseFilterBranch && !el.HasChildren:
-					t.Errorf("Browse of %+v for branches only returns %q, which has no children", level, el.Name)
+				// The table of §3.8.1 (p.71): an empty branch, which is no
+				// item and has no children, is listed under "branch", too.
+				case filter == xmlda.BrowseFilterBranch && el.IsItem && !el.HasChildren:
+					t.Errorf("Browse of %+v for branches only returns %q, which is an item without children", level, el.Name)
 				default:
 					continue
 				}
