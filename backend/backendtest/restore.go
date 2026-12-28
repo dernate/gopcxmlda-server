@@ -81,10 +81,13 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 			settles(both)
 		}
 		switch {
-		case moves || restored && both(now):
+		case restored && both(now):
+		case moves:
+			t.Logf("NOTE: %+v changes by itself, so it could not be checked that it was restored", ref)
 		case restored:
 			t.Logf("NOTE: Fixture.WritableItem has its value again, but the quality %q instead of %q",
 				now.Quality.QualityField(), had.Quality.QualityField())
+		case now.Value.IsValid() && movesByItself(t, f, ref, now.Value, "that it was restored"):
 		default:
 			t.Errorf("Fixture.WritableItem could NOT be restored: before the Write it was %s, now it is %s (the Write "+
 				"back answered %q). Set it back by hand.", show(had.Value), show(now.Value), refused)

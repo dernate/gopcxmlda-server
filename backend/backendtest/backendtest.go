@@ -594,12 +594,16 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 			now.Timestamp.Sub(ts).Abs() < time.Second, true
 	}
 	value, quality, timestamp, ok := applied()
+	changesAgain := func() bool {
+		now, ok := readOne(f, f.WritableItem)
+		return ok && movesByItself(t, f, f.WritableItem, now.Value, "that a refused write leaves it as it was")
+	}
 	if got[0].ResultID.IsError() {
 		had, err := f.WriteValue.ConvertTo(before.Value.Type())
 		if err != nil {
 			had = f.WriteValue
 		}
-		if ok && value && !before.Value.Equal(had) {
+		if ok && value && !before.Value.Equal(had) && !changesAgain() {
 			t.Errorf("Write with Quality+Timestamp reports %v, but the value was written; an item that is refused "+
 				"is left as it was (REQ-WRITE-003)", got[0].ResultID)
 		}

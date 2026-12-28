@@ -200,7 +200,8 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 			t.Logf("NOTE: Write of a %s to an item of the type %s reports success and changes nothing; the client "+
 				"should get xmlda.ErrBadType", other.TypeName().Local, before.Value.TypeName().Local)
 		}
-		if got[0].ResultID.IsError() && !moves && !after.Value.Equal(before.Value) {
+		if got[0].ResultID.IsError() && !after.Value.Equal(before.Value) &&
+			!movesByItself(t, f, f.WritableItem, after.Value, "that a refused write leaves it as it was") {
 			t.Errorf("Write of a %s reports %v, but the item had %s and has %s now; an item that is refused is left "+
 				"as it was", other.TypeName().Local, got[0].ResultID, show(before.Value), show(after.Value))
 		}
@@ -214,6 +215,21 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 			"written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType", other.TypeName().Local,
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
 	}
+}
+
+// movesByItself reports whether ref gets another value than v within applyWait
+// although the suite does not write to it, and says in the log that what could
+// therefore not be checked. A value that counts, or follows a process, differs
+// without anybody's fault from what was there before.
+func movesByItself(t *testing.T, f Fixture, ref backend.ItemRef, v xmlda.Value, what string) bool {
+	t.Helper()
+	for end := time.Now().Add(applyWait); time.Now().Before(end); time.Sleep(applyWait / 100) {
+		if s, ok := readOne(f, ref); ok && !s.Value.Equal(v) {
+			t.Logf("NOTE: %+v changes by itself, so it could not be checked %s", ref, what)
+			return true
+		}
+	}
+	return false
 }
 
 // hasDataType reports whether the property dataType of ref is name.

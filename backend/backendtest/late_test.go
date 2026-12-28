@@ -75,3 +75,36 @@ func TestSuite_SaysThatAnAbandonedWriteMayStillArrive(t *testing.T) {
 		}
 	}
 }
+
+// count makes the writable item of d count by one every period, from whatever
+// was written.
+func count(t *testing.T, d *dev, period time.Duration) {
+	tick := time.NewTicker(period)
+	done := make(chan struct{})
+	t.Cleanup(func() { tick.Stop(); close(done) })
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				d.mu.Lock()
+				x, _ := d.v.NumericAsFloat64()
+				d.v = xmlda.NewFloat64(x + 1)
+				d.mu.Unlock()
+			}
+		}
+	}()
+}
+
+// TestSuite_AcceptsAnItemThatCounts: it cannot be seen whether such an item
+// was restored, or left as it was.
+func TestSuite_AcceptsAnItemThatCounts(t *testing.T) {
+	shortWaits(t)
+	for _, push := range []bool{false, true} {
+		d := newDev()
+		d.call = 10 * time.Millisecond
+		count(t, d, 30*time.Millisecond)
+		accepts(t, "a writable item that counts", func() Fixture { return d.fix(xmlda.NewFloat64(50), push) })
+	}
+}

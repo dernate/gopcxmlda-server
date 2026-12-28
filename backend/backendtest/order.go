@@ -68,7 +68,8 @@ func checkReadOrder(t *testing.T, f Fixture, refs []backend.ItemRef) {
 				t.Errorf("Read of %+v alone gives %s, read together with another item %s; results are in the order of "+
 					"the items", ref, before[i].kind, got[i].kind)
 				return
-			case before[i].value.Equal(after[i].value) && !got[i].value.Equal(before[i].value):
+			case before[i].value.Equal(after[i].value) && !got[i].value.Equal(before[i].value) &&
+				!movesByItself(t, f, ref, before[i].value, "which result is its"):
 				t.Errorf("Read of %+v gives another value together with another item than alone, and the value has not "+
 					"changed; results are in the order of the items", ref)
 				return
