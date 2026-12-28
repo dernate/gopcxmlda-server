@@ -7,6 +7,8 @@
 *.dll
 *.so
 *.dylib
+# what `go build ./...` leaves in test/consumer, a module of one main package
+/test/consumer/consumer
 
 # Test binary, built with `go test -c`
 *.test
