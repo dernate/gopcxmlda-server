@@ -33,14 +33,15 @@ import (
 //   - pyopcxmlda — a real OPC XML-DA client (Python, MIT). Knows item
 //     lists, subscriptions and qualities; hand-builds every request and
 //     parses every response with ElementTree.
-//   - haskell — a real OPC XML-DA client (mlabs-haskell, MIT). Its
-//     request construction and response parser are hand-written from
-//     the specification and its parser is STRICT: content the
-//     specification does not allow at a position is a hard decode error
-//     rather than something quietly skipped. It decodes into a typed sum
-//     type, so an ArrayOfDouble either arrives as a vector of doubles or
-//     not at all, and it parses SOAP faults in both the 1.1 and 1.2
-//     shapes, though of a 1.2 one not the Subcode, where the OPC code is.
+//   - haskell — a real OPC XML-DA client (olafklinke/opc-xml-da-client,
+//     which continues that of mlabs-haskell, MIT). Its request
+//     construction and response parser are hand-written from the
+//     specification and its parser is STRICT: content the specification
+//     does not allow at a position is a hard decode error rather than
+//     something quietly skipped. It decodes into a typed sum type, so an
+//     ArrayOfDouble either arrives as a vector of doubles or not at all,
+//     and it reads all of a SOAP 1.2 fault, the Subcode with the OPC code
+//     included.
 //   - zeep — NOT an OPC client but a generic SOAP/XSD stack, generating
 //     its proxy from testdata/schema/opcxmlda.wsdl and validating every
 //     response against the schema strictly. It checks schema conformance
@@ -180,13 +181,12 @@ func foreignClients() []foreignClientSpec {
 			name:       "haskell",
 			dockerfile: "test/dockerintegration/clients/haskell/Dockerfile",
 			realClient: true,
-			// This one compiles a GHC snapshot. Measured: the whole
-			// three-client test takes ~11 minutes on a cold layer cache
-			// and ~1 minute warm, of which this client is ~44s. The
-			// expensive layer depends only on stack.yaml and
-			// driver.cabal, so editing the driver does not rebuild it.
+			// This one compiles a GHC snapshot. Measured: 13 minutes on
+			// a cold layer cache and 14 cores. The expensive layer
+			// depends only on stack.yaml, its lock file and driver.cabal,
+			// so editing the driver does not rebuild it.
 			exitTimeout: 180 * time.Second,
-			minChecks:   80,
+			minChecks:   150,
 		},
 		{
 			name:        "zeep",
@@ -239,8 +239,8 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 				// again. That is a nuisance for the pip-based images and
 				// prohibitive for the Haskell one, whose dependency layer
 				// compiles a GHC snapshot — tens of minutes, from a layer
-				// that depends only on its stack.yaml and driver.cabal and
-				// so never actually needs rebuilding.
+				// that depends only on its stack.yaml, stack.yaml.lock and
+				// driver.cabal and so never actually needs rebuilding.
 				Repo:           "gopcxmlda-interop-" + spec.name,
 				Tag:            "latest",
 				KeepImage:      true,
