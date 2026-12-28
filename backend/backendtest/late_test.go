@@ -108,3 +108,12 @@ func TestSuite_AcceptsAnItemThatCounts(t *testing.T) {
 		accepts(t, "a writable item that counts", func() Fixture { return d.fix(xmlda.NewFloat64(50), push) })
 	}
 }
+
+// TestSuite_AcceptsACommandThatResetsItself: between two scans of a push it may
+// be written and back again, and there is nothing to send.
+func TestSuite_AcceptsACommandThatResetsItself(t *testing.T) {
+	shortWaits(t)
+	d := newDev()
+	d.v, d.reset, d.scan = xmlda.NewBool(false), 30*time.Millisecond, 200*time.Millisecond
+	accepts(t, "a command that resets itself", func() Fixture { return d.fix(xmlda.NewBool(true), true) })
+}

@@ -952,7 +952,7 @@ func testWatchEvents(t *testing.T, f Fixture) {
 			switch {
 			case changed:
 				// A value that moves by itself need not be in any event.
-				if later, ok := readOne(f, f.WritableItem); ok && others > 0 && !later.Value.Equal(now) {
+				if later, ok := readOne(f, f.WritableItem); ok && !later.Value.Equal(now) {
 					t.Log("NOTE: Fixture.WritableItem changes by itself, so it cannot be checked that what is written is sent")
 					return
 				}
