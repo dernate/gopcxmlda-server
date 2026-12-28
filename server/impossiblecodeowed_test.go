@@ -64,7 +64,8 @@ func codedEntry(t *testing.T, iv wire.ItemValue, hasImpossible bool) string {
 	if hasImpossible && iv.ResultID != xmlda.ErrOutOfMemory && !strings.Contains(deref(iv.DiagnosticInfo), impossibleCode) {
 		t.Errorf("item %s: DiagnosticInfo %q does not say that its code is missing", iv.ClientItemHandle, deref(iv.DiagnosticInfo))
 	}
-	if (iv.Value != nil || iv.Quality == nil) != iv.ResultID.IsZero() {
+	waits := iv.Quality != nil && iv.Quality.QualityField() == xmlda.QualityBadWaitingForInitialData
+	if (iv.Value != nil || waits) != iv.ResultID.IsZero() {
 		t.Errorf("item %s: code %v, value %v", iv.ClientItemHandle, iv.ResultID, iv.Value)
 	}
 	if iv.Value == nil {

@@ -392,12 +392,19 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			continue // it was a success code that cannot be sent
 		}
 		if !haveSample && hasUsableValue(iv.ResultID) {
-			// The entry has no value because none was asked for, or it was
-			// not looked at, not because the item has none: an S_ code
-			// leaves it healthy (§2.6), and buildItemValue's "bad" for a
-			// missing sample would say the opposite. Without a value there
-			// is no quality to report either.
+			// The entry has no value because none was asked for, not because
+			// the item has none: an S_ code leaves it healthy (§2.6), and
+			// buildItemValue's "bad" for a missing sample would say the
+			// opposite. Without a value there is no quality to report either.
 			iv.Quality = nil
+			if keepValueless && values.skipped {
+				// One was asked for and comes with a refresh. No quality would
+				// mean a good one (§3.1.5, p.32), for which a value is due now;
+				// this one is for items added to a subscription whose values the
+				// server does not have yet (p.30).
+				waiting := xmlda.NewQuality(xmlda.QualityBadWaitingForInitialData, xmlda.LimitNone, 0)
+				iv.Quality = &waiting
+			}
 		}
 		codes = append(codes, iv.ResultID)
 		listItems = append(listItems, wire.SubscribeItemValue{

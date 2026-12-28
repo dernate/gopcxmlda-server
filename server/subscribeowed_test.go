@@ -44,6 +44,15 @@ func TestSubscribe_ValuesNotLookedAtComeWithARefresh(t *testing.T) {
 				if s := strings.Join(got, " "); s != "E_FAIL E_FAIL E_FAIL"+strings.Repeat(" ", 6) {
 					t.Fatalf("Subscribe answered %s", s)
 				}
+				for i, it := range sub.RItemList.Items[3:] {
+					want := xmlda.QualityBadWaitingForInitialData
+					if i == 5 {
+						want = xmlda.QualityBad // the backend's
+					}
+					if q := it.ItemValue.Quality; q == nil || q.QualityField() != want {
+						t.Errorf("item %d has the quality %v, want %s", 3+i, q, want)
+					}
+				}
 				// The values of 3 to 7 follow, with a change of 7 in the meantime.
 				r.Set(backend.ItemRef{ItemName: "7"}, xmlda.NewInt32(70))
 				clk.Advance(time.Second)
@@ -81,6 +90,8 @@ func TestSubscribe_ValuesNotLookedAtComeWithARefresh(t *testing.T) {
 // SubscribeResponse is one that was rejected (§3.5.2, p.60), and "if the server
 // does not have a value for some of the items at the time of Subscribe", the item
 // comes without one. That is what an item is like whose value was not looked at.
+// Its quality says so, as no quality at all would be a good one (§3.1.5, p.32), for
+// which a value is due. If no values are asked for, there is nothing to say.
 func TestSubscribe_ValuesNotLookedAtAreNoErrors(t *testing.T) {
 	clamp := xmlda.SuccessClamp
 	for name, tc := range map[string]struct {
@@ -132,8 +143,11 @@ func TestSubscribe_ValuesNotLookedAtAreNoErrors(t *testing.T) {
 				delete(want, handle)
 				if iv.Value != nil {
 					delivered[handle]++
-				} else if !code.IsError() && iv.Quality != nil {
-					t.Errorf("item %s has the quality %v, but no value", handle, iv.Quality)
+				} else if q := iv.Quality; !code.IsError() && tc.returned == "false" && q != nil {
+					t.Errorf("item %s has the quality %v, but no value", handle, q)
+				} else if !code.IsError() && tc.returned == "true" &&
+					(q == nil || *q != xmlda.NewQuality(xmlda.QualityBadWaitingForInitialData, xmlda.LimitNone, 0)) {
+					t.Errorf("item %s waits for its value, but has the quality %v", handle, q)
 				}
 				if !code.IsError() && it.RevisedSamplingRate == 0 {
 					t.Errorf("item %s has no RevisedSamplingRate", handle)
