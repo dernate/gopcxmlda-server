@@ -477,6 +477,7 @@ func TestHandleBrowse_PropertyNamesShrinkThePage(t *testing.T) {
 // TestHandleBrowse_ManyPropertyNames_DefaultConfig is the audit's request:
 // 1000 invented names against 5000 elements, 35 KB in and 345 MB out.
 func TestHandleBrowse_ManyPropertyNames_DefaultConfig(t *testing.T) {
+	t.Parallel() // own handler and backend, nothing global
 	be, _, _ := newMinimalBackend()
 	be.Browser = &catalogBrowser{total: 5000}
 	h := newTestHandler(t, be, Config{}, nil)

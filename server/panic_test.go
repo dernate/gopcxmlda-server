@@ -163,7 +163,7 @@ func TestBackendPanic_InBackgroundCallsIsContained(t *testing.T) {
 		}
 		b.panicIn.Store("Read")
 		n := b.reads.Load()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(eventually)
 		for b.reads.Load() <= n {
 			if time.Now().After(deadline) {
 				t.Fatal("no poll ran")
@@ -227,7 +227,7 @@ func TestStatusPanic_WithNobodyWaitingIsStillLogged(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	close(st.release)
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventually)
 	for !strings.Contains(strings.Join(log.Lines(), "\n"), "simulated late panic") {
 		if time.Now().After(deadline) {
 			t.Fatalf("the panic was never logged: %v", log.Lines())

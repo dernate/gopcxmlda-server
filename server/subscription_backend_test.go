@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
-	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -110,58 +110,64 @@ func TestHandleSubscribe_HangingBackendIsBounded(t *testing.T) {
 	cfg := Config{BackendTimeout: shortBackendTimeout, ReapInterval: time.Hour, MaxConcurrentRequests: 2}
 
 	t.Run("Read", func(t *testing.T) {
-		g := newHangGate(t)
-		r := &hangingReader{testReader: newTestReader(), read: g}
-		r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
-		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, clock.Real{})
-		g.Set(true)
-		for range 3 { // more than MaxConcurrentRequests: the slots must come back
-			f := decodeFault(t, prompt(t, "Subscribe", func() *http.Response {
-				return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
-			}))
-			if f == nil || f.Code.Local != xmlda.ErrTimedOut.Local {
-				t.Fatalf("got fault %+v, want E_TIMEDOUT (§3.5.2)", f)
+		synctest.Test(t, func(t *testing.T) {
+			g := newHangGate(t)
+			r := &hangingReader{testReader: newTestReader(), read: g}
+			r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, bubbleClock{})
+			g.Set(true)
+			for range 3 { // more than MaxConcurrentRequests: the slots must come back
+				f := decodeFault(t, prompt(t, "Subscribe", func() *http.Response {
+					return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
+				}))
+				if f == nil || f.Code.Local != xmlda.ErrTimedOut.Local {
+					t.Fatalf("got fault %+v, want E_TIMEDOUT (§3.5.2)", f)
+				}
 			}
-		}
-		if n := h.subs.Count(); n != 0 {
-			t.Errorf("%d subscriptions exist after failed Subscribes, want 0", n)
-		}
-		g.Set(false)
-		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
-		if sub.ServerSubHandle == "" {
-			t.Error("Subscribe still fails after the backend recovered")
-		}
+			if n := h.subs.Count(); n != 0 {
+				t.Errorf("%d subscriptions exist after failed Subscribes, want 0", n)
+			}
+			g.Set(false)
+			sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
+			if sub.ServerSubHandle == "" {
+				t.Error("Subscribe still fails after the backend recovered")
+			}
+		})
 	})
 
 	t.Run("ReviseSamplingRates", func(t *testing.T) {
-		g := newHangGate(t)
-		r := &hangingReviser{&hangingReader{testReader: newTestReader(), read: newHangGate(t)}, g}
-		r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
-		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, clock.Real{})
-		g.Set(true)
-		sub := decodeResponse[wire.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
-			return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
-		}))
-		if sub.ServerSubHandle == "" {
-			t.Error("no subscription; a backend that cannot answer the rate question should get the requested rate")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			g := newHangGate(t)
+			r := &hangingReviser{&hangingReader{testReader: newTestReader(), read: newHangGate(t)}, g}
+			r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, bubbleClock{})
+			g.Set(true)
+			sub := decodeResponse[wire.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
+				return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
+			}))
+			if sub.ServerSubHandle == "" {
+				t.Error("no subscription; a backend that cannot answer the rate question should get the requested rate")
+			}
+		})
 	})
 
 	t.Run("WatchItems", func(t *testing.T) {
-		g := newHangGate(t)
-		r := &hangingWatcher{&hangingReader{testReader: newTestReader(), read: newHangGate(t)}, g}
-		ref := backend.ItemRef{ItemName: "Item1"}
-		r.Set(ref, xmlda.NewInt32(1))
-		cfg := cfg
-		cfg.DefaultSamplingRate = 20 * time.Millisecond
-		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, clock.Real{})
-		g.Set(true)
-		sub := decodeResponse[wire.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
-			return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
-		}))
-		r.Set(ref, xmlda.NewInt32(2))
-		waitForRefresh(t, h, sub.ServerSubHandle, "the polling fallback to deliver the change", func(iv wire.ItemValue) bool {
-			return iv.Value != nil
+		synctest.Test(t, func(t *testing.T) {
+			g := newHangGate(t)
+			r := &hangingWatcher{&hangingReader{testReader: newTestReader(), read: newHangGate(t)}, g}
+			ref := backend.ItemRef{ItemName: "Item1"}
+			r.Set(ref, xmlda.NewInt32(1))
+			cfg := cfg
+			cfg.DefaultSamplingRate = 20 * time.Millisecond
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, cfg, bubbleClock{})
+			g.Set(true)
+			sub := decodeResponse[wire.SubscribeResponse](t, prompt(t, "Subscribe", func() *http.Response {
+				return doPostSOAP(h, subscribeRequestBody("Item1", "c", true))
+			}))
+			r.Set(ref, xmlda.NewInt32(2))
+			waitForRefresh(t, h, sub.ServerSubHandle, "the polling fallback to deliver the change", func(iv wire.ItemValue) bool {
+				return iv.Value != nil
+			})
 		})
 	})
 }
@@ -188,6 +194,10 @@ func waitForRefresh(t *testing.T, h *Handler, handle, what string, ok func(wire.
 // reads as there are slots ended polling for every subscription — even
 // after the backend answered new calls again.
 func TestHandlePolledRefresh_StuckPollsDoNotStarveOthers(t *testing.T) {
+	synctest.Test(t, testHandlePolledRefreshStuckPollsDoNotStarveOthers)
+}
+
+func testHandlePolledRefreshStuckPollsDoNotStarveOthers(t *testing.T) {
 	g := newHangGate(t)
 	r := &hangingReader{testReader: newTestReader(), read: g}
 	ref := backend.ItemRef{ItemName: "Item1"}
@@ -195,7 +205,7 @@ func TestHandlePolledRefresh_StuckPollsDoNotStarveOthers(t *testing.T) {
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r}, Config{
 		BackendTimeout: shortBackendTimeout, ReapInterval: time.Hour,
 		DefaultSamplingRate: 20 * time.Millisecond, MaxConcurrentPolls: 2,
-	}, clock.Real{})
+	}, bubbleClock{})
 	handles := make([]string, 5)
 	for i := range handles {
 		handles[i] = decodeResponse[wire.SubscribeResponse](t,

@@ -126,7 +126,7 @@ func TestManagerWait_BlocksForInFlightPollCallback(t *testing.T) {
 
 	select {
 	case <-r.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(patience):
 		t.Fatalf("poll callback never started its (blocking) backend Read call")
 	}
 
@@ -146,8 +146,8 @@ func TestManagerWait_BlocksForInFlightPollCallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Shutdown: %v", err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("Shutdown did not return within 2s after the blocked poll callback was released")
+	case <-time.After(patience):
+		t.Fatalf("Shutdown did not return after the blocked poll callback was released")
 	}
 }
 
@@ -181,7 +181,7 @@ func TestManagerWait_BlocksForInFlightWatchItemsCall(t *testing.T) {
 	// register, then advance the fake clock past it so Create returns via
 	// the poll-mode fallback — WatchItems is still blocked (Unblock has not
 	// been called yet), leaving its goroutine in flight.
-	if !fake.WaitForPending(before+1, 2*time.Second) {
+	if !fake.WaitForPending(before+1, patience) {
 		t.Fatalf("timed out waiting for the WatchItems wait-timeout to register")
 	}
 	fake.Advance(5 * time.Second)
@@ -205,8 +205,8 @@ func TestManagerWait_BlocksForInFlightWatchItemsCall(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Shutdown: %v", err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("Shutdown did not return within 2s after the blocked WatchItems call was released")
+	case <-time.After(patience):
+		t.Fatalf("Shutdown did not return after the blocked WatchItems call was released")
 	}
 }
 
@@ -361,7 +361,7 @@ func TestShutdown_ConcurrentCreate_NoWaitGroupRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), patience)
 			defer cancel()
 			if err := m.Shutdown(ctx); err != nil {
 				t.Errorf("iteration %d: Shutdown: %v", i, err)
@@ -409,7 +409,7 @@ func TestShutdown_ConcurrentCreate_PushMode_NoWaitGroupRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), patience)
 			defer cancel()
 			if err := m.Shutdown(ctx); err != nil {
 				t.Errorf("iteration %d: Shutdown: %v", i, err)
@@ -439,7 +439,7 @@ func TestGoTracked_DeclinesAfterShutdown(t *testing.T) {
 	default:
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
 	if err := m.Wait(ctx); err != nil {
 		t.Fatalf("Wait after a declined goTracked: %v", err)
@@ -464,7 +464,7 @@ func TestArmTimer_DeclinesAfterShutdown(t *testing.T) {
 		t.Errorf("armTimer returned a non-nil timer (%T) while declining", timer)
 	}
 	// Wait must return promptly: nothing was added that it could block on.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
 	if err := m.Wait(ctx); err != nil {
 		t.Errorf("Wait after a declined arm: %v", err)
@@ -503,7 +503,7 @@ func TestSchedulePoll_AfterShutdownIsNoOp(t *testing.T) {
 	m.schedulePoll(s)
 	m.scheduleReap()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
 	if err := m.Wait(ctx); err != nil {
 		t.Errorf("Wait: %v", err)
@@ -517,7 +517,7 @@ func TestSchedulePoll_AfterShutdownIsNoOp(t *testing.T) {
 func TestTrackedTimer_ChannelPassesThrough(t *testing.T) {
 	m := NewManager(backend.Backend{Reader: newFakeReader()}, nil, nil, nil, Config{ReapInterval: time.Hour})
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
 		defer cancel()
 		_ = m.Shutdown(ctx)
 	})

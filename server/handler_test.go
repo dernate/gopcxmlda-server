@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -91,7 +92,7 @@ func TestStatusFor_IncompleteBackendStatusIsRepairedAndLoggedOnce(t *testing.T) 
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		_ = h.Shutdown(ctx)
 	})
@@ -207,9 +208,13 @@ func (h hangingStatus) GetStatus(context.Context) (backend.ServerStatus, error) 
 // request itself timed out and released its MaxConcurrentRequests slot,
 // so nothing bounded the growth and it scaled with the request RATE.
 func TestStatusCache_HangingBackendLeaksNoGoroutines(t *testing.T) {
+	synctest.Test(t, testStatusCacheHangingBackendLeaksNoGoroutines)
+}
+
+func testStatusCacheHangingBackendLeaksNoGoroutines(t *testing.T) {
 	be := hangingStatus{release: make(chan struct{})}
 	h := newTestHandler(t, backend.Backend{Status: be, Reader: newTestReader()},
-		Config{RequestTimeout: 50 * time.Millisecond}, clock.Real{})
+		Config{RequestTimeout: 50 * time.Millisecond}, bubbleClock{})
 	t.Cleanup(func() { close(be.release) })
 
 	// Deliberately not waited on: the request that wins the cache lock is

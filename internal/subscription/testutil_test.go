@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/logtest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
@@ -149,6 +150,32 @@ func newRangedManager(r backend.Reader, fake *clocktest.Fake, cfg Config) *Manag
 func newTestManager(r backend.Reader, fake *clocktest.Fake, cfg Config) *Manager {
 	return NewManager(backend.Backend{Reader: r}, fake, logtest.Logger{}, telemetry.NoopMetrics(), cfg)
 }
+
+// patience is how long a test waits for something that must happen. It only
+// bounds a failing run: on a loaded machine under the race detector a
+// goroutine that has nothing to wait for may still not run for seconds.
+const patience = 30 * time.Second
+
+// bubbleClock is clock.Real for a Manager in a synctest bubble, except that no
+// timer is due at once. This works around a bug of Go 1.26 (seen with
+// go1.26.12): a timer of zero delay in a bubble is run by the goroutine that
+// arms it, and all of them use one race-detector context per bubble, from
+// several threads. With -race that crashes now and then (SIGSEGV in
+// runtime.(*timer).modify, or a failed check of ThreadSanitizer); a program
+// of the standard library alone does too. A nanosecond of the bubble's time
+// later the runtime's timer scheduler runs the timer. Go 1.27 (go1.27.5)
+// changed those lines: this can go when go.mod requires 1.27.
+type bubbleClock struct{ clock.Real }
+
+func (c bubbleClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return c.Real.AfterFunc(max(d, time.Nanosecond), f)
+}
+
+func (c bubbleClock) NewTimer(d time.Duration) clock.Timer {
+	return c.Real.NewTimer(max(d, time.Nanosecond))
+}
+
+func (c bubbleClock) After(d time.Duration) <-chan time.Time { return c.NewTimer(d).C() }
 
 // shutdownManager shuts m down and fails the test if Shutdown reports an
 // error (e.g. a background goroutine failed to exit in time), matching the

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -678,27 +679,33 @@ func TestSuspects_WholePath(t *testing.T) {
 	for _, tc := range []struct{ dead, n int }{{1, 1000}, {3, 1000}, {5, 100}, {10, 100}} {
 		t.Run(fmt.Sprintf("%d of %d", tc.dead, tc.n), func(t *testing.T) {
 			t.Parallel()
-			r := newStuckReader()
-			m := newStuckManager(t, r, nil, timeout, 32)
-			items, names, dead := manyItems(tc.n, rate, every(tc.n, tc.dead))
-			h := subscribe(t, m, items...)
-			r.kill(names...)
-			start := time.Now()
-			eventually(t, 60*timeout, "the dead items to be told apart", func() bool { return isolated(t, m, h, dead) })
-			outage := time.Since(start)
-			r.revive()
-			back := time.Now()
-			eventually(t, max(outage, 10*timeout)+20*timeout, "every item to recover", func() bool { return isolated(t, m, h, nil) })
-			t.Logf("told apart after %v, recovered after %v, %d calls still stuck", outage, time.Since(back), r.stuck.Load())
-			if r.stuck.Load() == 0 {
-				t.Error("no call is stuck; this test proves nothing")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				r := newStuckReader()
+				m := newStuckManager(t, r, nil, timeout, 32)
+				items, names, dead := manyItems(tc.n, rate, every(tc.n, tc.dead))
+				h := subscribe(t, m, items...)
+				r.kill(names...)
+				start := time.Now()
+				eventually(t, 60*timeout, "the dead items to be told apart", func() bool { return isolated(t, m, h, dead) })
+				outage := time.Since(start)
+				r.revive()
+				back := time.Now()
+				eventually(t, max(outage, 10*timeout)+20*timeout, "every item to recover", func() bool { return isolated(t, m, h, nil) })
+				t.Logf("told apart after %v, recovered after %v, %d calls still stuck", outage, time.Since(back), r.stuck.Load())
+				if r.stuck.Load() == 0 {
+					t.Error("no call is stuck; this test proves nothing")
+				}
+			})
 		})
 	}
 }
 
 // TestSuspects_SlowReadAfterExhaustion is (d) once more, with real polls.
 func TestSuspects_SlowReadAfterExhaustion(t *testing.T) {
+	synctest.Test(t, testSuspectsSlowReadAfterExhaustion)
+}
+
+func testSuspectsSlowReadAfterExhaustion(t *testing.T) {
 	const timeout, rate = 100 * time.Millisecond, 100 * time.Millisecond
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, timeout, 32)

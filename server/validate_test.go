@@ -141,7 +141,10 @@ func TestConfig_Contradictions(t *testing.T) {
 // MaxPolledRefreshWait: none of them runs while a poll waits, whatever
 // combination is configured, with and without TLS.
 func TestLongPoll_OutlastsEveryTimeout(t *testing.T) {
-	const short, wait = time.Second, 3 * time.Second
+	// ReadHeaderTimeout covers the TLS handshake too, which on a loaded
+	// machine takes a while: long enough for it, and the poll still longer
+	// than every timeout.
+	const short, wait = 5 * time.Second, 7 * time.Second
 	cert, pool := testCertificate(t)
 	for name, cfg := range map[string]Config{
 		"all": {ReadHeaderTimeout: short, ReadTimeout: short, IdleTimeout: short, BodyReadTimeout: short,

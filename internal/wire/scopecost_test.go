@@ -45,6 +45,10 @@ func TestScopeCost_IsLinear(t *testing.T) {
 			doc: doc("", strings.Repeat(`<x xmlns:a="urn:a">`, 60)+strings.Repeat(`</x>`, 60)+items)},
 		"one prefix, nested in many siblings": {
 			doc: doc(`xmlns:a="urn:a"`, strings.Repeat(`<x xmlns:a="u"><x xmlns:a="u"/></x>`, n)+items)},
+		// A search from the end of a prefix's declarations is fast only
+		// for uses that come after all of them.
+		"one prefix, declared again after its uses": {
+			doc: doc(`xmlns:a="urn:a"`, items+strings.Repeat(`<Items xmlns:a="urn:b"/>`, n))},
 		"many prefixes on the root": {
 			doc: doc(repeatf(n, `xmlns:p%d="u" `)+`xmlns:a="urn:a"`, items)},
 		"many prefixes, each used once": {

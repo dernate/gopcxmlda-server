@@ -185,6 +185,27 @@ func (p *testProperties) GetProperties(ctx context.Context, reqs []backend.Prope
 	return out, nil
 }
 
+// bubbleClock is clock.Real for a Handler in a synctest bubble, except that no
+// timer is due at once. This works around a bug of Go 1.26 (seen with
+// go1.26.12): a timer of zero delay in a bubble is run by the goroutine that
+// arms it, and all of them use one race-detector context per bubble, from
+// several threads. With -race that crashes now and then (SIGSEGV in
+// runtime.(*timer).modify, or a failed check of ThreadSanitizer); a program
+// of the standard library alone does too. A nanosecond of the bubble's time
+// later the runtime's timer scheduler runs the timer. Go 1.27 (go1.27.5)
+// changed those lines: this can go when go.mod requires 1.27.
+type bubbleClock struct{ clock.Real }
+
+func (c bubbleClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return c.Real.AfterFunc(max(d, time.Nanosecond), f)
+}
+
+func (c bubbleClock) NewTimer(d time.Duration) clock.Timer {
+	return c.Real.NewTimer(max(d, time.Nanosecond))
+}
+
+func (c bubbleClock) After(d time.Duration) <-chan time.Time { return c.NewTimer(d).C() }
+
 func TestMain(m *testing.M) { logtest.Main(m) }
 
 func newTestHandler(t *testing.T, be backend.Backend, cfg Config, clk clock.Clock) *Handler {
@@ -194,7 +215,7 @@ func newTestHandler(t *testing.T, be backend.Backend, cfg Config, clk clock.Cloc
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		_ = h.Shutdown(ctx)
 	})

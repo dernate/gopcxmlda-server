@@ -35,7 +35,7 @@ func callRefreshAsync(m *Manager, req RefreshRequest) <-chan refreshCall {
 
 func waitForPending(t *testing.T, fake *clocktest.Fake, n int) {
 	t.Helper()
-	if !fake.WaitForPending(n, 2*time.Second) {
+	if !fake.WaitForPending(n, patience) {
 		t.Fatalf("timed out waiting for %d pending timer(s), got %d", n, fake.PendingCount())
 	}
 }
@@ -45,7 +45,7 @@ func awaitRefresh(t *testing.T, ch <-chan refreshCall) refreshCall {
 	select {
 	case call := <-ch:
 		return call
-	case <-time.After(2 * time.Second):
+	case <-time.After(patience):
 		t.Fatalf("PolledRefresh did not return in time")
 		return refreshCall{}
 	}
@@ -528,7 +528,7 @@ func TestPolledRefresh_ShutdownMidHold_UnblocksImmediately(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Shutdown: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(patience):
 		t.Fatalf("Shutdown did not complete promptly after mid-hold cancellation")
 	}
 }
@@ -582,7 +582,7 @@ func TestFanIn_SingleChannelSpawnsNoGoroutine(t *testing.T) {
 	close(ch)
 	select {
 	case <-out:
-	case <-time.After(time.Second):
+	case <-time.After(patience):
 		t.Error("the single-channel fan-in never fired")
 	}
 }
@@ -603,7 +603,7 @@ func TestFanIn_MultipleChannelsStillFanIn(t *testing.T) {
 		close(chans[fireIdx])
 		select {
 		case <-out:
-		case <-time.After(time.Second):
+		case <-time.After(patience):
 			t.Errorf("firing channel %d did not close the fan-in", fireIdx)
 		}
 		cancel()

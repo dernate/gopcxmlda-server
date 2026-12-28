@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
-	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -104,7 +103,7 @@ func (r *slowDevice) Read(ctx context.Context, items []backend.ReadRequestItem) 
 
 func newSlowManager(t *testing.T, r *slowDevice, timeout time.Duration, polls int) *Manager {
 	t.Helper()
-	m := NewManager(backend.Backend{Reader: r}, clock.Real{}, nil, nil, Config{
+	m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, nil, nil, Config{
 		ReapInterval: time.Hour, BackendTimeout: timeout, MaxConcurrentPolls: polls,
 	})
 	t.Cleanup(func() {
@@ -138,27 +137,29 @@ func TestSlots_BoundTheReadsInTime(t *testing.T) {
 	for _, tc := range []struct{ dead, most int }{{0, polls}, {1, 3 * polls}, {30, 3 * polls}} {
 		t.Run(fmt.Sprintf("dead=%d", tc.dead), func(t *testing.T) {
 			t.Parallel()
-			r := newSlowDevice(false)
-			m := newSlowManager(t, r, timeout, polls)
-			for i := range 60 {
-				subscribe(t, m, item(fmt.Sprint("ok", i), time.Second))
-			}
-			var dead []string
-			for i := range tc.dead {
-				dead = append(dead, fmt.Sprint("dead", i))
-				subscribe(t, m, item(dead[i], 200*time.Millisecond))
-			}
-			r.set(timeout/2, dead...)
-			_, before, _ := r.stats()
-			time.Sleep(12 * timeout)
-			most, reads, hanged := r.stats()
-			t.Logf("%d reads, %d of them hung, at most %d at once", reads-before, hanged, most)
-			if most > tc.most {
-				t.Errorf("%d reads were running at once, want at most %d", most, tc.most)
-			}
-			if most < polls || (hanged > 0) != (tc.dead > 0) {
-				t.Errorf("the test did not load the device: most %d, hung %d", most, hanged)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				r := newSlowDevice(false)
+				m := newSlowManager(t, r, timeout, polls)
+				for i := range 60 {
+					subscribe(t, m, item(fmt.Sprint("ok", i), time.Second))
+				}
+				var dead []string
+				for i := range tc.dead {
+					dead = append(dead, fmt.Sprint("dead", i))
+					subscribe(t, m, item(dead[i], 200*time.Millisecond))
+				}
+				r.set(timeout/2, dead...)
+				_, before, _ := r.stats()
+				time.Sleep(12 * timeout)
+				most, reads, hanged := r.stats()
+				t.Logf("%d reads, %d of them hung, at most %d at once", reads-before, hanged, most)
+				if most > tc.most {
+					t.Errorf("%d reads were running at once, want at most %d", most, tc.most)
+				}
+				if most < polls || (hanged > 0) != (tc.dead > 0) {
+					t.Errorf("the test did not load the device: most %d, hung %d", most, hanged)
+				}
+			})
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -388,12 +389,16 @@ func (s *gatedStatus) GetStatus(ctx context.Context) (backend.ServerStatus, erro
 // is "the current state of the server" (§3.1.8 p. 36), but a long poll
 // answered with the one from before its hold, up to two minutes old.
 func TestHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
+	synctest.Test(t, testHandlePolledRefreshReportsTheStateAtReply)
+}
+
+func testHandlePolledRefreshReportsTheStateAtReply(t *testing.T) {
 	for _, hang := range []bool{false, true} {
 		st := &gatedStatus{newTestStatus(), newHangGate(t)}
 		r := newTestReader()
 		r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 		h := newTestHandler(t, backend.Backend{Status: st, Reader: r},
-			Config{ReapInterval: time.Hour, StatusCacheTTL: time.Millisecond}, nil)
+			Config{ReapInterval: time.Hour, StatusCacheTTL: time.Millisecond}, bubbleClock{})
 		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "c", true)))
 
 		hold := time.Now().Add(300 * time.Millisecond).UTC().Format(time.RFC3339Nano)

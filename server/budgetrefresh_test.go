@@ -133,6 +133,7 @@ func TestRequestMemory_Room(t *testing.T) {
 // be returned was carried out all the same, and the client was told that it
 // would never learn which items had failed.
 func TestMemoryBudget_WriteIsRefusedBeforehand(t *testing.T) {
+	t.Parallel() // the budget is that of its own handler, nothing global
 	const n = 900
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(strings.Repeat("v", 3000)))

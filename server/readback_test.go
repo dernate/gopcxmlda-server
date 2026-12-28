@@ -387,6 +387,7 @@ var longCode = xmlda.QName{Space: "http://vendor.example/" + strings.Repeat("n",
 // answers, a request it was given is answered with the result of each item,
 // and only one whose results might not fit is refused.
 func TestHandleWrite_SizeLimitIsSettledBeforeWriting(t *testing.T) {
+	t.Parallel() // own handlers and backends, nothing global
 	const limit = 10_000
 	vendor := func(prefix string) xmlda.ErrorCode {
 		return xmlda.ErrorCode{QName: xmlda.QName{Space: longCode.Space, Local: prefix + longCode.Local}}

@@ -13,7 +13,11 @@ import (
 
 func newLifecycleServer(t *testing.T, addr string) *Server {
 	t.Helper()
-	srv, err := NewServer(addr, Deps{Backend: amplifyingBackend()}, Config{})
+	// The limit on a request's headers bounds the TLS handshake too, and
+	// its default of 10 s is soon over on a test machine that stands still.
+	// None of the tests is about these limits.
+	srv, err := NewServer(addr, Deps{Backend: amplifyingBackend()},
+		Config{ReadHeaderTimeout: eventually, ReadTimeout: eventually})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,13 +24,19 @@ import (
 // by the test, so a machine that pauses the test itself does not distort
 // the expectation; the tolerance leaves room for ticks a loaded machine
 // genuinely delays by more than a whole period.
+//
+// The tolerances lie between the two things to tell apart. The defect, as
+// measured when it was fixed, took 58 of 100, 18 of 30 and 6 of 10 samples.
+// A machine with a load of about 50, under the race detector, has been seen to
+// take 78 of 100 at 20 ms, where a period is shorter than such a machine takes
+// to schedule a goroutine; at the longer rates nothing of the kind.
 func TestPoll_RealClock_SamplesEveryPeriod(t *testing.T) {
 	for _, tc := range []struct {
 		rate    time.Duration
 		periods int
 		slack   int // samples a loaded machine may lose
 	}{
-		{20 * time.Millisecond, 100, 20},
+		{20 * time.Millisecond, 100, 30},
 		{100 * time.Millisecond, 30, 4},
 		{500 * time.Millisecond, 10, 1},
 	} {
