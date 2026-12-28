@@ -133,7 +133,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		}
 		var err error
 		if list.Properties, err = h.itemProperties(values, res.Value, asked, req.ReturnPropertyValues); err != nil {
-			refuseResponse(h, w, "GetProperties", soapVersion(doc), wire.GetPropertiesResponse{}, err, "")
+			refuseResponse(h, w, "GetProperties", soapVersion(doc), err, "")
 			return
 		}
 		for _, p := range list.Properties {

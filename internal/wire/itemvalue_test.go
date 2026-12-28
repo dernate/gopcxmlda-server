@@ -214,9 +214,8 @@ func TestItemValue_QualityOmittedWhenNil(t *testing.T) {
 
 // TestItemValue_QualityNilVsEmptyElement pins the decode-side half: nil
 // distinguishes "no <Quality> element" from "<Quality/> with no
-// attributes". The previous value-typed field could not draw that line
-// (OPCQuality's own fields are pointers, so comparing against the zero
-// value compared pointer identity), so a client explicitly writing
+// attributes". A field that is no pointer could not draw that line, because
+// an OPCQuality without attributes is the zero one, so a client explicitly writing
 // good/none/0 had its quality silently dropped.
 func TestItemValue_QualityNilVsEmptyElement(t *testing.T) {
 	var absent ItemValue

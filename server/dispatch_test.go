@@ -142,12 +142,12 @@ func TestWriteResponse_EncodeFailure_FallsBackToFault(t *testing.T) {
 	// represent, which nothing else surfaces.
 	var sawError bool
 	for _, line := range logged.Lines() {
-		if strings.HasPrefix(line, "ERROR ") && strings.Contains(line, "encoding the response failed") {
+		if strings.HasPrefix(line, "ERROR ") && strings.Contains(line, "encoding the response failed") && strings.Contains(line, "operation Read") {
 			sawError = true
 		}
 	}
 	if !sawError {
-		t.Errorf("an encode failure produced no Error-level log line; got %v", logged.Lines())
+		t.Errorf("an encode failure produced no Error-level log line that names the operation; got %v", logged.Lines())
 	}
 	var env soap.Envelope[struct{}]
 	if err := xml.Unmarshal(rec.Body.Bytes(), &env); err != nil {

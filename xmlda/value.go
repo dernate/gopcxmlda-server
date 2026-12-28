@@ -304,13 +304,11 @@ func (v Value) Equal(other Value) bool {
 		return v.typeName == other.typeName && bytes.Equal(v.raw.InnerXML, other.raw.InnerXML) &&
 			maps.Equal(v.raw.Namespaces, other.raw.Namespaces)
 	case KindQuality:
-		// Compared through the accessors, not field by field: OPCQuality
-		// holds its enum fields as pointers so an absent attribute is
-		// distinguishable from a present one, and == on those compares
-		// addresses. The accessors resolve absent to the schema default,
-		// which is what makes an explicit QualityField="good" and an
-		// omitted one compare equal — as they must, since they mean the
-		// same quality.
+		// Compared through the accessors, not with ==: OPCQuality tells an
+		// absent attribute from a present one. The accessors resolve absent
+		// to the schema default, which is what makes an explicit
+		// QualityField="good" and an omitted one compare equal — as they
+		// must, since they mean the same quality.
 		a, aok := v.scalar.(OPCQuality)
 		b, bok := other.scalar.(OPCQuality)
 		if !aok || !bok {
@@ -659,7 +657,7 @@ func NewDate(t time.Time) Value {
 // rules of XML Schema (see ValidDuration).
 func NewDuration(iso8601 string) (Value, error) {
 	if !ValidDuration(iso8601) {
-		return Value{}, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", iso8601)
+		return Value{}, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", lexical.Shortened(iso8601))
 	}
 	return durationValue(iso8601), nil
 }

@@ -123,7 +123,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *wi
 	var codes []xmlda.ErrorCode
 	for i, it := range req.ItemList.Items {
 		if err := values.next(); err != nil {
-			refuseResponse(h, w, "Read", soapVersion(doc), wire.ReadResponse{}, err, "")
+			refuseResponse(h, w, "Read", soapVersion(doc), err, "")
 			return
 		}
 		if it.DecodeErr != nil {

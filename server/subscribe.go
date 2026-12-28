@@ -355,7 +355,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	for i := range req.ItemList.Items {
 		if err := values.next(); err != nil {
 			undelivered = err
-			refuseResponse(h, w, "Subscribe", soapVersion(doc), wire.SubscribeResponse{}, err, "")
+			refuseResponse(h, w, "Subscribe", soapVersion(doc), err, "")
 			return
 		}
 		if decodeErrs[i] != nil {
@@ -401,7 +401,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	out, err := encodeResponse(h, w, version, resp)
 	if err != nil {
 		undelivered = err
-		refuseResponse(h, w, "Subscribe", version, resp, err, "")
+		refuseResponse(h, w, "Subscribe", version, err, "")
 		return
 	}
 	finish, err := sendAllButLast(ctx, w, version, out)

@@ -157,7 +157,7 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 	}
 	if cause := err; cause != nil {
 		return func() {
-			refuseResponse(h, w, opName, version, resp, cause, ", even with only the latest value of each item; "+
+			refuseResponse(h, w, opName, version, cause, ", even with only the latest value of each item; "+
 				"ask for fewer ServerSubHandles at once, or subscribe fewer items per subscription")
 		}, subscription.ErrFaulted
 	}

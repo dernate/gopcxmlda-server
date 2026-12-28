@@ -1077,7 +1077,7 @@ const polledRefreshGrace = 5 * time.Second
 func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp T) bool {
 	out, err := encodeResponse(h, w, version, resp)
 	if err != nil {
-		refuseResponse(h, w, opName, version, resp, err, "")
+		refuseResponse(h, w, opName, version, err, "")
 		return false
 	}
 	return sendResponse(w, version, out) == nil
@@ -1132,7 +1132,7 @@ func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Versi
 	return out, err
 }
 
-// refuseResponse answers with a fault because resp could not be encoded.
+// refuseResponse answers with a fault because the response could not be encoded.
 // advice, if not empty, tells the client what to do about a reply that is
 // too large.
 //
@@ -1141,7 +1141,7 @@ func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Versi
 // response or the reason — and the cause is almost always a backend
 // returning a value this library cannot represent, which the operator has
 // no other way to find.
-func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version soap.Version, resp any, err error, advice string) {
+func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version soap.Version, err error, advice string) {
 	if isBudgetError(err) {
 		h.refuseMemory(w, version, opName, err, false)
 		return
@@ -1166,7 +1166,7 @@ func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version so
 		return
 	}
 	h.log.Error("encoding the response failed; replying with a fault instead",
-		"responseType", fmt.Sprintf("%T", resp), "error", err.Error())
+		"operation", opName, "error", err.Error())
 	writeFault(w, version, fault(xmlda.ErrFail, xmlda.StandardErrorText(xmlda.ErrFail)))
 }
 

@@ -159,7 +159,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		}
 		var err error
 		if be.Properties, err = h.itemProperties(values, el.Properties, asked, includeValues); err != nil {
-			refuseResponse(h, w, "Browse", soapVersion(doc), wire.BrowseResponse{}, err, "")
+			refuseResponse(h, w, "Browse", soapVersion(doc), err, "")
 			return
 		}
 		for _, p := range be.Properties {

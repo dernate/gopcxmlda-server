@@ -169,11 +169,10 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 			// a non-nil one means the element was present, even when it
 			// carried no attributes and so specified the wire defaults
 			// explicitly. That distinction is why ItemValue.Quality is a
-			// pointer: the previous comparison against the zero
-			// OPCQuality could not draw it (OPCQuality's fields are
-			// themselves pointers, making the comparison pointer
-			// identity), so an explicit <Quality/> was silently dropped
-			// instead of being written. Quality and Timestamp are tracked
+			// pointer: an OPCQuality without attributes is the zero
+			// one, so with a comparison against that an explicit
+			// <Quality/> was silently dropped instead of being
+			// written. Quality and Timestamp are tracked
 			// independently so a client writing only one of the two
 			// doesn't spuriously synthesize the other.
 			if it.Quality != nil {

@@ -2,8 +2,10 @@ package xmlda
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -262,6 +264,9 @@ func mustArray(t *testing.T, v Value) Array {
 }
 
 func TestNewDuration(t *testing.T) {
+	if _, err := NewDuration(strings.Repeat("x", 4096)); err == nil || len(err.Error()) > 400 {
+		t.Errorf("want an error that quotes no more than the beginning of a long literal, got %d bytes", len(fmt.Sprint(err)))
+	}
 	v, err := NewDuration("-P1Y2M3DT4H5M6.7S")
 	if got, gerr := v.Duration(); err != nil || gerr != nil || got != "-P1Y2M3DT4H5M6.7S" || v.Type() != TypeDuration {
 		t.Errorf("got %s %q, %v, %v", v.Type(), got, err, gerr)
