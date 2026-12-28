@@ -928,33 +928,40 @@ main = do
             "subscribe-returns-time-without-timezone"
             (sameValues (map #value (take 1 subItems)) [dateTimeValue (1899, 12, 30) (6, 30) Nothing])
             (show (map #value (take 1 subItems)))
-          forM_ (#serverSubHandle sub) $ \mixed -> do
-            withDead <- refreshAll True [mixed, h] Nothing 0
-            withOk "polled-refresh-mixed-parses" withDead $ \r -> do
-              check
-                "polled-refresh-names-the-invalid-handle"
-                (V.toList (#invalidServerSubHandles r) == [h] && map #subscriptionHandle (V.toList (#rItemList r)) == [Just mixed])
-                (show (#invalidServerSubHandles r, map #subscriptionHandle (V.toList (#rItemList r))))
-              check
-                "polled-refresh-carries-error-texts"
-                (hasErrorTexts [("E_NOSUBSCRIPTION", noSubscriptionText)] (#errors r))
-                (showErrors (#errors r))
-              -- The rejected ones are not part of the subscription.
-              let names = [#clientItemHandle i | l <- V.toList (#rItemList r), i <- V.toList (#items l)]
-              check "polled-refresh-returns-all-accepted-items" (names == [Just shiftStart, Just offset]) (show names)
-              check
-                "polled-refresh-returns-time-without-timezone"
-                (sameValues (valuesOf shiftStart (#rItemList r)) [dateTimeValue (1899, 12, 30) (6, 30) Nothing])
-                (show (valuesOf shiftStart (#rItemList r)))
-            forM_ [("nan", 0 / 0), ("infinity", 1 / 0), ("minus-infinity", -1 / 0)] $ \(name, d) -> do
-              _ <- op Opc.write (writeReq [writeItem offset (Opc.DoubleValue d)] False)
-              begin <- getCurrentTime
-              changed <- refreshAll False [mixed] (Just begin) 5000
-              withOk ("polled-refresh-delivers-" <> name) changed $ \r -> do
-                let values = valuesOf offset (#rItemList r)
-                check ("polled-refresh-delivers-" <> name) (sameValues values [Opc.DoubleValue d]) (show values)
-            _ <- op Opc.write (writeReq [writeItem offset (Opc.DoubleValue 0)] False)
-            () <$ op Opc.subscriptionCancel (Opc.SubscriptionCancel (Just mixed) Nothing)
+          -- Without a handle the checks below fail, each of them. They must
+          -- not depend on there being one, or they would not be missed.
+          let mixed = fromMaybe "" (#serverSubHandle sub)
+          check "subscribe-mixed-returns-handle" (not (Text.null mixed)) (show (#serverSubHandle sub))
+          withDead <- refreshAll True [mixed, h] Nothing 0
+          let checkMixed name holds shown = check name (either (const False) holds withDead) (either show shown withDead)
+          checkMixed
+            "polled-refresh-names-the-invalid-handle"
+            (\r -> V.toList (#invalidServerSubHandles r) == [h] && map #subscriptionHandle (V.toList (#rItemList r)) == [Just mixed])
+            (\r -> show (#invalidServerSubHandles r, map #subscriptionHandle (V.toList (#rItemList r))))
+          checkMixed
+            "polled-refresh-carries-error-texts"
+            (hasErrorTexts [("E_NOSUBSCRIPTION", noSubscriptionText)] . #errors)
+            (showErrors . #errors)
+          -- The rejected ones are not part of the subscription.
+          let names :: Opc.SubscriptionPolledRefreshResponse -> [Maybe Text]
+              names r = [#clientItemHandle i | l <- V.toList (#rItemList r), i <- V.toList (#items l)]
+          checkMixed
+            "polled-refresh-returns-all-accepted-items"
+            (\r -> names r == [Just shiftStart, Just offset])
+            (show . names)
+          checkMixed
+            "polled-refresh-returns-time-without-timezone"
+            (\r -> sameValues (valuesOf shiftStart (#rItemList r)) [dateTimeValue (1899, 12, 30) (6, 30) Nothing])
+            (\r -> show (valuesOf shiftStart (#rItemList r)))
+          forM_ [("nan", 0 / 0), ("infinity", 1 / 0), ("minus-infinity", -1 / 0)] $ \(name, d) -> do
+            _ <- op Opc.write (writeReq [writeItem offset (Opc.DoubleValue d)] False)
+            begin <- getCurrentTime
+            changed <- refreshAll False [mixed] (Just begin) 5000
+            withOk ("polled-refresh-delivers-" <> name) changed $ \r -> do
+              let values = valuesOf offset (#rItemList r)
+              check ("polled-refresh-delivers-" <> name) (sameValues values [Opc.DoubleValue d]) (show values)
+          _ <- op Opc.write (writeReq [writeItem offset (Opc.DoubleValue 0)] False)
+          () <$ op Opc.subscriptionCancel (Opc.SubscriptionCancel (Just mixed) Nothing)
 
   -- A fault that is not about subscriptions at all: an empty request
   -- body is a sender-side fault, and the client must surface it as one
