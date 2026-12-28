@@ -204,3 +204,30 @@ func TestWrite_OnlyLiteralsOfTheType(t *testing.T) {
 		}
 	}
 }
+
+// TestQNameValue_NamespaceIsAURI: a QName is "an anyURI and an NCName" (XML
+// Schema Part 2 §3.2.18). A client could not read a reply with another one.
+func TestQNameValue_NamespaceIsAURI(t *testing.T) {
+	qname := func(uri string) string {
+		return `<Value xmlns:q="` + uri + `" xsi:type="xsd:QName">q:a</Value>`
+	}
+	expectRefused(t, []string{qname("%zz"), qname("a#b#c"), qname("http://a.example/[b]"),
+		`<Value xmlns:q="%zz" xsi:type="opc:ArrayOfAnyType"><anyType xsi:type="xsd:QName">q:a</anyType></Value>`})
+	if codes, got := writeValues(t, qname("urn:v"), qname("a b"), qname("http://a.example/%20")); strings.Join(codes, "") != "" || got[1] == nil {
+		t.Errorf("results %q, the backend got %v", codes, got)
+	}
+
+	bad := xmlda.NewQNameValue(xmlda.QName{Space: "%zz", Local: "a"})
+	h := costHandler(t, bad, Config{})
+	resp := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h, readRequestBody([]string{"A"})))
+	if it := resp.RItemList.Items[0]; it.ResultID != xmlda.ErrFail || it.Value != nil {
+		t.Errorf("a backend's value: %+v, want E_FAIL and no value", it)
+	}
+
+	// The names of properties and result codes are left as they are.
+	h = newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Properties: &testProperties{
+		props: map[backend.ItemRef][]backend.Property{{ItemName: "A"}: {{Name: "p", Namespace: "%zz"}}}}}, Config{}, nil)
+	if raw := readBody(t, postSOAP(t, h, getPropertiesRequestBody("A"))); !strings.Contains(raw, `:p"`) {
+		t.Errorf("the property is not in the reply: %s", raw)
+	}
+}

@@ -260,8 +260,9 @@ type Value struct {
 	// longNamespaceOK says that v was decoded with a namespace name beyond
 	// DefaultMaxNamespaceLength, as its type or in its content. It is
 	// possible text then: encoding/xml refuses characters that XML does not
-	// have, also as references. All values of a request can share one name of
-	// megabytes, and reading it for each of them took minutes.
+	// have, also as references. Nor is it anything but a URI, if it is that of
+	// a QName value; see prefixBinding.noURI. All values of a request can share
+	// one name of megabytes, and reading it for each of them took minutes.
 	longNamespaceOK bool
 	// checked is set once the value has passed CheckEncodable on its way into a
 	// reply; see checkOnce.
@@ -2331,6 +2332,9 @@ func (v *Value) decodeScalar(d *xml.Decoder, start xml.StartElement, st ScalarTy
 		qn, err := resolveQNameIn(d, start.Attr, text)
 		if err != nil {
 			return true, err
+		}
+		if len(qn.Space) > DefaultMaxNamespaceLength && namesNoURI(d, start.Attr, text) {
+			return true, fmt.Errorf("xmlda: the value is not a possible %s: %s", tn, noNamespaceURI)
 		}
 		v.kind, v.typ, v.typeName, v.scalar = KindScalar, st, tn, qn
 		return true, nil

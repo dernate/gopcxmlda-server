@@ -101,6 +101,10 @@ type prefixBinding struct {
 	offset int64
 	uri    string
 	bound  bool
+	// noURI is set for a uri beyond DefaultMaxNamespaceLength that is none. It
+	// is found out once for the declaration, and not for each of the values
+	// that use the prefix.
+	noURI bool
 }
 
 // countSteps, if a test has set it, is told how many entries a search over
@@ -119,8 +123,13 @@ func steps(n int) {
 // lookup returns the URI prefix is bound to at offset. ok is false if no
 // declaration of it is in scope there.
 func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) {
+	b := t.bindingAt(prefix, offset)
+	return b.uri, b.bound
+}
+
+func (t *prefixTable) bindingAt(prefix string, offset int64) prefixBinding {
 	if prefix == "xml" {
-		return xmlNamespace, true // bound by definition, in every document
+		return prefixBinding{uri: xmlNamespace, bound: true} // by definition, in every document
 	}
 	bindings := t.bindings[prefix]
 	i := sort.Search(len(bindings), func(i int) bool {
@@ -128,9 +137,9 @@ func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) 
 		return bindings[i].offset > offset
 	}) - 1
 	if i < 0 {
-		return "", false
+		return prefixBinding{}
 	}
-	return bindings[i].uri, bindings[i].bound
+	return bindings[i]
 }
 
 // decoderScopes associates a *xml.Decoder instance with the prefixScope
@@ -188,9 +197,9 @@ type documentHead struct {
 // it is in.
 func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, documentHead, error) {
 	table := &prefixTable{bindings: map[string][]prefixBinding{}}
-	// inScope holds, per prefix, the URIs the open elements bind it to, the
+	// inScope holds, per prefix, what the open elements bind it to, the
 	// innermost last.
-	inScope := map[string][]string{}
+	inScope := map[string][]prefixBinding{}
 	d := newDecoder(raw)
 	depth := 0
 	type openElement struct {
@@ -236,10 +245,11 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			for _, prefix := range closed.declared {
 				outer := inScope[prefix][:len(inScope[prefix])-1]
 				inScope[prefix] = outer
-				b := prefixBinding{offset: d.InputOffset()}
+				var b prefixBinding
 				if len(outer) > 0 {
-					b.uri, b.bound = outer[len(outer)-1], true
+					b = outer[len(outer)-1]
 				}
+				b.offset = d.InputOffset()
 				table.bindings[prefix] = append(table.bindings[prefix], b)
 			}
 			continue
@@ -317,9 +327,9 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			if !ok {
 				continue
 			}
-			inScope[prefix] = append(inScope[prefix], a.Value)
-			table.bindings[prefix] = append(table.bindings[prefix],
-				prefixBinding{offset: d.InputOffset(), uri: a.Value, bound: true})
+			b := prefixBinding{offset: d.InputOffset(), uri: a.Value, bound: true, noURI: isLongNoURI(a.Value)}
+			inScope[prefix] = append(inScope[prefix], b)
+			table.bindings[prefix] = append(table.bindings[prefix], b)
 			declared = append(declared, prefix)
 		}
 		path = append(path, openElement{local: se.Name.Local, declared: declared})
@@ -492,6 +502,30 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 		}
 	}
 	return resolveQName(d, raw)
+}
+
+// isLongNoURI is what prefixBinding.noURI says.
+func isLongNoURI(uri string) bool {
+	if len(uri) <= DefaultMaxNamespaceLength {
+		return false
+	}
+	steps(len(uri))
+	return !isAnyURI(uri)
+}
+
+// namesNoURI reports whether the prefix of raw, which resolveQNameIn has
+// resolved to a name beyond DefaultMaxNamespaceLength, is bound to something
+// that is no URI.
+func namesNoURI(d *xml.Decoder, elemAttrs []xml.Attr, raw string) bool {
+	prefix, _, hasPrefix := strings.Cut(raw, ":")
+	if !hasPrefix {
+		prefix = ""
+	}
+	if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
+		return isLongNoURI(uri)
+	}
+	scope, ok := decoderScopes.Load(d)
+	return ok && scope.(*prefixScope).table.bindingAt(prefix, d.InputOffset()).noURI
 }
 
 // errNoDefaultNamespace is why a name without a prefix is not resolved. It

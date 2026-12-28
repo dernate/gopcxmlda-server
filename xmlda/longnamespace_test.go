@@ -79,6 +79,37 @@ func TestDecodedNamespace_IsPossibleText(t *testing.T) {
 	}
 }
 
+// TestLongNamespace_OfAQNameIsAURI: it is not read for each value, but it is
+// read, wherever it is declared.
+func TestLongNamespace_OfAQNameIsAURI(t *testing.T) {
+	uri := "urn:" + strings.Repeat("n", DefaultMaxNamespaceLength)
+	bad := uri + "%zz"
+	value := func(declaration string) string {
+		return `<anyType ` + declaration + ` xsi:type="xsd:QName">q:t</anyType>`
+	}
+	for name, tc := range map[string]struct {
+		outer, elements string
+		ok              bool
+	}{
+		"outside":              {uri, value(""), true},
+		"bad outside":          {bad, value(""), false},
+		"on the element":       {bad, value(`xmlns:q="` + uri + `"`), true},
+		"bad on the element":   {uri, value(`xmlns:q="` + bad + `"`), false},
+		"after the element":    {uri, value(`xmlns:q="urn:x"`) + value(""), true},
+		"bad after an element": {bad, value(`xmlns:q="urn:x"`) + value(""), false},
+	} {
+		doc, err := NewDocumentWithLimits([]byte(`<Value xmlns="`+Namespace+`" xmlns:xsd="`+XSDNamespace+`" xmlns:xsi="`+XSINamespace+
+			`" xmlns:q="`+tc.outer+`" xsi:type="ArrayOfAnyType">`+tc.elements+`</Value>`), DocumentLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v Value
+		if err := doc.Decode(&v); (err == nil) != tc.ok {
+			t.Errorf("%s: %v, accepted should be %v", name, err, tc.ok)
+		}
+	}
+}
+
 // TestValidText_IsWhatXMLAllows compares it with the plain definition, for
 // texts in which every kind of character comes at every offset.
 func TestValidText_IsWhatXMLAllows(t *testing.T) {

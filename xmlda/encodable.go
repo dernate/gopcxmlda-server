@@ -91,8 +91,11 @@ func (v Value) CheckEncodable() error {
 	case KindScalar:
 		if qn, ok := v.scalar.(QName); ok {
 			checkedBytes(len(qn.Local))
-			if !isNCName(qn.Local) || !v.possibleNamespace(qn.Space) {
+			switch {
+			case !isNCName(qn.Local) || !v.possibleNamespace(qn.Space):
 				reason = "it is not a qualified name"
+			case !v.longNamespaceOK && !isAnyURI(qn.Space):
+				reason = noNamespaceURI
 			}
 			break
 		}
@@ -145,6 +148,11 @@ func (v Value) CheckEncodable() error {
 	}
 	return nil
 }
+
+// noNamespaceURI is what is wrong with a QName whose namespace could be
+// written, but not be part of a value: "an anyURI and an NCName" (XML Schema
+// Part 2 §3.2.18).
+const noNamespaceURI = "its namespace is not a URI"
 
 // possibleNamespace reports whether uri, of v's type or its content, can be
 // the name of a namespace.
