@@ -6,7 +6,7 @@ Foundation. This page is a map of it and of the other documents here.
 | Document | Content |
 |---|---|
 | [requirements.md](requirements.md) | What the specification requires of a server, with page numbers |
-| [traceability-matrix.md](traceability-matrix.md) | The code and tests for each requirement, and what is not covered |
+| [traceability-matrix.md](traceability-matrix.md) | The code and tests for each requirement, and its status |
 | [type-mapping.md](type-mapping.md) | Data types, their forms on the wire, conversions |
 | [error-mapping.md](error-mapping.md) | Result codes and SOAP faults |
 | [open-questions.md](open-questions.md) | Ambiguities of the specification and how they are read |

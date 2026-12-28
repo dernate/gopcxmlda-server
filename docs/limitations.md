@@ -146,7 +146,8 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 - **Writing a quality or a timestamp without a value** is `E_NOTSUPPORTED` (§3.4.1, p.52).
 - **The server passes a written value on whatever the quality.** That the value of a write is ignored if the
   quality is not good (§3.4.1, p.52), and that an item takes a quality and a timestamp both or neither, is up
-  to the backend, by [its contract](backend-implementation.md#writing). The server still refuses a value that
+  to the backend, by [its contract](backend-implementation.md#writing)
+  ([ADR-023](architecture/decisions/023-writing-qualifiers.md)). The server still refuses a value that
   is no literal of its type (`E_BADTYPE`), also next to such a quality. What the conformance kit cannot detect
   of this is in `go doc ./backend/backendtest`.
 

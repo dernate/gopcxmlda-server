@@ -14,7 +14,9 @@
 | `Content-Type`, if there is one, must be `text/xml`, `application/soap+xml` or `application/xml`. | HTTP 415 |
 | Read the body, bounded by `Config.MaxRequestBodyBytes` and accounted against `Config.MaxBufferedBytes` (`server/budget.go`). | `E_OUTOFMEMORY` fault; HTTP 408 or 400 |
 | Reserve what decoding takes. | `E_OUTOFMEMORY` fault |
-| First pass over the document (`internal/wire/namespace.go`, `charset.go`): character set, well-formedness, namespace prefixes by position, nesting depth, items per list, length of namespace names. | SOAP fault |
+| First pass over the document (`internal/wire/namespace.go`, `charset.go`): character set, well-formedness, no document type or other markup declaration, namespace prefixes by position, nesting depth, items per list, length of namespace names. | SOAP fault |
+| The namespace of the `Envelope` is that of SOAP 1.1, of SOAP 1.2, or none ([ADR-022](decisions/022-envelope-and-markup.md)). | `VersionMismatch` fault, in the form the `Content-Type` names |
+| The `Envelope` has a `Body` in its namespace, and nothing else it may not hold (`envelopeStructureError`). | client fault |
 | Find the operation in the SOAP body (`internal/wire/dispatch.go`). The reply uses the SOAP version of the request. | client fault; `E_NOTSUPPORTED` for an unknown operation |
 | For `SubscriptionPolledRefresh`, take a slot of `Config.MaxConcurrentPolledRefresh`. | `E_OUTOFMEMORY` fault |
 | Set the context deadline: `Config.RequestTimeout`; for a refresh, `Config.MaxPolledRefreshWait` plus 5 s. | |
@@ -55,8 +57,8 @@ The calls of `GetStatus`, `Read`, `Write`, `Browse` and `GetProperties` requests
   `BackendTimeout` the server waits for as long as the call takes.
 - A panic is recovered, logged and answered with a fault. A call that ends its goroutine
   (`runtime.Goexit`) is treated as a panic. A panic after the server has given up is logged.
-- There is no limit on the calls of `Read`, `Write`, `Browse` and `GetProperties` that were given up and have
-  not returned.
+- There is no limit on the calls of `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` that were given
+  up and have not returned ([server configuration](../server-configuration.md#device-load)).
 - A `RequestDeadline` that passes during a call turns the items without a result into `E_TIMEDOUT`
   (`server/deadline.go`).
 - A result list that does not have one entry per requested item fails every item with `E_FAIL`
@@ -96,7 +98,7 @@ a code is exchanged for that of `Config.ErrorText`; a text that says what in par
 is written. A text is bounded in length and never contains a backend's error text. Every SOAP fault has HTTP
 status 500 ([ADR-016](decisions/016-fault-http-status.md)). A SOAP 1.2 fault with an OPC code has `Sender` or
 `Receiver` as `Code` and the OPC code as `Subcode`; a fault that has only a SOAP code (an unreadable request,
-`MustUnderstand`) has no `Subcode`.
+`MustUnderstand`, `VersionMismatch`) has no `Subcode`.
 
 ## A subscribed value
 
