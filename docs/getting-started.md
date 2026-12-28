@@ -1,11 +1,7 @@
 # Getting started
 
 This page builds the smallest useful server: one read-only item, served over HTTP. It needs Go 1.26 or
-newer and this module:
-
-```sh
-go get github.com/dernate/gopcxmlda-server
-```
+newer and the module `github.com/dernate/gopcxmlda-server`.
 
 For writable items, Browse, GetProperties, pushed subscription changes and a controlled shutdown, see
 [`examples/basic-server`](../examples/basic-server/) with its `memorybackend` package.
