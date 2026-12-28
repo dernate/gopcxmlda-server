@@ -287,6 +287,17 @@ func TestImpossibleCode_InAChangeEvent(t *testing.T) {
 	}
 }
 
+// TestCode_WithAReplacementCharacterInItsName: U+FFFD is no character of a name
+// for XML's grammar, but the parsers let it pass in a value, and a text of the
+// backend has it already if that could not convert its own. The code is sent.
+func TestCode_WithAReplacementCharacterInItsName(t *testing.T) {
+	code := xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:v", Local: "E_K\uFFFDln"}}
+	h, _ := codeBackend{read: code}.handler(t, Config{})
+	if raw := readBody(t, postSOAP(t, h, opElement("Read", "", codeItems))); !strings.Contains(raw, ":E_K\uFFFDln\"") || strings.Contains(raw, "E_FAIL") {
+		t.Errorf("want the code as it is: %s", raw)
+	}
+}
+
 // TestImpossibleCode_InAFault: the same for a code that is for the whole
 // operation, from the backend or from Config.RequiresFault.
 func TestImpossibleCode_InAFault(t *testing.T) {
