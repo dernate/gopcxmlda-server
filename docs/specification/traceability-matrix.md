@@ -1,100 +1,283 @@
-# Traceability Matrix
+# Traceability matrix
 
-Maps each requirement in `requirements.md` to its target Go package and planned/actual tests. Status values:
-`not started`, `in progress`, `implemented`, `tested`, `blocked` (see `open-questions.md` /
-`docs/development/tasks.md` for blockers). This file is updated at the end of every milestone — see
-`docs/development/implementation-plan.md`.
+For every requirement of [requirements.md](requirements.md): the code that meets it, the tests that fail if it is violated, and its status.
 
-| REQ ID | Package | Planned test(s) | Status |
-|---|---|---|---|
-| REQ-NS-001 | xmlda | `internal/wire/dispatch_test.go` — dispatch by URI across alternative prefixes | tested |
-| REQ-NS-002 | xmlda | `internal/wire/namespace_test.go` — resolveQName with alternative/missing/wrong-URI prefixes | tested |
-| REQ-SERVER-001 | xmlda, server | `internal/wire/*_test.go` wire round-trip; `server/*_test.go` — HTTP round trip for all 8 operations | tested |
-| REQ-SERVER-002 | xmlda, server | `server/requiresfault_test.go` — `RequiresFault` matrix; `server/dispatch_test.go` — ServerState fault matrix | tested |
-| REQ-SERVER-003 | xmlda, server | `internal/wire/dispatch_test.go`, `server/dispatch_test.go` — unknown operation | tested |
-| REQ-STATUS-001 | xmlda, server | `internal/wire/getstatus_test.go` (incl. `TestGetStatusRequest_RealFixture`); `server/getstatus_test.go` | tested |
-| REQ-STATUS-002 | xmlda, backend, server | `internal/wire/getstatus_test.go` (incl. `TestGetStatusResponse_RealFixture`); `server/getstatus_test.go` | tested |
-| REQ-STATUS-003 | server | `server/getstatus_test.go` — `TestHandleGetStatus_StartTimeConstantAcrossCalls` | tested |
-| REQ-STATUS-004 | xmlda | `internal/wire/getstatus_test.go` — wire round-trip; "at least 1" is a backend-authoring contract, not separately enforced by this library | tested (wire-level) |
-| REQ-STATUS-005 | xmlda, server | `internal/wire/getstatus_test.go`; `server/getstatus_test.go` — always includes `InterfaceVersion10` | tested |
-| REQ-READ-001 | xmlda | `internal/wire/itemparams_test.go` — hierarchical override precedence; real-fixture 7-segment item path in `TestReadRequest_RealFixture_ArrayOfDouble` | tested |
-| REQ-READ-002 | xmlda, server | `internal/wire/read_test.go` (incl. `TestReadRequest_RealFixture`); `server/read_test.go` — `TestHandleRead_EmptyItemList_Faults` | tested |
-| REQ-READ-003 | xmlda, server | `internal/wire/read_test.go` (incl. `TestReadResponse_RealFixture`); `server/read_test.go` — `TestHandleRead_OrderPreservedAcrossMultipleItems` | tested |
-| REQ-READ-004 | backend, server | MaxAge is threaded through to `backend.ReadRequestItem.MaxAge`; no dedicated test of backend-side MaxAge *semantics* (that's the backend's own responsibility, not this library's) | implemented |
-| REQ-READ-005 | xmlda, server | `internal/wire/read_test.go`; `server/read_test.go` — `TestHandleRead_PartialSuccess` | tested |
-| REQ-READ-006 | server | `server/dispatch_test.go` — ServerState fault matrix covers Read | tested |
-| REQ-WRITE-001 | xmlda, server | `internal/wire/write_test.go`; `server/write_test.go` — `TestHandleWrite_ReturnValuesOnReply` | tested |
-| REQ-WRITE-002 | xmlda, server | `internal/wire/write_test.go`; `server/write_test.go` — `TestHandleWrite_EmptyItemList_Faults` | tested |
-| REQ-WRITE-003 | xmlda, backend, server | `internal/wire/write_test.go` wire round-trip; atomic Quality/Timestamp detection fixed and used in `server/write.go` (independent tracking bug caught and fixed — see tasks.md) | implemented |
-| REQ-WRITE-004 | server | `server/write.go` — a Write item with no `<Value>` element (a semantic REQ-WRITE-003 violation) resolves to E_BADTYPE; `server/write_test.go` — `TestHandleWrite_MissingValueElement_NoPanic` | tested |
-| REQ-WRITE-005 | xmlda, server | `internal/wire/write_test.go`; `server/write.go` propagates `WriteOutcome.Clamped` ⇒ S_CLAMP | tested |
-| REQ-WRITE-006 | server | `server/write_test.go` — `TestHandleWrite_UnknownItem` | tested |
-| REQ-WRITE-007 | server | `server/dispatch_test.go` — ServerState fault matrix covers Write | tested |
-| REQ-SUBSCRIPTION-001 | xmlda, subscription, server | `internal/wire/subscribe_test.go` golden fixture; `internal/subscription/create_test.go`; `server/subscribe_test.go` | tested |
-| REQ-SUBSCRIPTION-002 | xmlda, subscription, server | `internal/subscription/create_test.go` — `TestCreate_AllInvalidItems_EmptyHandle`; `server/subscribe_test.go` | tested |
-| REQ-SUBSCRIPTION-003 | subscription | `internal/subscription/refresh_test.go` — buffering/deadband tests exercise these fields end-to-end | tested |
-| REQ-SUBSCRIPTION-004 | xmlda, subscription | `internal/wire/subscriptionpolledrefresh_test.go` (incl. `TestSubscriptionPolledRefreshRequest_RealFixture`); `internal/subscription/refresh_test.go` — `TestPolledRefresh_MultipleHandlesInOneCall` | tested |
-| REQ-SUBSCRIPTION-005 | subscription, server | `internal/subscription/refresh_test.go` — Hold+Wait, early-return-on-change, change-during-hold; `server/subscribe_test.go` shutdown ordering; real-fixture request coverage in `TestSubscriptionPolledRefreshRequest_RealFixture` | tested |
-| REQ-SUBSCRIPTION-006 | subscription | `internal/subscription/refresh_test.go` — `TestPolledRefresh_ReturnAllItems_IgnoresWaitTime`; real-fixture response coverage in `TestSubscriptionPolledRefreshResponse_RealFixture` | tested |
-| REQ-SUBSCRIPTION-007 | xmlda, subscription | `internal/subscription/refresh_test.go` — buffering enabled/disabled/overflow | tested |
-| REQ-SUBSCRIPTION-008 | xmlda, subscription, server | `internal/subscription/refresh_test.go`; `server/subscribe_test.go` — `TestHandlePolledRefresh_InvalidHandle` | tested |
-| REQ-SUBSCRIPTION-009 | subscription | `internal/subscription/refresh_test.go` + `stress_test.go` — E_BUSY incl. disjoint-handle non-false-positive; `-race` clean (re-verified 2026-08-24, see tasks.md) | tested |
-| REQ-SUBSCRIPTION-010 | subscription | `internal/subscription/refresh_test.go` — mid-hold cancel/shutdown; real-fixture coverage in `TestSubscriptionCancelRequest_RealFixture` | tested |
-| REQ-SUBSCRIPTION-011 | xmlda, server | `internal/wire/subscriptioncancel_test.go` — no ReplyBase (incl. `TestSubscriptionCancelResponse_RealFixture`); `server/subscribe_test.go` | tested |
-| REQ-SUBSCRIPTION-012 | subscription | `internal/subscription/refresh_test.go` — general Timestamp propagation exercised; the spec's more elaborate sampled-vs-exception-based timing rules (§2.5.5) are not separately tested | in progress |
-| REQ-SUBSCRIPTION-013 | subscription | `internal/subscription/reaper_test.go` — fake-clock reaper sweep (abandons/spares/selective) | tested |
-| REQ-SUBSCRIPTION-014 | subscription, server | `internal/subscription/create_test.go` — `TestCancel_Idempotent`; `server/subscribe_test.go` — double cancel | tested |
-| REQ-SUBSCRIPTION-015 | subscription | `internal/subscription/create_test.go` — `TestCreate_PingRateZero_ResolvesToDefault` | tested |
-| REQ-BROWSE-001 | xmlda, server | `internal/wire/browse_test.go` (incl. `TestBrowseRequest/Response_RealFixture_Root/Deep`); `server/browse_test.go` | tested |
-| REQ-BROWSE-002 | server | `server/browse_test.go` — `TestHandleBrowse_ContinuationPointMismatch`/`SameFilters` | tested |
-| REQ-BROWSE-003 | xmlda, server | `internal/wire/browse_test.go`; `server/browse_test.go` | tested |
-| REQ-BROWSE-004 | xmlda, backend, server | `internal/wire/browse_test.go` wire round-trip; filter application is the backend's own responsibility (server passes `Filter` through unchanged) | implemented |
-| REQ-BROWSE-005 | xmlda | `internal/wire/browse_test.go` — required bool fields always present; real-fixture coverage in `TestBrowseResponse_RealFixture_Root/Deep` | tested |
-| REQ-BROWSE-006 | xmlda, server | `internal/wire/browse_test.go`; `server/browse_test.go` — `TestHandleBrowse_EmptyResultIsSuccess` | tested |
-| REQ-BROWSE-007 | xmlda, server | `internal/wire/browse_test.go`; `server/browse_test.go` — `TestHandleBrowse_RoundTrip` inline properties; real-fixture coverage in `TestBrowseResponse_RealFixture_Deep` | tested |
-| REQ-BROWSE-008 | server | `server/browse_test.go` — `TestHandleBrowse_NotSupportedWithoutBrowser`; ServerState fault matrix | tested |
-| REQ-PROPERTIES-001 | xmlda, server | `internal/wire/getproperties_test.go` (incl. `TestGetPropertiesRequest_RealFixture`); `server/getproperties_test.go` | tested |
-| REQ-PROPERTIES-002 | xmlda, server | `internal/wire/getproperties_test.go` (incl. `TestGetPropertiesResponse_RealFixture`); `server/getproperties_test.go` — `TestHandleGetProperties_UnknownItem` | tested |
-| REQ-PROPERTIES-003 | xmlda | `xmlda/property_test.go` — standard property ID table | tested |
-| REQ-PROPERTIES-004 | server | `server/getproperties_test.go` — `TestHandleGetProperties_UnknownItem` | tested |
-| REQ-TYPE-001 | xmlda | `internal/wire/valuecodec_test.go` — table-driven scalar round-trip; real `double` coverage in `TestReadResponse_RealFixture_ArrayOfDouble` | tested |
-| REQ-TYPE-002 | xmlda | `internal/wire/valuecodec_test.go` — time/date/duration (direct xsi:type per OQ-12) | tested |
-| REQ-TYPE-003 | xmlda | `internal/wire/valuecodec_test.go` — array round-trip incl. golden fixture (`ArrayOfUnsignedShort`); real `ArrayOfDouble` coverage in `TestReadResponse_RealFixture_ArrayOfDouble` | tested |
-| REQ-TYPE-004 | xmlda | `internal/wire/valuecodec_test.go` — ArrayOfAnyType nested/heterogeneous | tested |
-| REQ-TYPE-005 | xmlda | `xmlda/property_test.go` — standard property IDs incl. euType/euInfo (7/8) | tested |
-| REQ-TYPE-006 | server | `server/coerce.go` — numeric-to-numeric coercion with range checks; `server/coerce_test.go` — `TestCoerceToReqType_NilOrAnyType_Unchanged`, `_SameType_Unchanged`, `_NonNumericTarget_Fails`, `_NumericToNumeric_Succeeds`, `TestNumericToScalar_Int64Boundaries`, `_Uint64Boundaries`, `_OtherWidths_RangeChecked` | tested |
-| REQ-TYPE-007 | xmlda | `internal/wire/valuecodec_test.go` — unknown xsi:type round-trip, fuzz seeds | tested |
-| REQ-TYPE-008 | xmlda | `internal/wire/valuecodec_test.go` — TestValue_Nil | tested |
-| REQ-QUALITY-001 | xmlda | `internal/wire/qualitycodec_test.go` — enum coverage | tested |
-| REQ-QUALITY-002 | xmlda | `internal/wire/qualitycodec_test.go` — Good omits QualityField on encode | tested |
-| REQ-QUALITY-003 | xmlda, server | `internal/quality/quality_test.go`; `server/itemvalue.go` applies `ResolveValuePresence` in every response path | tested |
-| REQ-QUALITY-004 | xmlda | `internal/quality/quality_test.go` — ResolveValuePresence Uncertain | tested |
-| REQ-QUALITY-005 | server | `server/itemvalue.go`'s `buildItemValue` gates Timestamp by `ReturnItemTime`; no single dedicated cross-operation gating test | implemented |
-| REQ-ERROR-001 | soap, xmlda | `internal/soap/fault_test.go` | tested |
-| REQ-ERROR-002 | xmlda | `internal/wire/opcerrors_test.go` | tested |
-| REQ-ERROR-003 | xmlda | `internal/wire/opcerrors_test.go` — DedupeErrors | tested |
-| REQ-ERROR-004 | xmlda, server | `server/options_test.go` — `TestHandleRead_ReturnErrorTextGating`/`ReturnDiagnosticInfoGating` | tested |
-| REQ-ERROR-005 | xmlda | `xmlda/errors_test.go` — standard + vendor codes | tested |
-| REQ-TIME-001 | xmlda | `internal/wire/replybase_test.go` | tested |
-| REQ-TIME-002 | server | `server/options_test.go` — `TestHandleRead_RequestDeadlineAlreadyPassed_Faults`/`InFuture_Succeeds` | tested |
-| REQ-TIME-003 | xmlda | `internal/wire/requestoptions_test.go` | tested |
-| REQ-SECURITY-001 | server | Design review: `server` never imports or hard-codes any auth mechanism; TLS/auth are the caller's responsibility (mounting `Handler` into their own stack) | implemented |
-| REQ-SECURITY-002 | server | `server/write_test.go` — `TestHandleWrite_ReadOnlyConfig_AccessDenied`, `TestHandleWrite_NilWriter_AccessDenied` | tested |
-| REQ-LIMITS-001 | subscription, server | `internal/subscription/create_test.go` — `MaxConcurrentSubscriptions`; `server/read_test.go` — `TestHandleRead_ItemCountLimit`; `server/dispatch_test.go` — body size | tested |
-| REQ-CONFIG-001 | subscription | `internal/subscription/create_test.go`, `reaper_test.go` — default + explicit override both tested | tested |
+Status values:
 
-## Coverage summary
+- **implemented**
+- **deviation**: implemented differently from the specification on purpose; see [limitations](../limitations.md)
+- **not applicable to a server library**: the requirement concerns data only the backend has, or a process; the row says which
+- **NOT COVERED**: no test pins the requirement; the row says what there is
 
-- Total requirements: **75** (count the `REQ-` rows above; the summary previously said 68 and had drifted
-  from the table as rows were added).
-- Status distribution, recounted from the table itself: **69 tested** (68 plain `tested` plus
-  REQ-STATUS-004's `tested (wire-level)`), **5 implemented** (documented as backend-authoring
-  responsibilities or awaiting a dedicated test — see the individual rows), **1 in progress**, 0 not
-  started, 0 blocked. 69 + 5 + 1 = 75.
-- `-race` re-verification for the concurrency-sensitive rows was completed 2026-08-24 (tracked in
-  `docs/development/tasks.md`); REQ-SUBSCRIPTION-009 above is unconditionally `tested`.
+Tests are named with their file. Three sources of evidence work across many rows: `TestGoldenResponses` compares replies byte for byte; `go run ./internal/schemacheck` validates the replies of the server tests against the schema of Appendix B (needs `xmllint`); `TestForeignClients_DriveEveryOperation` drives the server with pyopcxmlda, zeep and a Haskell client (needs rootless Docker). `backend/backendtest` is the conformance kit for backends; its tests show that it catches a backend that breaks a rule. The tests in `test/` are in modules of their own (`cd test/clientintegration && go test ./...`); the tests of `internal/schemacheck` that need `xmllint` have the build tag `gopcxmlda_capture`.
 
-> These numbers are counted from the rows above, not maintained by hand alongside them. The previous
-> summary claimed 68 requirements with a 60/4/1 distribution that summed to 65 — a discrepancy nobody
-> could see without recounting, in the one document whose job is to be countable. If you add a row,
-> recount rather than adjust.
+| Status | Rows |
+|---|---|
+| implemented | 138 |
+| deviation | 16 |
+| not applicable | 9 |
+| NOT COVERED | 3 |
+| total | 166 |
+
+## Not covered
+
+- REQ-SUBSCRIPTION-016 (p.62): Without `HoldTime`, `WaitTime` is ignored and the refresh is answered at once. The code waits only inside `if req.HoldTime != nil`. No test sends a `WaitTime` without a `HoldTime` and checks that the reply comes at once: with the server changed to wait in that case, the tests of `server` still pass.
+- REQ-TYPE-011 (p.24): An enumeration value is returned as string or as integer according to the requested type, by default as string. The server converts values with `Value.ConvertTo`, which cannot turn an enumeration string into its index, and `ReqType` is not passed to the backend (`backend.ReadRequestItem` has no field for it). A backend can only return one representation.
+- REQ-SUBSCRIPTION-025 (p.59): `ServerSubHandle` is specific to the client that made the request. The handle is 16 random bytes and is not bound to a client: whoever has it can use it ([limitations](../limitations.md#subscriptions)). No test pins that handles are unpredictable.
+
+
+## Messages, namespaces, transport (§2.1, §2.2, §4)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-NS-001 | `internal/wire/dispatch.go`, `server/handler.go` | `server/wireformat_test.go`: `TestGoldenResponses`<br>`internal/wire/dispatch_test.go`: `TestIdentifyOperation_WrongNamespace`<br>`internal/schemacheck/selftest_test.go`: `TestSelfTestCorpus` | implemented | All replies of the server test suite are also validated against the schema of Appendix B by `internal/schemacheck`. |
+| REQ-NS-002 | `internal/wire/namespace.go` | `internal/wire/dispatch_test.go`: `TestIdentifyOperation_AlternativePrefixesAndDefaultNamespace`<br>`internal/soap/envelope_test.go`: `TestEnvelope_AlternativePrefixesDoNotMatter`<br>`internal/wire/prefixscope_test.go`: `TestPrefixScope_AncestorDeclarations`<br>`internal/wire/namespace_test.go`: `TestResolveQNameIn_ElementLocalDeclarationWins` | implemented |  |
+| REQ-TRANSPORT-001 | `internal/soap/envelope.go`, `server/handler.go` | `internal/soap/envelope_test.go`: `TestEnvelope_RejectsNonEnvelopeRoot`<br>`server/wireformat_test.go`: `TestGoldenResponses`<br>`server/soap12replies_test.go`: `TestSOAP12_RepliesAreTheSameInItsEnvelope` | implemented | The foreign-client checks (`test/dockerintegration/clients/`, run by `TestForeignClients_DriveEveryOperation`) drive all operations over SOAP. |
+| REQ-TRANSPORT-002 | `server/handler.go`, `server/server.go` | `server/server_test.go`: `TestServer_ListensAndShutsDown`<br>`server/dispatch_test.go`: `TestServeHTTP_MethodNotAllowed`<br>`test/dockerintegration/foreignclients_test.go`: `TestForeignClients_DriveEveryOperation` | implemented |  |
+| REQ-TRANSPORT-003 | `server/handler.go`, `internal/wire/dispatch.go` | `server/httpmethod_test.go`: `TestSOAPAction`<br>`server/dispatch_test.go`: `TestCheckSOAPAction`<br>`internal/wire/dispatch_test.go`: `TestIdentifyOperation_AllEightOperations` | implemented | A missing or different `SOAPAction` is accepted as well. |
+
+## Localization (§2.4)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-TIME-003 | `server/opcontext.go` | `server/faulttext_test.go`: `TestRevisedLocaleID_IsTheNegotiatedLocale`<br>`server/getstatus_test.go`: `TestHandleGetStatus_LocaleRequested_RefetchesWithRevisedLocale` | implemented | The attribute is filled in with every reply that has a `ReplyBase`, not only when it differs. |
+| REQ-LOCALE-001 | `server/opcontext.go` | `server/opcontext_test.go`: `TestReviseLocale`<br>`server/faulttext_test.go`: `TestRevisedLocaleID_IsTheNegotiatedLocale` | implemented | The default is the first entry of `SupportedLocaleIDs`. |
+| REQ-LOCALE-002 | `server/opcontext.go`, `internal/wire/requestoptions.go` | `server/locale_test.go`: `TestHandleGetStatus_InvariantLocale`<br>`server/faulttext_test.go`: `TestRevisedLocaleID_InvariantIsNamed`<br>`internal/wire/blankattr_test.go`: `TestRequestedLocaleID` | implemented |  |
+| REQ-LOCALE-003 | `server/opcontext.go` | `server/opcontext_test.go`: `TestReviseLocale`<br>`server/auditfix_test.go`: `TestReviseLocale_LanguageFallback` | deviation: A request for `de-AT` can be answered with `de-DE`: another country of the same language is preferred over the default locale. ([limitations](../limitations.md#locale-fallback-within-a-language)) |  |
+| REQ-LOCALE-004 | `server/opcontext.go`, `backend/backend.go` | `server/locale_test.go`: `TestLocale_ReachesTheBackend`, `TestLocale_RequestedReachesTheBackend`<br>`server/errors_test.go`: `TestErrorText_HookIsUsed` | implemented | The backend reads the locale from the context; localized content is the backend's. |
+
+## Data management (§2.5): long poll, sampling rate, deadband, buffering, timestamps
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-SUBSCRIPTION-004 | `internal/subscription/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_MultipleHandlesInOneCall`, `TestPolledRefresh_CancelOneOfSeveral` | implemented |  |
+| REQ-SUBSCRIPTION-005 | `internal/subscription/refresh.go`, `server/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_HoldTime_NoChanges_WaitsFullDuration`, `TestPolledRefresh_EarlyReturnOnChangeDuringWait`, `TestPolledRefresh_ChangeDuringHold_ReturnsFastAfterHoldElapses` | implemented | Page 14 also allows an early return to report an error; the server does not use that. |
+| REQ-SUBSCRIPTION-016 | `internal/subscription/refresh.go` (`PolledRefreshFunc`) | none | **NOT COVERED** | The code waits only inside `if req.HoldTime != nil`. No test sends a `WaitTime` without a `HoldTime` and checks that the reply comes at once: with the server changed to wait in that case, the tests of `server` still pass. |
+| REQ-SUBSCRIPTION-017 | `server/refresh.go` | `server/subscribe_test.go`: `TestHandlePolledRefresh_PastHoldTimeIsReached` | implemented |  |
+| REQ-SUBSCRIPTION-018 | `server/refresh.go` (`resolveHoldTime`) | `server/subscribe_test.go`: `TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault`, `TestHandlePolledRefresh_HoldTimeBeyondMaxWait_StrictRejects` | deviation: By default the server shortens the `HoldTime` to `MaxPolledRefreshWait`; with `StrictHoldTime` it refuses it. ([limitations](../limitations.md#a-far-holdtime-is-shortened)) |  |
+| REQ-SAMPLING-001 | `server/subscribe.go`, `internal/subscription/create.go` | `server/samplingrate_test.go`: `TestHandleSubscribe_SamplingRateZeroIsTheFastest`<br>`internal/wire/itemparams_test.go`: `TestMergeItemParams_Precedence` | implemented |  |
+| REQ-SAMPLING-002 | `server/subscribe.go`, `internal/subscription/create.go` | `server/samplingrate_test.go`: `TestHandleSubscribe_SamplingRateZeroIsTheFastest` | implemented | The fastest rate is `MinSamplingRate` (100 ms by default), or what `backend.SamplingRateReviser` returns. |
+| REQ-SAMPLING-003 | `internal/subscription/create.go` | `server/samplingrate_test.go`: `TestHandleSubscribe_RevisedRateIsTheRealOne`<br>`internal/subscription/create_test.go`: `TestCreate_BackendRevisesSamplingRate`<br>`server/lossmark_test.go`: `TestSubscribe_RevisedRateIsToldWhateverTheCode` | deviation: The rate is as good as the answer of `backend.SamplingRateReviser`; without it the server promises what was asked for within its limits. ([limitations](../limitations.md#subscriptions)) |  |
+| REQ-SAMPLING-004 | `server/subscribe.go` | `server/samplingrate_test.go`: `TestHandleSubscribe_ListSamplingRate` | implemented |  |
+| REQ-SUBSCRIPTION-019 | `internal/subscription/poll.go` | `internal/subscription/poll_test.go`: `TestPollOnce_HonorsPerItemSamplingRate`<br>`internal/subscription/samplingrate_test.go`: `TestPoll_EveryItemKeepsItsOwnRate`, `TestPoll_RealClock_SamplesEveryPeriod` | implemented |  |
+| REQ-DEADBAND-001 | `internal/subscription/create.go`, `internal/subscription/poll.go` | `internal/subscription/deadband_test.go`: `TestDeadband_IsMeasuredAgainstTheRange`<br>`server/deadband_test.go`: `TestHandleSubscribe_DeadbandOfTheRange` | deviation: For an item without both `highEU` and `lowEU` from the backend every change is reported. ([limitations](../limitations.md#subscriptions)) |  |
+| REQ-DEADBAND-002 | `server/subscribe.go` | `server/auditfix_test.go`: `TestHandleSubscribe_DeadbandOutOfRangeIsRejected`<br>`internal/subscription/deadband_test.go`: `TestDeadband_IsMeasuredAgainstTheRange` | implemented | A value outside the range is `E_RANGE` for that item. |
+| REQ-DEADBAND-003 | `internal/subscription/poll.go` | `internal/subscription/deadband_test.go`: `TestDeadband_IsMeasuredAgainstTheRange` | implemented |  |
+| REQ-DEADBAND-004 | `internal/subscription/poll.go` | `internal/subscription/poll_test.go`: `TestSampleChanged_DeadbandAppliesToArrays`<br>`internal/subscription/deadband_test.go`: `TestDeadband_IsMeasuredAgainstTheRange` | implemented |  |
+| REQ-SUBSCRIPTION-003 | `internal/wire/itemparams.go`, `server/subscribe.go` | `internal/wire/itemparams_test.go`: `TestMergeItemParams_Precedence`<br>`server/deadband_test.go`: `TestHandleSubscribe_DeadbandOfTheRange`<br>`server/samplingrate_test.go`: `TestHandleSubscribe_SamplingRateZeroIsTheFastest`<br>`server/subscribe_test.go`: `TestHandleSubscribe_HonorsReqType` | implemented |  |
+| REQ-BUFFER-001 | `internal/subscription/poll.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_NoBuffering_KeepsOnlyLatest` | implemented |  |
+| REQ-BUFFER-002 | `internal/subscription/poll.go`, `internal/subscription/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_Buffering_CapturesMultipleChanges`<br>`internal/subscription/order_test.go`: `TestPush_LaggingEventsStayInOrder` | implemented |  |
+| REQ-BUFFER-003 | `internal/subscription/poll.go` | `internal/subscription/poll_test.go`: `TestApplyUpdate_NoDeadbandUnchanged`<br>`internal/subscription/refresh_test.go`: `TestPolledRefresh_NoHoldTime_ReturnsImmediately` | implemented |  |
+| REQ-SUBSCRIPTION-007 | `internal/subscription/poll.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_BufferOverflow_SetsDataBufferOverflow`<br>`internal/subscription/manager_test.go`: `TestSampleBudget_ExhaustionDegradesToLatestValue`<br>`server/subscription_wire_test.go`: `TestHandlePolledRefresh_OverflowMarksTheAffectedItem` | implemented |  |
+| REQ-BUFFER-004 | `internal/subscription/refresh.go`, `server/refresh.go` | `server/subscription_wire_test.go`: `TestHandlePolledRefresh_OverflowMarksTheAffectedItem`<br>`server/lossmark_test.go`: `TestPolledRefresh_LossIsMarkedWhateverTheCode` | implemented | The code replaces a success code of the backend on the marked entry. |
+| REQ-TIMESTAMP-001 | `backend.ItemSample`, `internal/wire/itemvalue.go` | `internal/wire/itemvalue_test.go`: `TestItemValue_RoundTrip` | implemented | By construction: a sample and an `ItemValue` have one timestamp. |
+| REQ-SUBSCRIPTION-012 | `internal/subscription/refresh.go`, `internal/subscription/push.go` | `internal/subscription/timestamps_test.go`: `TestPolledRefresh_SpecTimestampTable`, `TestPolledRefresh_ReturnAllItemsIsCurrent` | implemented | The timestamps of sampled values are the backend's own. |
+
+## Faults and result codes (§2.6, §3.1.9)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-ERROR-001 | `server/errors.go`, `internal/soap/fault.go` | `server/errors_test.go`: `TestBackendErrorFault_ADR005Mapping`<br>`server/fault12_test.go`: `TestFault12_OnTheWire`<br>`server/wireformat_test.go`: `TestGoldenResponses` | deviation: Every fault has HTTP status 500, a SOAP 1.2 `Sender` fault too. ([limitations](../limitations.md#every-soap-fault-has-http-status-500)) |  |
+| REQ-ERROR-006 | `server/handler.go`, `server/errors.go` | `server/dispatch_test.go`: `TestServeHTTP_MalformedXML`, `TestServeHTTP_RecognizedOperationBadFieldDecode_ClientFault`<br>`server/requestfaults_test.go`: `TestRequestFaults` | implemented | Faults for unreadable requests carry the SOAP code `Client` / `Sender`, not an OPC code. |
+| REQ-ERROR-007 | `internal/wire` (request decoders) | `internal/wire/blankattr_test.go`: `TestBlankAttributes_CountAsMissing` | deviation: Missing required attributes are not refused: `ReturnValuesOnReply` counts as `false`, a missing `ItemName` reaches the backend as an empty name. ([limitations](../limitations.md#a-missing-returnvaluesonreply-is-accepted)) | The test pins that a request with the attribute missing is decoded. |
+| REQ-ERROR-008 | `server/texts.go` | `server/faulttext_test.go`: `TestFaultText_IsLocalized` | implemented | Texts other than English come from `Config.ErrorText`. |
+| REQ-ERROR-009 | `server/errors.go`, `backend/backend.go` | `backend/errormapping_test.go`: `TestErrorCodeFor`<br>`server/dispatch_test.go`: `TestServeHTTP_BackendPanic_RecoveredAsFault`<br>`server/errors_test.go`: `TestBackendErrorFault_NeverLeaksInternalErrorText` | implemented |  |
+| REQ-ERROR-002 | `server/itemvalue.go`, `server/write.go`, `server/subscribe.go` | `server/read_test.go`: `TestHandleRead_PartialSuccess`, `TestHandleRead_MalformedItemIsPerItemCondition` | implemented |  |
+| REQ-ERROR-010 | `server/itemvalue.go` | `server/read_test.go`: `TestHandleRead_FailedItemReportsBadQuality`, `TestHandleRead_SuccessCodeKeepsValue` | implemented |  |
+| REQ-ERROR-003 | `internal/wire/opcerrors.go`, `server/itemvalue.go` | `internal/wire/opcerrors_test.go`: `TestDedupeErrors`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry`<br>`server/results_test.go`: `TestHandleGetProperties_PropertyConditionsAppearInErrors` | implemented |  |
+| REQ-ERROR-011 | `server/texts.go` | `server/faulttext_test.go`: `TestVendorCode_AlwaysHasAText`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry` | implemented |  |
+| REQ-ERROR-004 | `server/itemvalue.go` | `server/options_test.go`: `TestHandleRead_ReturnErrorTextGating`<br>`internal/wire/requestoptions_test.go`: `TestRequestOptions_DefaultsWhenUnset` | implemented |  |
+| REQ-ERROR-012 | `internal/wire/browse.go`, `internal/wire/getproperties.go` | `server/wireformat_test.go`: `TestGoldenResponses`<br>`server/getproperties_test.go`: `TestHandleGetProperties_ReturnErrorText_DefaultsFalse` | implemented | For `Browse` the golden reply `testdata/golden/browse.response.xml` is what fails. |
+| REQ-ERROR-005 | `xmlda/errors.go` | `xmlda/errors_test.go`: `TestStandardCodes_AllInOPCNamespace`, `TestErrorCode_IsErrorIsSuccess`<br>`backend/backendtest/backendtest_test.go`: `TestSuite_ChecksTheFormOfResultCodes` | implemented | The form of a vendor code is the backend's; the conformance kit `backend/backendtest` checks it. |
+
+## Data types (§2.7, Appendix B)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-TYPE-001 | `xmlda/value.go`, `internal/wire/valuecodec.go` | `internal/wire/valuecodec_test.go`: `TestValue_ScalarRoundTrip`, `TestValue_DecimalRoundTrip`, `TestValue_QNameRoundTrip`, `TestValue_DurationRoundTrip`<br>`test/clientintegration/types_test.go`: `TestRealClient_ValueTypesRoundTrip` | implemented | See [type mapping](type-mapping.md). |
+| REQ-TYPE-009 | `internal/wire/literals.go`, `internal/lexical` | `internal/wire/lexical_test.go`: `TestLiteralsOfUnderstoodTypes`, `TestToleratedLiterals`<br>`server/literals_test.go`: `TestImpossibleLiterals`<br>`internal/schemacheck/literals_test.go`: `TestLiterals_LibraryAgreesWithXmllint` | deviation: `True`, `nan`, `inf` and `infinity` in any letter case are accepted. ([limitations](../limitations.md#some-literals-that-xml-schema-does-not-have-are-accepted)) |  |
+| REQ-TYPE-002 | `internal/wire/itemvalue.go` | `internal/wire/qualifier_test.go`: `TestItemValue_TransmitsWithQualifier`, `TestValueTypeQualifier_BothFormsAreEqual`<br>`server/qualifier_test.go`: `TestQualifiedTypes` | implemented |  |
+| REQ-TYPE-010 | `internal/wire/itemvalue.go` | `internal/wire/qualifier_test.go`: `TestValueTypeQualifier_IgnoredForOtherTypes` | implemented |  |
+| REQ-TYPE-007 | `internal/wire/rawvalue.go` | `internal/wire/valuecodec_test.go`: `TestValue_UnknownTypePassthrough`<br>`internal/wire/auditfix_test.go`: `TestUnknownType_RoundTripPreservesNamespaces`<br>`internal/wire/rawvalue_test.go`: `TestRawValue_UnrepresentableContentIsBadType` | deviation: Vendor types are passed through; a backend cannot construct one with content. ([limitations](../limitations.md#values-and-types)) |  |
+| REQ-TYPE-005 | `xmlda/property.go`, `backend.Property` | `xmlda/property_test.go`: `TestStandardPropertyName`<br>`internal/wire/valuecodec_test.go`: `TestNewArrayValue_RoundTrip` | not applicable to a server library | Which items are enumerated and their texts are the backend's data. The library has the property IDs and the value types for them. |
+| REQ-TYPE-011 | none | none | **NOT COVERED** | The server converts values with `Value.ConvertTo`, which cannot turn an enumeration string into its index, and `ReqType` is not passed to the backend (`backend.ReadRequestItem` has no field for it). A backend can only return one representation. |
+| REQ-TYPE-003 | `internal/wire/valuecodec.go`, `xmlda/value.go` | `internal/wire/valuecodec_test.go`: `TestValue_ArrayRoundTrip_AllTypes`, `TestStringArray_NullElements`<br>`test/clientintegration/client_test.go`: `TestRealClient_WriteArray_DecodesCorrectly` | implemented |  |
+| REQ-TYPE-004 | `internal/wire/valuecodec.go` | `internal/wire/valuecodec_test.go`: `TestValue_ArrayOfAnyType_NestedAndHeterogeneous`<br>`internal/wire/auditfix_test.go`: `TestDecodeArray_NilledElementWithoutType` | implemented | Nesting is accepted to a depth of 64. |
+| REQ-TYPE-012 | `xmlda/value.go` | `server/reqtype_limits_test.go`: `TestUndefinedTypeOfTheProtocol`<br>`internal/wire/valuecodec_test.go`: `TestValue_ScalarRoundTrip` | implemented | An undefined type name of the OPC namespace is `E_BADTYPE` on writing. `TestUndefinedTypeOfTheProtocol` uses other undefined names, not this one. |
+| REQ-TYPE-008 | `xmlda/value.go`, `server/itemvalue.go` | `internal/wire/nil_test.go`: `TestNewNil_OnTheWire`<br>`server/nilvalue_test.go`: `TestNilValue_IsLeftOut`<br>`server/write_test.go`: `TestHandleWrite_WhatAnItemSupplies` | deviation: The server leaves `Value` out; `xsi:nil` is accepted from a client. ([limitations](../limitations.md#a-nil-value-is-sent-by-leaving-out-value)) |  |
+
+## Security (§2.8) and compliance (§2.9)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-SECURITY-001 | `server/server.go`, `server/handler.go` | `server/serverapi_test.go`: `TestServer_TLS`, `TestServer_Middleware` | deviation: The library has no authentication of its own. ([limitations](../limitations.md#transport-and-operation)) | Authentication is added in front of the handler. |
+| REQ-SECURITY-002 | `server/write.go` (`Config.ReadOnly`) | `server/write_test.go`: `TestHandleWrite_ReadOnlyConfig_AccessDenied`, `TestHandleWrite_NilWriter_AccessDenied` | implemented | Each item is `E_ACCESS_DENIED`. |
+| REQ-SECURITY-003 | `server/handler.go`, `internal/subscription/create.go` | `internal/subscription/create_test.go`: `TestCreate_SubscriptionCarriesRequestContextValues`<br>`server/serverapi_test.go`: `TestSubscriptionPolls_KeepTheSubscribersContext`, `TestServer_Middleware` | implemented | The backend gets the context of the request, also in the polls of a subscription; the decision is the backend's. |
+| REQ-COMPLIANCE-001 | none | none | not applicable to a server library | A process requirement, not a behaviour of the library. No such suite has been run. |
+
+## Common request and reply parts (§3, §3.1)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-SERVER-001 | `server/handler.go` | `internal/wire/dispatch_test.go`: `TestIdentifyOperation_AllEightOperations`<br>`test/dockerintegration/foreignclients_test.go`: `TestForeignClients_DriveEveryOperation`<br>`examples/basic-server/e2e_test.go`: `TestBasicServerEndToEnd` | deviation: `Browse` and `GetProperties` need an optional backend interface and are `E_NOTSUPPORTED` without it; without a `Writer` every write is `E_ACCESS_DENIED`. ([limitations](../limitations.md#transport-and-operation)) |  |
+| REQ-SERVER-003 | `internal/wire/dispatch.go`, `server/handler.go` | `server/dispatch_test.go`: `TestServeHTTP_UnknownOperation`<br>`server/wireformat_test.go`: `TestGoldenResponses` | implemented |  |
+| REQ-HIER-001 | `internal/wire/itemparams.go` | `internal/wire/itemparams_test.go`: `TestMergeItemParams_Precedence`, `TestMergeItemParams_InheritanceWhenNotOverridden`<br>`server/read_test.go`: `TestHandleRead_RequestReachesTheBackend` | implemented |  |
+| REQ-NULL-001 | `internal/wire/itemparams.go` | `internal/wire/itemparams_test.go`: `TestMergeItemParams_EmptyStringItemPathIsMeaningful`<br>`server/read_test.go`: `TestHandleRead_RequestReachesTheBackend`<br>`server/addressspace_test.go`: `TestHandleBrowse_MoreElementsAndContinuationPoint` | implemented |  |
+| REQ-NULL-002 | `internal/wire` | `internal/wire/blankattr_test.go`: `TestBlankAttributes_CountAsMissing`<br>`server/blankattr_test.go`: `TestBlankAttributes_KeepTheDefaults` | implemented |  |
+| REQ-TYPE-006 | `server/coerce.go`, `xmlda/convert.go` | `server/read_test.go`: `TestHandleRead_ReturnsTheRequestedType`<br>`server/reqtype_test.go`: `TestReqType_Converts`, `TestReqType_OutOfRange`<br>`server/subscribe_test.go`: `TestHandleSubscribe_HonorsReqType`<br>`xmlda/convert_test.go`: `TestConvertTo_Matrix` | deviation: Arrays, qualities, binary data and vendor types are not converted. ([limitations](../limitations.md#values-and-types)) |  |
+| REQ-TYPE-013 | `server/coerce.go` | `server/reqtype_test.go`: `TestReqType_BlankMeansCanonical` | implemented |  |
+| REQ-ITEM-001 | `internal/wire/itemparams.go` | `internal/wire/blankattr_test.go`: `TestBlankAttributes_CountAsMissing` | deviation: A missing `ItemName` is not refused; it reaches the backend as an empty name, which answers for it. ([limitations](../limitations.md#a-missing-returnvaluesonreply-is-accepted)) | The test covers that an item without the attribute is decoded. |
+| REQ-ITEM-002 | `server/itemvalue.go` | `server/read_test.go`: `TestHandleRead_MalformedItemIsPerItemCondition`<br>`server/subscribe_test.go`: `TestHandleSubscribe_MalformedItemIsPerItemCondition`<br>`internal/subscription/push_test.go`: `TestPush_DuplicateItemRef_BothClientHandlesUpdated` | implemented |  |
+| REQ-ERROR-013 | `server/itemvalue.go` | `server/auditfix_test.go`: `TestHandleRead_ReturnDiagnosticInfoAlwaysEmitsTheElement` | implemented |  |
+| REQ-QUALITY-005 | `server/itemvalue.go` | `server/options_test.go`: `TestItemOptions_AreOffByDefault`<br>`server/readback_test.go`: `TestHandleWrite_ReadsTheItemsBack` | implemented |  |
+| REQ-ITEM-003 | `server/itemvalue.go` | `server/options_test.go`: `TestItemOptions_AreOffByDefault` | implemented |  |
+| REQ-TIME-002 | `server/deadline.go` | `server/options_test.go`: `TestHandleRead_RequestDeadlineAlreadyPassed_Faults`<br>`server/deadline_test.go`: `TestRequestDeadline_PassedAtReceipt`, `TestRequestDeadline_Subscribe` | implemented |  |
+| REQ-TIME-004 | `server/deadline.go` | `server/deadline_test.go`: `TestRequestDeadline_DuringTheCall`, `TestRequestDeadline_DuringTheReadBack`, `TestInterruptedWrite_SaysWhatIsUnknown`<br>`server/valuecost_test.go`: `TestRead_RequestDeadlineBetweenValues` | implemented |  |
+| REQ-TIME-005 | `server/handler.go` (`Config.RequestTimeout`) | `server/deadline_test.go`: `TestRequestTimeout_IsAFault` | implemented |  |
+| REQ-REPLY-001 | `server/opcontext.go`, `server/cancel.go` | `server/getstatus_test.go`: `TestHandleGetStatus_RoundTrip`<br>`server/subscribe_test.go`: `TestHandleSubscriptionCancel_RoundTrip`<br>`server/wireformat_test.go`: `TestGoldenResponses` | implemented |  |
+| REQ-TIME-001 | `server/opcontext.go` | `server/options_test.go`: `TestReplyTime_FollowsRcvTime`<br>`server/wireformat_test.go`: `TestGoldenResponses`<br>`internal/wire/replybase_test.go`: `TestWireTime_IsUTCMilliseconds` | implemented | Times are sent in UTC with milliseconds. |
+| REQ-REPLY-002 | `server/handler.go`, `server/opcontext.go` | `server/handler_test.go`: `TestStatusFor_IncompleteBackendStatusIsRepairedAndLoggedOnce`<br>`server/results_test.go`: `TestInvalidServerState_IsTreatedAsFailed`<br>`server/subscription_wire_test.go`: `TestHandlePolledRefresh_ReportsTheStateAtReply` | implemented | An empty state is sent as `running`, an undefined one as `failed`. |
+| REQ-SERVER-002 | `server/requiresfault.go` | `server/requiresfault_test.go`: `TestRequiresFault`<br>`server/dispatch_test.go`: `TestServeHTTP_ServerStateFailed_FaultsAllButGetStatus`, `TestServeHTTP_ServerStateSuspended_AllowsBrowse` | implemented | `Config.RequiresFault` can replace the rule. |
+
+## Quality (§3.1.5)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-QUALITY-001 | `xmlda/quality.go`, `internal/wire/qualitycodec.go` | `internal/wire/qualitycodec_test.go`: `TestOPCQuality_DefaultsAndRoundTrip`, `TestOPCQuality_OnlyDefinedValues`<br>`server/quality_test.go`: `TestWrite_UndefinedQuality`, `TestUndefinedBackendQuality` | implemented |  |
+| REQ-QUALITY-002 | `internal/wire/qualitycodec.go` | `internal/wire/qualitycodec_test.go`: `TestOPCQuality_GoodOmitsAttributesOnEncode`<br>`server/read_test.go`: `TestHandleRead_FailedItemReportsBadQuality` | implemented |  |
+| REQ-QUALITY-006 | `internal/wire/qualitycodec.go` | `internal/wire/qualitycodec_test.go`: `TestOPCQuality_DefaultsAndRoundTrip` | implemented | `VendorField` is returned when it is not 0. |
+| REQ-QUALITY-003 | `internal/quality/quality.go`, `server/itemvalue.go` | `internal/quality/quality_test.go`: `TestResolveValuePresence`<br>`server/quality_test.go`: `TestBadQuality_ReturnsOnlyALastKnownValue` | implemented |  |
+| REQ-QUALITY-004 | `internal/quality/quality.go` | `internal/quality/quality_test.go`: `TestResolveValuePresence` | implemented | Which value is reasonable is the backend's. |
+| REQ-QUALITY-007 | `server/write.go`, `backend.WriteRequestItem` | `server/write_test.go`: `TestHandleWrite_RequestReachesTheBackend` | implemented |  |
+
+## Item properties (§3.1.10)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-PROPERTIES-003 | `xmlda/property.go` | `xmlda/property_test.go`: `TestStandardPropertyName`<br>`server/propertynames_test.go`: `TestPropertyNames_ReachTheBackendAndTheReply` | implemented |  |
+| REQ-PROPERTIES-005 | `server/getproperties.go`, `server/browse.go` | `server/browse_test.go`: `TestToItemProperty_VendorProperty_NeverGetsStandardNamespace`<br>`server/propertynames_test.go`: `TestPropertyNames_ReachTheBackendAndTheReply` | implemented |  |
+| REQ-PROPERTIES-006 | `backend.Property`, `backend/backendtest` | `backend/backendtest/review_test.go`: `TestSuite_CatchesAWrongDataType` | not applicable to a server library | Property values are the backend's data. `xmlda` has constants for the strings. The kit compares the property `dataType` with the value; it does not check the listed strings. |
+
+## GetStatus (§3.2)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-STATUS-001 | `internal/wire/getstatus.go` | `internal/wire/getstatus_test.go`: `TestGetStatusRequest_RoundTrip`, `TestGetStatusRequest_RealFixture` | implemented |  |
+| REQ-STATUS-002 | `server/getstatus.go` | `server/getstatus_test.go`: `TestHandleGetStatus_RoundTrip`<br>`server/wireformat_test.go`: `TestGoldenResponses` | implemented |  |
+| REQ-STATUS-003 | `server/getstatus.go`, `server/handler.go` | `server/results_test.go`: `TestGetStatus_MissingStartTimeAndVersion` | implemented | The backend states the time; if it is zero, the server uses the creation time of its handler. |
+| REQ-STATUS-006 | `server/getstatus.go` | `server/getstatus_test.go`: `TestHandleGetStatus_PassesVendorInfoOn`<br>`server/results_test.go`: `TestGetStatus_MissingStartTimeAndVersion` | not applicable to a server library | The content is the backend's; the server passes it on and logs a missing version. |
+| REQ-STATUS-004 | `backend.ServerStatus`, `server/handler.go` | `server/getstatus_test.go`: `TestHandleGetStatus_RoundTrip`<br>`server/handler_test.go`: `TestValidateServerStatus_NamesEveryProblem` | implemented | A duty of the backend: `backend/backendtest` fails a backend without one; the server logs it and sends the reply without the element. |
+| REQ-STATUS-005 | `server/getstatus.go` | `server/getstatus_test.go`: `TestHandleGetStatus_RoundTrip`<br>`server/wireformat_test.go`: `TestGoldenResponses` | implemented |  |
+| REQ-STATUS-007 | `server/requiresfault.go` | `server/requiresfault_test.go`: `TestRequiresFault`<br>`server/dispatch_test.go`: `TestServeHTTP_ServerStateFailed_FaultsAllButGetStatus`<br>`server/results_test.go`: `TestInvalidServerState_IsTreatedAsFailed` | implemented |  |
+| REQ-STATUS-008 | `server/getstatus.go`, `server/errors.go` | `server/panic_test.go`: `TestBackendPanic_EveryMethodIsContained`<br>`server/fault12_test.go`: `TestFault12_OnTheWire`<br>`server/requestfaults_test.go`: `TestBusy_AnswersInTheClientsVersion` | implemented |  |
+
+## Read (§3.3)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-READ-001 | `server/read.go`, `internal/wire/itemparams.go` | `server/read_test.go`: `TestHandleRead_RequestReachesTheBackend`<br>`server/reqtype_test.go`: `TestReqType_BlankMeansCanonical` | implemented |  |
+| REQ-READ-002 | `server/read.go` | `server/read_test.go`: `TestHandleRead_EmptyItemList_Faults` | implemented |  |
+| REQ-READ-003 | `server/read.go` | `server/read_test.go`: `TestHandleRead_OrderPreservedAcrossMultipleItems`, `TestHandleRead_PartialSuccess` | implemented |  |
+| REQ-READ-004 | `server/read.go`, `backend.ReadRequestItem` | `server/read_test.go`: `TestHandleRead_RequestReachesTheBackend` | implemented | Keeping to it is the backend's duty. |
+| REQ-READ-007 | `server/itemvalue.go` | `server/readback_test.go`: `TestWriteOnlyItem`<br>`test/clientintegration/client_test.go`: `TestRealClient_WriteOnlyItem` | deviation: No `Value` is sent, instead of an `xsi:nil` one. ([limitations](../limitations.md#a-nil-value-is-sent-by-leaving-out-value)) |  |
+| REQ-READ-005 | `server/read.go`, `backend.Result` | `server/read_test.go`: `TestHandleRead_PartialSuccess`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry`<br>`server/reqtype_test.go`: `TestReqType_OutOfRange`<br>`server/limits_test.go`: `TestOverlongItemIdentifier_IsThatItemsOwnCondition`<br>`server/readback_test.go`: `TestWriteOnlyItem` | implemented | A backend sets any code per item and the server passes it on; see [error mapping](error-mapping.md). |
+| REQ-READ-006 | `server/read.go`, `server/handler.go` | `server/read_test.go`: `TestHandleRead_ItemCountLimit`<br>`server/dispatch_test.go`: `TestServeHTTP_ServerStateFailed_FaultsAllButGetStatus`<br>`server/options_test.go`: `TestHandleRead_RequestDeadlineAlreadyPassed_Faults`<br>`server/errors_test.go`: `TestBackendErrorFault_ADR005Mapping` | implemented |  |
+
+## Write (§3.4)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-WRITE-001 | `server/write.go` | `server/write_test.go`: `TestHandleWrite_ReturnValuesOnReply`<br>`server/readback_test.go`: `TestHandleWrite_ReadsTheItemsBack` | implemented |  |
+| REQ-WRITE-002 | `server/write.go` | `server/write_test.go`: `TestHandleWrite_EmptyItemList_Faults` | implemented |  |
+| REQ-WRITE-008 | `server/write.go` | `server/write_test.go`: `TestHandleWrite_MalformedValueIsPerItemCondition`<br>`server/quality_test.go`: `TestWrite_UndefinedQuality` | implemented |  |
+| REQ-WRITE-009 | `server/readback.go` | `server/readback_test.go`: `TestHandleWrite_ReadsTheItemsBack`, `TestHandleWrite_CompleteOutcomeNeedsNoRead` | implemented | A backend that returns value, quality and time of the write saves the read. |
+| REQ-WRITE-010 | `server/write.go` | `server/write_test.go`: `TestHandleWrite_ListLevelItemPath_AppliesToItemWithoutOwnPath` | implemented |  |
+| REQ-WRITE-003 | `backend.Writer` | `server/write_test.go`: `TestHandleWrite_RequestReachesTheBackend`<br>`backend/backendtest/review_test.go`: `TestSuite_CatchesARefusedWriteThatChanges` | not applicable to a server library | Atomicity is in the data source. The server hands all three to the backend in one item; the backend contract requires it, and the kit checks that a refused write changes nothing. |
+| REQ-WRITE-011 | `server/write.go` | `server/write_test.go`: `TestHandleWrite_WhatAnItemSupplies` | implemented |  |
+| REQ-WRITE-012 | `server/readback.go` | `server/readback_test.go`: `TestWriteOnlyItem` | deviation: No `Value` is sent, instead of an `xsi:nil` one. ([limitations](../limitations.md#a-nil-value-is-sent-by-leaving-out-value)) |  |
+| REQ-WRITE-013 | `server/write.go` | `server/write_test.go`: `TestHandleWrite_RequestReachesTheBackend` | implemented | The items reach the backend in one call, in order; the order of execution is the backend's. |
+| REQ-WRITE-004 | `backend.Writer` | `backend/backendtest/late_test.go`: `TestSuite_CatchesAnItemWhoseTypeFollowsWhatIsWritten`<br>`examples/basic-server/memorybackend/correct_test.go`: `TestWrite_KeepsTheItemsType` | not applicable to a server library | The type of an item is the backend's, so it converts or refuses; the kit checks it. The server itself refuses a literal that does not fit its stated type (REQ-TYPE-009). |
+| REQ-WRITE-014 | `backend/backend.go` | `backend/backendtest/backendtest_test.go`: `TestSuite_ChecksWritesInAnyLocale` | not applicable to a server library | Optional in the specification. The backend can read the locale; `ReqType` conversions of the server are locale independent. |
+| REQ-WRITE-015 | `server/readback.go` | `server/readback_test.go`: `TestHandleWrite_ReturnedTypeIsTheWrittenOne` | implemented | If the value read back cannot be converted to that type, it is sent in its own type. This is not listed in limitations. |
+| REQ-WRITE-005 | `server/write.go` | `server/results_test.go`: `TestHandleWrite_SuccessCodeKeepsValue`<br>`examples/basic-server/memorybackend/backend_test.go`: `TestWrite_OutOfRangeCounter_ClampsAndReportsOutcome` | implemented |  |
+| REQ-WRITE-006 | `server/write.go`, `backend.Result` | `server/write_test.go`: `TestHandleWrite_ReadOnlyConfig_AccessDenied`, `TestHandleWrite_UnknownItem`<br>`server/reqtype_test.go`: `TestWrite_LiteralOutOfRange`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry`<br>`server/results_test.go`: `TestHandleWrite_SuccessCodeKeepsValue` | implemented | `E_INVALIDITEMID` is the backend's to use; the server does not produce it. |
+| REQ-WRITE-007 | `server/write.go` | `server/fault12_test.go`: `TestFault12_OnTheWire`<br>`server/faulttext_test.go`: `TestFaultText_IsLocalized`<br>`server/write_test.go`: `TestHandleWrite_ItemCountLimit`<br>`server/panic_test.go`: `TestBackendPanic_EveryMethodIsContained`<br>`server/requiresfault_test.go`: `TestRequiresFault` | implemented |  |
+
+## Subscribe (§3.5)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-SUBSCRIPTION-001 | `server/subscribe.go` | `server/subscribe_test.go`: `TestHandleSubscribe_RoundTrip`<br>`server/auditfix_test.go`: `TestHandleSubscribe_ReturnValuesOnReplyFalseLeavesRItemListEmpty` | implemented |  |
+| REQ-SUBSCRIPTION-020 | `server/subscribe.go` | `server/subscribe_test.go`: `TestHandleSubscribe_EmptyItemList_Faults` | implemented |  |
+| REQ-SUBSCRIPTION-021 | `server/subscribe.go` | `server/subscribe_test.go`: `TestHandleSubscribe_MalformedItemIsPerItemCondition` | implemented |  |
+| REQ-SUBSCRIPTION-022 | `internal/subscription/create.go` | `server/initialvalue_test.go`: `TestHandlePolledRefresh_FirstOneHasTheInitialValues`<br>`server/auditfix_test.go`: `TestHandleSubscribe_ReturnValuesOnReplyFalseLeavesRItemListEmpty` | implemented | The first refresh carries them. |
+| REQ-SUBSCRIPTION-023 | `server/subscribe.go`, `server/itemvalue.go` | `server/nilvalue_test.go`: `TestNilValue_IsLeftOut` | deviation: No `Value` is sent. ([limitations](../limitations.md#a-nil-value-is-sent-by-leaving-out-value)) |  |
+| REQ-SUBSCRIPTION-024 | `server/subscribe.go` | `server/auditfix_test.go`: `TestHandleSubscribe_ReturnValuesOnReplyFalseLeavesRItemListEmpty` | implemented |  |
+| REQ-SUBSCRIPTION-002 | `internal/subscription/create.go` | `internal/subscription/create_test.go`: `TestCreate_PartiallyValid_SubscriptionCreated`<br>`server/subscribe_test.go`: `TestHandleSubscribe_AllInvalid_EmptyHandle`, `TestHandleSubscribe_AllItemsMalformed_EmptyHandle` | implemented |  |
+| REQ-SUBSCRIPTION-025 | `internal/subscription/manager.go` (`newHandle`) | none | **NOT COVERED** | The handle is 16 random bytes and is not bound to a client: whoever has it can use it ([limitations](../limitations.md#subscriptions)). No test pins that handles are unpredictable. |
+| REQ-SUBSCRIPTION-015 | `internal/subscription/create.go` | `internal/subscription/create_test.go`: `TestCreate_PingRateZero_ResolvesToDefault` | implemented | The default is `DefaultSubscriptionPingRate` (60 s). |
+| REQ-SUBSCRIPTION-013 | `internal/subscription/reaper.go` | `internal/subscription/reaper_test.go`: `TestReaper_AbandonsSubscriptionPastGracePeriod`, `TestReaper_DoesNotAbandonActivelyPolledSubscription`, `TestReaper_DoesNotReapDuringPolledRefresh`<br>`internal/subscription/putback_test.go`: `TestPolledRefreshFunc_OnlyAnAnswerKeepsTheSubscription` | implemented | It is ended after the ping rate times `ReapGraceMultiplier` (2). |
+| REQ-SUBSCRIPTION-026 | `internal/subscription/create.go` | `server/subscription_wire_test.go`: `TestHandleSubscribe_UnsupportedRateDoesNotClaimBadQuality`<br>`server/samplingrate_test.go`: `TestHandleSubscribe_SamplingRateZeroIsTheFastest` | implemented | The code replaces a success code of the backend on that item. |
+| REQ-SUBSCRIPTION-027 | `server/subscribe.go`, `backend.Result` | `server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry`<br>`server/subscribe_test.go`: `TestHandleSubscribe_UnconvertibleReqTypeIsBadType`<br>`server/auditfix_test.go`: `TestHandleSubscribe_DeadbandOutOfRangeIsRejected`<br>`server/deadline_test.go`: `TestRequestDeadline_Subscribe` | implemented |  |
+| REQ-SUBSCRIPTION-028 | `server/subscribe.go` | `server/subscribe_test.go`: `TestHandleSubscribe_TooManySubscriptions_LimitFault`, `TestHandleSubscribe_AfterBeginShutdown_ServerStateFault`<br>`server/deadline_test.go`: `TestRequestDeadline_Subscribe`<br>`server/panic_test.go`: `TestBackendPanic_EveryMethodIsContained`<br>`server/requiresfault_test.go`: `TestRequiresFault` | implemented |  |
+
+## SubscriptionPolledRefresh (§3.6)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-REFRESH-001 | `internal/subscription/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_EmptyHandleList_ErrNoSubscription` | implemented | The fault is `E_NOSUBSCRIPTION`. |
+| REQ-REFRESH-002 | `server/refresh.go` | `server/deadline_test.go`: `TestRequestDeadline_PolledRefresh`, `TestRequestDeadline_PolledRefreshDuringTheStatusFetch` | implemented |  |
+| REQ-SUBSCRIPTION-006 | `internal/subscription/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_ReturnAllItems_IgnoresWaitTime`, `TestPolledRefresh_ReturnAllItemsIncludesBufferedValues`, `TestPolledRefresh_NoHoldTime_ReturnsImmediately` | implemented |  |
+| REQ-REFRESH-003 | `internal/subscription/refresh.go` | `server/oversize_test.go`: `TestPolledRefresh_ReturnAllItemsWithoutRoomForAll`<br>`server/subscription_wire_test.go`: `TestHandlePolledRefresh_OverflowMarksTheAffectedItem` | implemented |  |
+| REQ-REFRESH-004 | `server/refresh.go` | `internal/wire/subscriptionpolledrefresh_test.go`: `TestSubscriptionPolledRefreshResponse_NoChangesMeansNoEntry`<br>`server/subscribe_test.go`: `TestHandlePolledRefresh_Immediate`<br>`server/wireformat_test.go`: `TestGoldenResponses` | implemented |  |
+| REQ-SUBSCRIPTION-008 | `internal/subscription/refresh.go`, `server/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_InvalidHandleMixedWithValid`<br>`server/subscribe_test.go`: `TestHandlePolledRefresh_InvalidHandle` | implemented |  |
+| REQ-REFRESH-005 | `server/refresh.go` | `server/subscription_wire_test.go`: `TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry` | implemented |  |
+| REQ-SUBSCRIPTION-009 | `internal/subscription/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_OverlappingCalls_EBusy`, `TestPolledRefresh_DisjointHandles_NoFalseBusy`<br>`server/undelivered_test.go`: `TestPolledRefresh_UndeliveredChangesAreNotLost` | implemented |  |
+| REQ-REFRESH-006 | `internal/subscription/poll.go` | `server/subscription_wire_test.go`: `TestHandlePolledRefresh_FailedPollIsReported`<br>`server/backendcodes_test.go`: `TestHandlePolledRefresh_CodesOfPushedChanges` | implemented |  |
+| REQ-REFRESH-007 | `server/refresh.go`, `backend.Result` | `server/subscription_wire_test.go`: `TestHandlePolledRefresh_FailedPollIsReported`, `TestHandlePolledRefresh_OverflowMarksTheAffectedItem`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry` | implemented |  |
+| REQ-REFRESH-008 | `server/refresh.go` | `server/subscribe_test.go`: `TestHandlePolledRefresh_InvalidHandle`, `TestHandlePolledRefresh_HoldTimeBeyondMaxWait_StrictRejects`, `TestHandlePolledRefresh_TooManyHandles_LimitFault`, `TestHandlePolledRefresh_RequestContextCancelled_ServerStateFault`<br>`server/deadline_test.go`: `TestRequestDeadline_PassedAtReceipt_WhateverTheState` | implemented |  |
+
+## SubscriptionCancel (§3.7)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-SUBSCRIPTION-010 | `internal/subscription/manager.go`, `internal/subscription/refresh.go` | `internal/subscription/refresh_test.go`: `TestPolledRefresh_CancelOneOfSeveral`, `TestPolledRefresh_CancelMidHold_UnblocksImmediately`, `TestPolledRefresh_CancelledMidHoldReportsInvalidHandle`<br>`internal/subscription/shutdown_test.go`: `TestCancel_StopsPendingPollTimer` | implemented |  |
+| REQ-SUBSCRIPTION-011 | `server/cancel.go`, `internal/wire/subscriptioncancel.go` | `internal/wire/subscriptioncancel_test.go`: `TestSubscriptionCancelResponse_NoReplyBase`<br>`server/subscribe_test.go`: `TestHandleSubscriptionCancel_RoundTrip`<br>`server/wireformat_test.go`: `TestGoldenResponses` | implemented |  |
+| REQ-SUBSCRIPTION-014 | `server/cancel.go` | `server/subscribe_test.go`: `TestHandleSubscriptionCancel_RoundTrip`<br>`internal/subscription/create_test.go`: `TestCancel_Idempotent` | implemented | See [open questions](open-questions.md). |
+| REQ-SUBSCRIPTION-029 | `server/cancel.go` | `server/panic_test.go`: `TestBackendPanic_EveryMethodIsContained`<br>`server/fault12_test.go`: `TestFault12_OnTheWire`<br>`server/limits_test.go`: `TestOverlongRequestString_Faults`<br>`server/requiresfault_test.go`: `TestRequiresFault` | implemented | `E_SERVERSTATE` occurs in the state `failed`. |
+
+## Browse (§3.8)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-BROWSE-001 | `server/browse.go`, `backend.Browser` | `server/addressspace_test.go`: `TestHandleBrowse_RequestReachesTheBackend`<br>`server/browse_test.go`: `TestHandleBrowse_RoundTrip` | implemented | The server passes the level to the backend; the elements of the level are the backend's. |
+| REQ-BROWSE-003 | `server/browse.go` | `server/addressspace_test.go`: `TestHandleBrowse_MoreElementsAndContinuationPoint`, `TestHandleBrowse_RequestReachesTheBackend`<br>`server/browse_test.go`: `TestHandleBrowse_ClampsToMaxBrowseElements` | implemented | The server also limits a page to `MaxBrowseElements` (5000). |
+| REQ-BROWSE-002 | `server/continuation.go` | `server/continuation_test.go`: `TestContinuationToken_ChangedFilterInvalidates`, `TestContinuationToken_ForgedCursorIsRejected`<br>`server/browse_test.go`: `TestHandleBrowse_ContinuationPointMismatch`, `TestHandleBrowse_ContinuationPointSameFilters` | implemented |  |
+| REQ-BROWSE-009 | `server/browse.go` | `server/browse_test.go`: `TestHandleBrowse_InvalidFilterIsRejected`, `TestHandleBrowse_AbsentFilterReachesBackendAsAll` | implemented |  |
+| REQ-BROWSE-004 | `backend.Browser` | `backend/backendtest/dev_test.go`: `TestSuite_CatchesAnIgnoredItemFilter`<br>`examples/basic-server/memorybackend/backend_test.go`: `TestBrowse_FilterBranch_OnlyElementsWithChildren`, `TestBrowse_FilterItem_OnlyActionableItems` | not applicable to a server library | Filtering is the backend's; the kit checks it and the example backend implements it. |
+| REQ-BROWSE-010 | `server/browse.go`, `backend.BrowseRequest` | `server/addressspace_test.go`: `TestHandleBrowse_RequestReachesTheBackend`<br>`examples/basic-server/memorybackend/correct_test.go`: `TestBrowse_ElementNameFilter_DAFormat` | not applicable to a server library | The server passes both to the backend, which applies them. |
+| REQ-BROWSE-007 | `server/browse.go` | `server/addressspace_test.go`: `TestHandleBrowse_AllPropertiesOverrideNames`, `TestHandleBrowse_RequestReachesTheBackend` | implemented |  |
+| REQ-BROWSE-011 | `server/browse.go` | `server/addressspace_test.go`: `TestHandleBrowse_ValuesOnlyIfRequested` | implemented |  |
+| REQ-BROWSE-012 | `server/browse.go` | `server/browse_test.go`: `TestHandleBrowse_ReportsPropertyErrors`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry` | implemented |  |
+| REQ-BROWSE-005 | `internal/wire/browse.go` | `internal/wire/browse_test.go`: `TestBrowseElement_RequiredBoolsAlwaysEmitted`<br>`server/browse_test.go`: `TestHandleBrowse_RoundTrip` | implemented |  |
+| REQ-BROWSE-013 | `server/browse.go`, `backend.BrowseElement` | `internal/wire/browse_test.go`: `TestBrowseElement_HintNode`<br>`backend/backendtest/late_test.go`: `TestSuite_AcceptsAnElementWithoutAName` | implemented | An element whose `Ref` is nil has neither. |
+| REQ-BROWSE-006 | `server/browse.go` | `server/browse_test.go`: `TestHandleBrowse_EmptyResultIsSuccess` | implemented |  |
+| REQ-BROWSE-008 | `server/browse.go`, `backend.Error` | `server/backendcodes_test.go`: `TestHandleBrowse_FaultCodesOfTheBackend`<br>`server/browse_test.go`: `TestHandleBrowse_InvalidFilterIsRejected`, `TestHandleBrowse_ContinuationPointMismatch` | implemented |  |
+
+## GetProperties (§3.9)
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-PROPERTIES-001 | `server/getproperties.go` | `server/addressspace_test.go`: `TestHandleGetProperties_RequestReachesTheBackend`<br>`server/getproperties_test.go`: `TestHandleGetProperties_EchoesRequestLevelItemPath` | implemented |  |
+| REQ-PROPERTIES-007 | `server/getproperties.go` | `server/addressspace_test.go`: `TestHandleGetProperties_RequestReachesTheBackend`<br>`server/getproperties_test.go`: `TestHandleGetProperties_UnknownPropertyName_IgnoredWhenReturnAllProperties` | implemented |  |
+| REQ-PROPERTIES-002 | `server/getproperties.go` | `server/getproperties_test.go`: `TestHandleGetProperties_UnknownItem`<br>`server/limits_test.go`: `TestOverlongItemIdentifier_IsThatItemsOwnCondition`<br>`server/wireformat_test.go`: `TestGoldenResponses` | implemented |  |
+| REQ-PROPERTIES-008 | `server/getproperties.go` | `server/getproperties_test.go`: `TestHandleGetProperties_UnknownPropertyName_InvalidPID`<br>`server/results_test.go`: `TestHandleGetProperties_PropertyConditionsAppearInErrors` | implemented |  |
+| REQ-PROPERTIES-004 | `server/getproperties.go`, `backend.Result` | `server/backendcodes_test.go`: `TestHandleGetProperties_ItemCodesOfTheBackend`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry`<br>`server/results_test.go`: `TestHandleGetProperties_PropertyConditionsAppearInErrors` | implemented |  |
+| REQ-PROPERTIES-009 | `server/getproperties.go` | `server/panic_test.go`: `TestBackendPanic_EveryMethodIsContained`<br>`server/fault12_test.go`: `TestFault12_OnTheWire`<br>`server/requiresfault_test.go`: `TestRequiresFault` | implemented |  |
+
+## Implementation rules that are not in the specification
+
+| ID | Code | Tests | Status | Note |
+|---|---|---|---|---|
+| REQ-LIMITS-001 | `server/config.go`, `server/limits.go` | `server/read_test.go`: `TestHandleRead_ItemCountLimit`<br>`server/dispatch_test.go`: `TestServeHTTP_BodyTooLarge`<br>`server/config_test.go`: `TestConfig_WithDefaults_ZeroMeansDefault_NegativeMeansUnlimited`<br>`server/limits_test.go`: `TestMaxResponseBytes_EveryOperationFaultsInsteadOfGrowing` | implemented |  |
+| REQ-CONFIG-001 | `server/config.go` | `internal/subscription/create_test.go`: `TestCreate_PingRateZero_ResolvesToDefault` | implemented |  |
