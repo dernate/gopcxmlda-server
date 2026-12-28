@@ -1,14 +1,20 @@
-# Pinned exactly as mlabs-haskell/opc-xml-da-client pins itself, plus the
-# client at a fixed commit. Nothing here floats: a green run today has to
-# stay reproducible, and a client that silently changed its wire format
-# would defeat the purpose of testing against it.
-resolver: nightly-2022-02-07
+# The compiler and every library are pinned, and stack.yaml.lock pins what the
+# names below stand for. Nothing here floats: a green run today has to stay
+# reproducible, and a client that silently changed its wire format would defeat
+# the purpose of testing against it.
+#
+# The resolver is the one the client builds itself with. It has every
+# dependency of the client, xml-parser included; the caerbannog of the client's
+# own stack.yaml, and its allow-newer, are for its test suite only.
+resolver: lts-24.9
 
 packages:
   - .
 
 extra-deps:
-  - caerbannog-1.0.0.0
-  - xml-parser-0.1.1
-  - github: mlabs-haskell/opc-xml-da-client
-    commit: 2f92644ba52f87e9866a8a13076f442fd60db974
+  # olafklinke/opc-xml-da-client is the maintained continuation of
+  # mlabs-haskell/opc-xml-da-client, which has been without activity since
+  # February 2022. Its version is still 0.1.2.1, that of the original, although
+  # the interface has changed: only the commit says what is built.
+  - git: https://github.com/olafklinke/opc-xml-da-client
+    commit: 8a49b61b6f8d6dd8726cfb552713457c94e7baee

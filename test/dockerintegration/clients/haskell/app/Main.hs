@@ -1,4 +1,5 @@
--- Drives an OPC XML-DA server through mlabs-haskell/opc-xml-da-client.
+-- Drives an OPC XML-DA server through olafklinke/opc-xml-da-client, which
+-- continues that of mlabs-haskell.
 --
 -- Prints one "CHECK <name> ok|fail <detail>" line per assertion so the Go
 -- test can attribute a failure to the thing that failed, and
@@ -10,11 +11,15 @@
 -- element or attribute the specification does not allow at that position
 -- is a hard ParsingError rather than something quietly skipped; it
 -- decodes typed values into a sum type, so ArrayOfDouble either comes
--- back as a vector of doubles or fails; and it parses SOAP faults,
--- including both the 1.1 and 1.2 shapes.
+-- back as a vector of doubles or fails; and it parses SOAP faults in the
+-- SOAP 1.2 shape with their Subcode, which is where the OPC code is. A
+-- number or a dateTime with anything behind it is an error to it, too, so
+-- every one in every response read here is checked for that.
 --
--- What it does not read is the Subcode of a SOAP 1.2 fault, which is where
--- the OPC code is. A line that starts with "NOTE" says so where it matters.
+-- A line that starts with "NOTE" says what this client cannot check. Two
+-- things it could read do not occur, since this server does not send them: a
+-- <Value xsi:nil="true"/>, for which it leaves out the Value, and names
+-- without a prefix in ResultID, Name and xsi:type, which it always qualifies.
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedLabels #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -24,17 +29,22 @@ module Main (main) where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_)
+import qualified Data.ByteString.Char8 as Bytes
 import Data.IORef
-import Data.Maybe (fromMaybe, isJust)
+import Data.List (sort)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Text as Text
 import Data.Text (Text)
+import Data.Time.Calendar (fromGregorian)
 import Data.Time.Clock
+import Data.Time.LocalTime
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as Uv
 import qualified Network.HTTP.Client as Hc
 import qualified OpcXmlDaClient as Opc
 import System.Environment (lookupEnv)
 import System.Exit (exitFailure, exitSuccess)
+import qualified Text.XML as Xml
 
 opcNs :: Text
 opcNs = "http://opcfoundation.org/webservices/XMLDA/1.0/"
@@ -58,6 +68,11 @@ cleanedAt, commissionedOn, cycleTime :: Text
 cleanedAt = "Plant/BuildingB/Tank1/CleanedAt"
 commissionedOn = "Plant/BuildingB/Tank1/CommissionedOn"
 cycleTime = "Plant/BuildingB/Tank1/CycleTime"
+
+-- | A time and a date without a timezone.
+shiftStart, inspectedOn :: Text
+shiftStart = "Plant/BuildingB/Tank1/ShiftStart"
+inspectedOn = "Plant/BuildingB/Tank1/InspectedOn"
 
 -- | Every option on, so the server's gating of ItemName/ItemPath/
 -- Timestamp/DiagnosticInfo is exercised rather than left at its sparse
@@ -90,10 +105,14 @@ readItemAs reqType n =
     }
 
 writeItem :: Text -> Opc.Value -> Opc.ItemValue
-writeItem n v =
+writeItem n = writeItemWith n . Just
+
+-- | An item to write, or one that lacks its Value.
+writeItemWith :: Text -> Maybe Opc.Value -> Opc.ItemValue
+writeItemWith n v =
   Opc.ItemValue
     { Opc._diagnosticInfo = Nothing,
-      Opc._value = Just v,
+      Opc._value = v,
       Opc._quality = Nothing,
       Opc._valueTypeQualifier = Nothing,
       Opc._itemPath = Nothing,
@@ -102,6 +121,10 @@ writeItem n v =
       Opc._timestamp = Nothing,
       Opc._resultId = Nothing
     }
+
+-- | A value with a text of our own, for what the client itself would not write.
+literalValue :: Text -> Text -> Opc.Value
+literalValue xsdType text = Opc.NonStandardValue (Opc.ValueNonStandard (xsdName xsdType) [Xml.NodeContent text])
 
 subscribeItem :: Text -> Opc.SubscribeRequestItem
 subscribeItem n =
@@ -116,14 +139,17 @@ subscribeItem n =
     }
 
 browseUnder :: Maybe Text -> Opc.Browse
-browseUnder name =
+browseUnder = browseFrom Nothing
+
+browseFrom :: Maybe Text -> Maybe Text -> Opc.Browse
+browseFrom continuationPoint name =
   Opc.Browse
     { Opc._propertyNames = V.empty,
       Opc._localeId = Nothing,
       Opc._clientRequestHandle = Just "haskell-interop",
       Opc._itemPath = Nothing,
       Opc._itemName = name,
-      Opc._continuationPoint = Nothing,
+      Opc._continuationPoint = continuationPoint,
       Opc._maxElementsReturned = 0,
       Opc._browseFilter = Opc.AllBrowseFilter,
       Opc._elementNameFilter = Nothing,
@@ -138,13 +164,70 @@ browseUnder name =
 opcCode :: Text -> Opc.QName
 opcCode = Opc.NamespacedQName opcNs
 
+xsdName :: Text -> Opc.QName
+xsdName = Opc.NamespacedQName "http://www.w3.org/2001/XMLSchema"
+
+-- | Whether an Errors list has exactly these codes, each once and with this
+-- text (§3.1.9 p.37: "for each OPCError there will be a Text element").
+hasErrorTexts :: [(Text, Text)] -> V.Vector Opc.OpcError -> Bool
+hasErrorTexts want errors =
+  sort [(#id e, #text e) | e <- V.toList errors] == sort [(opcCode code, Just text) | (code, text) <- want]
+
+showErrors :: V.Vector Opc.OpcError -> String
+showErrors = show . map (\e -> (#id e, #text e)) . V.toList
+
+-- | The texts of the server under test for the codes provoked here.
+unknownItemText, writeOnlyText, noSubscriptionText, readOnlyText, clampText, badTypeText :: Text
+unknownItemText = "The requested item name is not known to the server."
+writeOnlyText = "The item is write-only."
+noSubscriptionText = "None of the supplied subscription handles are valid."
+readOnlyText = "The item is read-only."
+clampText = "The supplied value was clamped to the item's valid range."
+badTypeText = "The requested data type is invalid or the value could not be converted to it."
+
+-- | The offset from UTC in minutes, Nothing for a value without a timezone.
+-- TimeZone's own equality compares names, too: Z is not +00:00 to it.
+offsetOf :: Opc.DateTime -> Maybe Int
+offsetOf (Opc.DateTime _ zone) = timeZoneMinutes <$> zone
+
+inUtc :: Opc.DateTime -> Bool
+inUtc = (== Just 0) . offsetOf
+
+-- | Equality of what was transmitted: NaN is NaN, and a dateTime has the same
+-- local time and the same offset, or both have none.
+sameValue :: Opc.Value -> Opc.Value -> Bool
+sameValue a b = case (a, b) of
+  (Opc.DoubleValue x, Opc.DoubleValue y) -> x == y || isNaN x && isNaN y
+  (Opc.FloatValue x, Opc.FloatValue y) -> x == y || isNaN x && isNaN y
+  (Opc.DateTimeValue x@(Opc.DateTime t _), Opc.DateTimeValue y@(Opc.DateTime u _)) -> t == u && offsetOf x == offsetOf y
+  _ -> a == b
+
+sameValues :: [Maybe Opc.Value] -> [Opc.Value] -> Bool
+sameValues got want = length got == length want && and (zipWith (\g w -> maybe False (sameValue w) g) got want)
+
+-- | A dateTime with the given offset in minutes, or without a timezone.
+dateTimeValue :: (Integer, Int, Int) -> (Int, Int) -> Maybe Int -> Opc.Value
+dateTimeValue (y, m, d) (hour, minute) zone =
+  Opc.DateTimeValue (Opc.DateTime (LocalTime (fromGregorian y m d) (TimeOfDay hour minute 0)) (minutesToTimeZone <$> zone))
+
 main :: IO ()
 main = do
   endpoint <- fromMaybe "http://127.0.0.1:8080/" <$> lookupEnv "OPCXMLDA_ENDPOINT"
   uri <- case Opc.textUri (Text.pack endpoint) of
     Nothing -> error ("unusable endpoint: " <> endpoint)
     Just u -> pure u
-  manager <- Hc.newManager Hc.defaultManagerSettings
+  -- The Content-Type and the status of every exchange. A request is seen here
+  -- as it was sent, which the client's own interface does not tell.
+  exchanges <- newIORef []
+  manager <-
+    Hc.newManager
+      Hc.defaultManagerSettings
+        { Hc.managerModifyResponse = \resp -> do
+            let sent = fromMaybe "" (lookup "Content-Type" (Hc.requestHeaders (Hc.getOriginalRequest resp)))
+                got = fromMaybe "" (lookup "Content-Type" (Hc.responseHeaders resp))
+            modifyIORef' exchanges ((sent, fromEnum (Hc.responseStatus resp), got) :)
+            pure resp
+        }
   -- 30s, generous for everything except the long poll, which sets its
   -- own budget below.
   reqTimeout <- case Opc.millisecondsRequestTimeout 30000 of
@@ -173,6 +256,22 @@ main = do
         Left e -> check name False (show e)
         Right v -> k v
 
+      -- A SOAP 1.2 fault: Code/Value is one of SOAP's own codes, the OPC code
+      -- is the Subcode/Value (SOAP 1.2 Part 1, §5.4.1), and every Text says
+      -- what language it is in (§5.4.2).
+      checkFault :: Show o => String -> Opc.StdSoapFaultCode -> Text -> Text -> Either Opc.Error o -> IO ()
+      checkFault name code subcode reason res = do
+        let detail = either show (\v -> "unexpectedly succeeded: " <> show v) res
+            holds p = case res of
+              Left (Opc.SoapError f) -> p f
+              _ -> False
+        check name (holds (\f -> #code f == Opc.StdSoapFaultCode code && #reason f == reason)) detail
+        check (name <> "-subcode") (holds (\f -> V.toList (#subcodes f) == [opcCode subcode])) detail
+        check
+          (name <> "-reason-language")
+          (holds (\f -> V.toList (#reasons f) == [Opc.SoapFaultReason (Just "en") reason]))
+          (case res of Left (Opc.SoapError f) -> show (#reasons f); _ -> detail)
+
   -- === GetStatus ==========================================================
   statusRes <- op Opc.getStatus (Opc.GetStatus (Just "en-US") (Just "haskell-interop"))
   withOk "getstatus-parses" statusRes $ \resp -> do
@@ -200,12 +299,22 @@ main = do
       "reply-revises-locale"
       (maybe False ((== Just "en-US") . #revisedLocaleId) (#result resp))
       (show (fmap #revisedLocaleId (#result resp)))
+    -- The server's own times are instants: without a timezone a client could
+    -- only guess what they mean.
+    check
+      "status-times-carry-a-timezone"
+      ( case (st, #result resp) of
+          (Just s, Just r) -> all inUtc [#startTime s, #rcvTime r, #replyTime r]
+          _ -> False
+      )
+      (show (fmap #startTime st, fmap #rcvTime (#result resp), fmap #replyTime (#result resp)))
 
   -- === Read ===============================================================
   let readReq = readReqItems . map readItem
-      readReqItems items =
+      readReqItems = readReqWith allOptions
+      readReqWith options items =
         Opc.Read
-          { Opc._options = Just allOptions,
+          { Opc._options = Just options,
             Opc._itemList =
               Just
                 Opc.ReadRequestItemList
@@ -233,6 +342,10 @@ main = do
       "read-carries-timestamps-when-asked"
       (all (isJust . #timestamp) (V.toList items))
       (show (map (fmap show . #timestamp) (V.toList items)))
+    check
+      "read-timestamps-carry-a-timezone"
+      (all (maybe False inUtc . #timestamp) (V.toList items))
+      (show (map #timestamp (V.toList items)))
     -- The strict decode is the point: a double must arrive as a double
     -- and an int as an int, not as text this client had to guess at.
     forM_ (V.toList items) $ \item ->
@@ -273,8 +386,9 @@ main = do
         -- must carry the verbose text for that code (§3.1.9).
         check
           "read-unknown-item-carries-error-text"
-          (any (\e -> #id e == opcCode "E_UNKNOWNITEMNAME" && isJust (#text e)) (V.toList (#errors resp)))
-          (show (map (\e -> (#id e, #text e)) (V.toList (#errors resp))))
+          (hasErrorTexts [("E_UNKNOWNITEMNAME", unknownItemText)] (#errors resp))
+          (showErrors (#errors resp))
+        check "read-unknown-item-has-no-value" (isNothing (#value bad)) (show (#value bad))
       _ -> pure ()
 
   -- A write-only item between healthy ones (§3.3.2 p.49). What stands for
@@ -294,7 +408,37 @@ main = do
           "read-write-only-item-reports-code"
           (#resultId writeOnly == Just (opcCode "E_WRITEONLY"))
           (show (#resultId writeOnly, #value writeOnly))
+        check
+          "read-write-only-item-has-no-value"
+          (isNothing (#value writeOnly) && fmap #qualityField (#quality writeOnly) == Just Opc.BadQualityBits)
+          (show (#value writeOnly, #quality writeOnly))
+        check
+          "read-write-only-item-carries-error-text"
+          (hasErrorTexts [("E_WRITEONLY", writeOnlyText)] (#errors resp))
+          (showErrors (#errors resp))
       _ -> pure ()
+
+  -- A deadline is an instant, whatever the timezone it is given in. This one
+  -- would have passed five hours ago if the offset were ignored.
+  asked <- getCurrentTime
+  let deadlineIn zone seconds = Opc.zonedTimeDateTime (utcToZonedTime zone (addUTCTime seconds asked))
+      readBy deadline = readReqWith allOptions {Opc._requestDeadline = Just deadline} [readItem capacity]
+  inTime <- op Opc.read (readBy (deadlineIn (minutesToTimeZone (-300)) 60))
+  withOk "read-deadline-with-an-offset" inTime $ \resp -> do
+    let values = map #value (V.toList (maybe V.empty #items (#rItemList resp)))
+    check "read-deadline-with-an-offset" (values == [Just (Opc.IntValue 10000)]) (show values)
+  -- Here it is the other way round: five hours left if it were ignored. The
+  -- request was not at fault, so the code is Receiver.
+  tooLate <- op Opc.read (readBy (deadlineIn (minutesToTimeZone 300) (-60)))
+  checkFault
+    "read-past-deadline-faults"
+    Opc.ReceiverStdSoapFaultCode
+    "E_TIMEDOUT"
+    "The operation did not complete within the allowed time."
+    tooLate
+
+  noItems <- op Opc.read (readReq [])
+  checkFault "read-without-items-faults" Opc.SenderStdSoapFaultCode "E_FAIL" "at least one item is required" noItems
 
   -- === Write ==============================================================
   let writeReq itemsIn returnValues =
@@ -351,19 +495,10 @@ main = do
       (all (isJust . #quality) items)
       (show (map (fmap show . #quality) items))
 
-  -- Booleans, NaN and the infinities as Haskell has them. This client writes
-  -- a number as show gives it: NaN, Infinity, -Infinity. The latter two are
-  -- not literals of XML Schema, and the server accepts them only for clients
-  -- like this one. The last value of each item is the one it started with.
-  --
-  -- CLIENT LIMITATION: it cannot read the literals that XML Schema has for
-  -- them, NaN, INF and -INF. Its floatContent and doubleContent
-  -- (Protocol/XmlParsing.hs:426-432) use the parser double of attoparsec, which
-  -- "does not accept string representations of "NaN" or "Infinity""
-  -- (Data/Attoparsec/Text.hs:397 in 0.14.4), and the whole response is lost
-  -- with the item. So what arrived is read as a string here (ReqType), and
-  -- that the plain read fails is asserted: when it no longer does, this has to
-  -- become a comparison of the values.
+  -- Booleans, NaN and the infinities as Haskell has them, written, and read
+  -- back as what they are. What the server sends for the numbers that are no
+  -- ordinary ones is read as a string (ReqType), too: that shows the literal.
+  -- The last value of each item is the one it started with.
   let native =
         [ ("boolean-true", valve, Opc.BooleanValue True, Nothing),
           ("boolean-false", valve, Opc.BooleanValue False, Nothing),
@@ -376,39 +511,53 @@ main = do
           ("float-minus-infinity", trim, Opc.FloatValue (-1 / 0), Just "-INF"),
           ("float-zero", trim, Opc.FloatValue 0, Nothing)
         ]
-      asString = Just (Opc.NamespacedQName "http://www.w3.org/2001/XMLSchema" "string")
-  forM_ native $ \(name, item, value, unreadable) -> do
-    nativeWrite <- op Opc.write (writeReq [writeItem item value] False)
-    withOk ("write-native-" <> name) nativeWrite $ \resp -> do
-      let results = map #resultId (V.toList (maybe V.empty #items (#rItemList resp)))
-      check ("write-native-" <> name) (results == [Nothing]) (show results)
-    nativeRead <- op Opc.read (readReq [item])
-    case unreadable of
-      Nothing ->
-        withOk ("read-back-native-" <> name) nativeRead $ \resp -> do
+      asString = Just (xsdName "string")
+      writeAccepted name item value = do
+        res <- op Opc.write (writeReq [writeItem item value] False)
+        withOk name res $ \resp -> do
+          let results = map #resultId (V.toList (maybe V.empty #items (#rItemList resp)))
+          check name (results == [Nothing]) (show results)
+      readsBack name request value = do
+        res <- op Opc.read (readReqItems [request])
+        withOk name res $ \resp -> do
           let values = map #value (V.toList (maybe V.empty #items (#rItemList resp)))
-          check ("read-back-native-" <> name) (values == [Just value]) (show values)
-      Just literal -> do
-        stringRead <- op Opc.read (readReqItems [readItemAs asString item])
-        withOk ("read-back-native-" <> name <> "-as-string") stringRead $ \resp -> do
-          let values = map #value (V.toList (maybe V.empty #items (#rItemList resp)))
-          check
-            ("read-back-native-" <> name <> "-as-string")
-            (values == [Just (Opc.StringValue literal)])
-            (show values)
-        check
-          ("read-back-native-" <> name <> "-is-beyond-this-client")
-          ( case nativeRead of
-              Left (Opc.ParsingError e) -> "/RItemList/Items/Value/" `Text.isInfixOf` e
-              _ -> False
-          )
-          (either show (const "unexpectedly succeeded") nativeRead)
-  putStrLn
-    "NOTE read-back-native: this client cannot parse the xsd:float and xsd:double literals NaN, INF and -INF, \
-    \and fails to read any response that has one; it writes them, and what the server then has was read as a string"
+          check name (sameValues values [value]) (show values)
+  forM_ native $ \(name, item, value, literal) -> do
+    writeAccepted ("write-native-" <> name) item value
+    readsBack ("read-back-native-" <> name) (readItem item) value
+    forM_ literal $ \l ->
+      readsBack ("read-back-native-" <> name <> "-as-string") (readItemAs asString item) (Opc.StringValue l)
+
+  -- Infinity and -Infinity are what show makes of them, and what this client
+  -- wrote up to mlabs-haskell's last version. They are not literals of XML
+  -- Schema, and the server accepts them for clients like that one.
+  forM_
+    [ ("double-infinity", offset, "double", "Infinity", Opc.DoubleValue (1 / 0)),
+      ("double-minus-infinity", offset, "double", "-Infinity", Opc.DoubleValue (-1 / 0)),
+      ("float-infinity", trim, "float", "Infinity", Opc.FloatValue (1 / 0)),
+      ("float-minus-infinity", trim, "float", "-Infinity", Opc.FloatValue (-1 / 0))
+    ]
+    $ \(name, item, xsdType, text, value) -> do
+      writeAccepted ("write-shown-" <> name) item (literalValue xsdType text)
+      readsBack ("read-back-shown-" <> name) (readItem item) value
+  forM_ [(offset, Opc.DoubleValue 0), (trim, Opc.FloatValue 0)] $ \(item, zero) ->
+    op Opc.write (writeReq [writeItem item zero] False)
+
+  -- An ItemValue without a Value: there is nothing to write.
+  noValueRes <- op Opc.write (writeReq [writeItemWith offset Nothing] False)
+  withOk "write-without-a-value-parses" noValueRes $ \resp -> do
+    let results = map #resultId (V.toList (maybe V.empty #items (#rItemList resp)))
+    check
+      "write-without-a-value-is-refused"
+      (results == [Just (opcCode "E_BADTYPE")] && hasErrorTexts [("E_BADTYPE", badTypeText)] (#errors resp))
+      (show results <> " " <> showErrors (#errors resp))
 
   roRes <- op Opc.write (writeReq [writeItem temperature (Opc.DoubleValue 99)] False)
-  withOk "write-read-only-parses" roRes $ \resp ->
+  withOk "write-read-only-parses" roRes $ \resp -> do
+    check
+      "write-read-only-carries-error-text"
+      (hasErrorTexts [("E_READONLY", readOnlyText)] (#errors resp))
+      (showErrors (#errors resp))
     case V.toList (maybe V.empty #items (#rItemList resp)) of
       [item] ->
         check
@@ -420,7 +569,11 @@ main = do
   -- Out of range clamps, and a clamp is a success code with a caveat
   -- (S_CLAMP), not an error: the write did happen.
   clampRes <- op Opc.write (writeReq [writeItem speed (Opc.DoubleValue 99999)] False)
-  withOk "write-clamp-parses" clampRes $ \resp ->
+  withOk "write-clamp-parses" clampRes $ \resp -> do
+    check
+      "write-out-of-range-carries-error-text"
+      (hasErrorTexts [("S_CLAMP", clampText)] (#errors resp))
+      (showErrors (#errors resp))
     case V.toList (maybe V.empty #items (#rItemList resp)) of
       [item] ->
         check
@@ -441,13 +594,21 @@ main = do
 
   -- === time, date and duration ============================================
   -- Transmitted as dateTime and string, with the intended type in
-  -- ValueTypeQualifier (§2.7.1 p.24).
-  let xsdName = Opc.NamespacedQName "http://www.w3.org/2001/XMLSchema"
-      qualified =
-        [ ("time", cleanedAt, "DateTimeValue 1899-12-30 14:00:00 UTC", "time"),
-          ("date", commissionedOn, "DateTimeValue 2020-07-01 00:00:00 UTC", "date"),
-          ("duration", cycleTime, "StringValue \"PT1H30M\"", "duration")
+  -- ValueTypeQualifier (§2.7.1 p.24). A dateTime may be without a timezone
+  -- (XML Schema Part 2, §3.2.7), and then it has to stay so: adding one would
+  -- make an instant of what is none. One that has a timezone keeps it.
+  let qualified =
+        [ ("time", cleanedAt, dateTimeValue (1899, 12, 30) (14, 0) (Just 0), "time"),
+          ("date", commissionedOn, dateTimeValue (2020, 7, 1) (0, 0) (Just 0), "date"),
+          ("duration", cycleTime, Opc.StringValue "PT1H30M", "duration"),
+          ("time-without-timezone", shiftStart, dateTimeValue (1899, 12, 30) (6, 30) Nothing, "time"),
+          ("date-without-timezone", inspectedOn, dateTimeValue (2026, 3, 14) (0, 0) Nothing, "date")
         ]
+      writeQualified item v qualifier = op Opc.write (writeReq [(writeItem item v) {Opc._valueTypeQualifier = qualifier}] True)
+      outcomes resp = map (\w -> (#resultId w, #value w)) (V.toList (maybe V.empty #items (#rItemList (resp :: Opc.WriteResponse))))
+      accepted v resp = case outcomes resp of
+        [(Nothing, Just w)] -> sameValue v w
+        _ -> False
   forM_ qualified $ \(name, item, value, qualifier) -> do
     res <- op Opc.read (readReq [item])
     withOk ("read-" <> name) res $ \resp ->
@@ -455,22 +616,27 @@ main = do
         [i] -> do
           check
             ("read-" <> name)
-            (fmap show (#value i) == Just value && #valueTypeQualifier i == Just (xsdName qualifier))
+            (sameValues [#value i] [value] && #valueTypeQualifier i == Just (xsdName qualifier))
             (show (#value i, #valueTypeQualifier i))
           -- What was read can be written back as it is.
           forM_ (#value i) $ \v -> do
-            wr <- op Opc.write (writeReq [(writeItem item v) {Opc._valueTypeQualifier = #valueTypeQualifier i}] True)
+            wr <- writeQualified item v (#valueTypeQualifier i)
             withOk ("write-" <> name) wr $ \written ->
-              check
-                ("write-" <> name)
-                (map (\w -> (#resultId w, #value w)) (V.toList (maybe V.empty #items (#rItemList written))) == [(Nothing, Just v)])
-                (show (#rItemList written))
+              check ("write-" <> name) (accepted v written) (show (#rItemList written))
         other -> check ("read-" <> name) False (show (length other) <> " items")
 
-  -- CLIENT LIMITATION: values without a timezone (Tank1/ShiftStart and
-  -- Tank1/InspectedOn) are not read here. They are sent as a dateTime without
-  -- one, which XML Schema allows (Part 2 §3.2.7), but this client then fails
-  -- to parse the whole response. The other clients read and write them.
+  -- The same item with another timezone, with none, and as it was.
+  forM_
+    [ ("with-an-offset", dateTimeValue (1899, 12, 30) (16, 0) (Just 120)),
+      ("with-a-negative-offset", dateTimeValue (1899, 12, 30) (8, 30) (Just (-330))),
+      ("without-timezone", dateTimeValue (1899, 12, 30) (14, 0) Nothing),
+      ("in-utc", dateTimeValue (1899, 12, 30) (14, 0) (Just 0))
+    ]
+    $ \(name, value) -> do
+      wr <- writeQualified cleanedAt value (Just (xsdName "time"))
+      withOk ("write-new-time-" <> name) wr $ \written ->
+        check ("write-new-time-" <> name) (accepted value written) (show (outcomes written))
+      readsBack ("read-back-new-time-" <> name) (readItem cleanedAt) value
 
   -- === Browse =============================================================
   rootRes <- op Opc.browse (browseUnder Nothing)
@@ -502,20 +668,31 @@ main = do
       (all (maybe False (Text.isPrefixOf "Plant/BuildingA/Line1/Motor1/") . #itemName) els)
       (show (map #itemName els))
 
+  unknownBranch <- op Opc.browse (browseUnder (Just "Plant/NoSuchBranch"))
+  checkFault "browse-unknown-item-faults" Opc.SenderStdSoapFaultCode "E_UNKNOWNITEMNAME" unknownItemText unknownBranch
+  badPoint <- op Opc.browse (browseFrom (Just "made-up") Nothing)
+  checkFault
+    "browse-invalid-continuation-point-faults"
+    Opc.SenderStdSoapFaultCode
+    "E_INVALIDCONTINUATIONPOINT"
+    "The supplied continuation point is invalid or its filters changed."
+    badPoint
+
   -- === GetProperties ======================================================
-  propsRes <-
-    op
-      Opc.getProperties
-      Opc.GetProperties
-        { Opc._itemIds = V.singleton (Opc.ItemIdentifier Nothing (Just speed)),
-          Opc._propertyNames = V.empty,
-          Opc._localeId = Nothing,
-          Opc._clientRequestHandle = Just "haskell-interop",
-          Opc._itemPath = Nothing,
-          Opc._returnAllProperties = True,
-          Opc._returnPropertyValues = True,
-          Opc._returnErrorText = True
-        }
+  let propertiesOf names items =
+        op
+          Opc.getProperties
+          Opc.GetProperties
+            { Opc._itemIds = V.fromList (map (Opc.ItemIdentifier Nothing . Just) items),
+              Opc._propertyNames = V.fromList (map opcCode names),
+              Opc._localeId = Nothing,
+              Opc._clientRequestHandle = Just "haskell-interop",
+              Opc._itemPath = Nothing,
+              Opc._returnAllProperties = null names,
+              Opc._returnPropertyValues = True,
+              Opc._returnErrorText = True
+            }
+  propsRes <- propertiesOf [] [speed]
   withOk "getproperties-parses" propsRes $ \resp -> do
     check "getproperties-parses" True ""
     case V.toList (#propertyLists resp) of
@@ -562,27 +739,72 @@ main = do
                _ -> False
              _ -> False)
           (show (map #value (named "scanRate")))
+        check
+          "getproperties-timestamp-carries-a-timezone"
+          (case named "timestamp" of
+             [p] -> case #value p of
+               Just (Opc.DateTimeValue t) -> inUtc t
+               _ -> False
+             _ -> False)
+          (show (map #value (named "timestamp")))
       other -> check "getproperties-returns-properties" False (show (length other) <> " property lists")
 
+  -- A property has no ValueTypeQualifier, so there a time is an xsd:time and a
+  -- date an xsd:date, with a timezone or without.
+  valuesRes <- propertiesOf ["value"] [cleanedAt, commissionedOn, shiftStart, inspectedOn]
+  withOk "getproperties-time-and-date-parses" valuesRes $ \resp -> do
+    let values = [#value p | l <- V.toList (#propertyLists resp), p <- V.toList (#properties l)]
+        plain = \case
+          Just (Opc.TimeValue (Opc.Time t zone)) -> Just (show t, timeZoneMinutes <$> zone)
+          Just (Opc.DateValue (Opc.Date d zone)) -> Just (show d, timeZoneMinutes <$> zone)
+          _ -> Nothing
+    check
+      "getproperties-time-and-date-keep-their-timezone"
+      (map plain (take 2 values) == [Just ("14:00:00", Just 0), Just ("2020-07-01", Just 0)])
+      (show values)
+    check
+      "getproperties-time-and-date-without-timezone"
+      (map plain (drop 2 values) == [Just ("06:30:00", Nothing), Just ("2026-03-14", Nothing)])
+      (show values)
+
+  writeOnlyProps <- propertiesOf ["value"] [resetCode]
+  withOk "getproperties-write-only-value-parses" writeOnlyProps $ \resp -> do
+    let outcome = [(#resultId p, #value p) | l <- V.toList (#propertyLists resp), p <- V.toList (#properties l)]
+    check
+      "getproperties-write-only-value-is-an-error-with-text"
+      (outcome == [(Just (opcCode "E_WRITEONLY"), Nothing)] && hasErrorTexts [("E_WRITEONLY", writeOnlyText)] (#errors resp))
+      (show outcome <> " " <> showErrors (#errors resp))
+
   -- === Subscribe / SubscriptionPolledRefresh / SubscriptionCancel =========
-  subRes <-
-    op
-      Opc.subscribe
-      Opc.Subscribe
-        { Opc._options = Just allOptions,
-          Opc._itemList =
-            Just
-              Opc.SubscribeRequestItemList
-                { Opc._items = V.singleton (subscribeItem level),
-                  Opc._itemPath = Nothing,
-                  Opc._reqType = Nothing,
-                  Opc._deadband = Nothing,
-                  Opc._requestedSamplingRate = Just 200,
-                  Opc._enableBuffering = Nothing
-                },
-          Opc._returnValuesOnReply = True,
-          Opc._subscriptionPingRate = Just 60000
-        }
+  let subscribeTo names =
+        op
+          Opc.subscribe
+          Opc.Subscribe
+            { Opc._options = Just allOptions,
+              Opc._itemList =
+                Just
+                  Opc.SubscribeRequestItemList
+                    { Opc._items = V.fromList (map subscribeItem names),
+                      Opc._itemPath = Nothing,
+                      Opc._reqType = Nothing,
+                      Opc._deadband = Nothing,
+                      Opc._requestedSamplingRate = Just 200,
+                      Opc._enableBuffering = Nothing
+                    },
+              Opc._returnValuesOnReply = True,
+              Opc._subscriptionPingRate = Just 60000
+            }
+      refreshAll returnAll handles holdTime waitTime =
+        op
+          Opc.subscriptionPolledRefresh
+          Opc.SubscriptionPolledRefresh
+            { Opc._options = Just allOptions,
+              Opc._serverSubHandles = V.fromList handles,
+              Opc._holdTime = Opc.utcTimeDateTime <$> holdTime,
+              Opc._waitTime = waitTime,
+              Opc._returnAllItems = returnAll
+            }
+  subRes <- subscribeTo [level]
   withOk "subscribe-parses" subRes $ \resp -> do
     check "subscribe-parses" True ""
     let handle = #serverSubHandle resp
@@ -604,16 +826,7 @@ main = do
     case handle of
       Nothing -> pure ()
       Just h -> do
-        let refresh holdTime waitTime =
-              op
-                Opc.subscriptionPolledRefresh
-                Opc.SubscriptionPolledRefresh
-                  { Opc._options = Just allOptions,
-                    Opc._serverSubHandles = V.singleton h,
-                    Opc._holdTime = holdTime,
-                    Opc._waitTime = waitTime,
-                    Opc._returnAllItems = False
-                  }
+        let refresh = refreshAll False [h]
 
         -- No HoldTime: "If HoldTime is missing, then WaitTime is
         -- ignored" (§3.6.1 p.62), so this must return at once. The
@@ -669,6 +882,10 @@ main = do
             "cancel-response-has-no-unexpected-content"
             (#clientRequestHandle r == Nothing)
             (show (#clientRequestHandle r))
+        putStrLn
+          "NOTE cancel-response-has-no-unexpected-content: this client looks for the ClientRequestHandle of a \
+          \SubscriptionCancelResponse in a child element instead of the attribute, so that the server echoes it \
+          \was not checked"
 
         -- Cancelling again is a no-op success, not a fault:
         -- SubscriptionCancelResponse's fault list (§3.7.2 p.68) is
@@ -682,27 +899,62 @@ main = do
         -- Polling a dead handle is where the specification does put the
         -- fault (§3.6, E_NOSUBSCRIPTION): every handle was invalid, so
         -- there is no per-item list to carry the condition.
-        --
-        -- CLIENT LIMITATION: this client speaks SOAP 1.2, where the OPC
-        -- code is the Code/Subcode/Value of the fault, and Code/Value one of
-        -- SOAP's own codes (SOAP 1.2 Part 1, §5.4.1). Its library parses
-        -- Code/Value only, and its SoapFault has no field for the rest. What
-        -- can be asserted here is that the call ends in a fault, that its code
-        -- is Sender (E_BUSY and E_TIMEDOUT come with Receiver), and that its
-        -- Reason is the one for unknown handles. That the Subcode is E_NOSUBSCRIPTION is asserted by
-        -- TestFault12_OnTheWire in package server.
         staleRes <- refresh Nothing 0
-        check
+        checkFault
           "polled-refresh-of-cancelled-handle-faults"
-          (case staleRes of
-             Left (Opc.SoapError f) ->
-               #code f == Opc.StdSoapFaultCode Opc.SenderStdSoapFaultCode
-                 && #reason f == "None of the supplied subscription handles are valid."
-             _ -> False)
-          (either show (const "unexpectedly succeeded") staleRes)
-        putStrLn
-          "NOTE polled-refresh-of-cancelled-handle-faults: this client does not read the Subcode of a \
-          \SOAP 1.2 fault, so the OPC code (E_NOSUBSCRIPTION) is not visible to it and was not checked"
+          Opc.SenderStdSoapFaultCode
+          "E_NOSUBSCRIPTION"
+          noSubscriptionText
+          staleRes
+
+        -- What is wrong with single items or handles is in the Errors of the
+        -- reply (§3.5.2 p.59, §3.6.2 p.65), with texts since they were asked
+        -- for.
+        mixedSub <- subscribeTo [shiftStart, "Plant/NoSuchItem", offset, resetCode]
+        withOk "subscribe-mixed-parses" mixedSub $ \sub -> do
+          let subItems = map #itemValue (V.toList (maybe V.empty #items (#rItemList sub)))
+              -- By handle: there may be several changes of an item.
+              valuesOf name lists =
+                [#value i | l <- V.toList lists, i <- V.toList (#items (l :: Opc.SubscribePolledRefreshReplyItemList)), #clientItemHandle i == Just name]
+          check
+            "subscribe-reports-item-errors"
+            (map #resultId subItems == [Nothing, Just (opcCode "E_UNKNOWNITEMNAME"), Nothing, Just (opcCode "E_WRITEONLY")])
+            (show (map #resultId subItems))
+          check
+            "subscribe-carries-error-texts"
+            (hasErrorTexts [("E_UNKNOWNITEMNAME", unknownItemText), ("E_WRITEONLY", writeOnlyText)] (#errors sub))
+            (showErrors (#errors sub))
+          check
+            "subscribe-returns-time-without-timezone"
+            (sameValues (map #value (take 1 subItems)) [dateTimeValue (1899, 12, 30) (6, 30) Nothing])
+            (show (map #value (take 1 subItems)))
+          forM_ (#serverSubHandle sub) $ \mixed -> do
+            withDead <- refreshAll True [mixed, h] Nothing 0
+            withOk "polled-refresh-mixed-parses" withDead $ \r -> do
+              check
+                "polled-refresh-names-the-invalid-handle"
+                (V.toList (#invalidServerSubHandles r) == [h] && map #subscriptionHandle (V.toList (#rItemList r)) == [Just mixed])
+                (show (#invalidServerSubHandles r, map #subscriptionHandle (V.toList (#rItemList r))))
+              check
+                "polled-refresh-carries-error-texts"
+                (hasErrorTexts [("E_NOSUBSCRIPTION", noSubscriptionText)] (#errors r))
+                (showErrors (#errors r))
+              -- The rejected ones are not part of the subscription.
+              let names = [#clientItemHandle i | l <- V.toList (#rItemList r), i <- V.toList (#items l)]
+              check "polled-refresh-returns-all-accepted-items" (names == [Just shiftStart, Just offset]) (show names)
+              check
+                "polled-refresh-returns-time-without-timezone"
+                (sameValues (valuesOf shiftStart (#rItemList r)) [dateTimeValue (1899, 12, 30) (6, 30) Nothing])
+                (show (valuesOf shiftStart (#rItemList r)))
+            forM_ [("nan", 0 / 0), ("infinity", 1 / 0), ("minus-infinity", -1 / 0)] $ \(name, d) -> do
+              _ <- op Opc.write (writeReq [writeItem offset (Opc.DoubleValue d)] False)
+              begin <- getCurrentTime
+              changed <- refreshAll False [mixed] (Just begin) 5000
+              withOk ("polled-refresh-delivers-" <> name) changed $ \r -> do
+                let values = valuesOf offset (#rItemList r)
+                check ("polled-refresh-delivers-" <> name) (sameValues values [Opc.DoubleValue d]) (show values)
+            _ <- op Opc.write (writeReq [writeItem offset (Opc.DoubleValue 0)] False)
+            () <$ op Opc.subscriptionCancel (Opc.SubscriptionCancel (Just mixed) Nothing)
 
   -- A fault that is not about subscriptions at all: an empty request
   -- body is a sender-side fault, and the client must surface it as one
@@ -713,8 +965,30 @@ main = do
     (case badRes of
        Right _ -> True
        Left (Opc.SoapError _) -> True
-       Left e -> False)
+       Left _ -> False)
     (either show (const "succeeded") badRes)
+
+  -- === HTTP ===============================================================
+  -- SOAP 1.2's optional action parameter (RFC 3902), with which the client
+  -- sends the soapAction of the WSDL.
+  seen <- reverse <$> readIORef exchanges
+  let actionOf contentType =
+        case Bytes.breakSubstring "action=\"" contentType of
+          (_, rest) | not (Bytes.null rest) -> Just (Bytes.takeWhile (/= '"') (Bytes.drop 8 rest))
+          _ -> Nothing
+      operations =
+        ["GetStatus", "Read", "Write", "Subscribe", "SubscriptionPolledRefresh", "SubscriptionCancel", "Browse", "GetProperties"]
+      withAction status = mapMaybe (\(sent, code, _) -> if code == status then actionOf sent else Nothing) seen
+      isSoap12 (sent, _, got) = all ("application/soap+xml" `Bytes.isPrefixOf`) [sent, got]
+  forM_ operations $ \name ->
+    check
+      ("action-parameter-is-accepted-for-" <> Bytes.unpack name)
+      (("http://opcfoundation.org/webservices/XMLDA/1.0/" <> name) `elem` withAction 200)
+      (show (length (withAction 200)) <> " requests with an action answered with 200")
+  check
+    "replies-have-the-media-type-of-soap12"
+    (not (null seen) && all isSoap12 seen)
+    (show (length seen) <> " exchanges, not so: " <> show (filter (not . isSoap12) seen))
 
   n <- readIORef total
   bad <- readIORef failures

@@ -21,3 +21,4 @@ executable driver
     , time
     , unordered-containers
     , vector
+    , xml-conduit
