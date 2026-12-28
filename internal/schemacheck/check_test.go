@@ -111,3 +111,26 @@ func TestLedgerCoversNothingElse(t *testing.T) {
 		t.Errorf("unused %q", got)
 	}
 }
+
+func TestLedgerPrintsDefectsApart(t *testing.T) {
+	l := newLedger([]finding{
+		{name: "allowed", message: regexp.MustCompile("type$"), tests: []string{"p.TestA"}},
+		{name: "wrong", defect: true, message: regexp.MustCompile("name$"), tests: []string{"p.TestB"}},
+	})
+	for _, f := range []failure{
+		{message: "1: type", kind: "k", records: []capture.Record{{Test: "m/p.TestA"}}},
+		{message: "2: type", kind: "k", records: []capture.Record{{Test: "m/p.TestA"}}},
+		{message: "1: name", kind: "k", records: []capture.Record{{Test: "m/p.TestB"}}},
+	} {
+		if !l.covers(f) {
+			t.Fatalf("%q is not covered", f.message)
+		}
+	}
+	var out strings.Builder
+	l.print(&out)
+	permitted, defects, ok := strings.Cut(out.String(), "KNOWN DEFECT, to be fixed, see hardening list: 1 different responses\n")
+	if !ok || !strings.Contains(permitted, "permitted by the specification: 2 different responses\n  allowed, 2") ||
+		strings.Contains(permitted, "wrong") || !strings.Contains(defects, "  wrong, 1") || strings.Contains(defects, "allowed") {
+		t.Errorf("the two kinds are not printed apart:\n%s", out.String())
+	}
+}

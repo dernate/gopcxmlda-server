@@ -15,9 +15,11 @@ import (
 // What it covers is printed with every run, and the run fails if a listed test
 // does not get such a response any more: then the entry has to go.
 //
-// This is not the place for defects of the server. Those stay failures.
+// A defect of the server stays a failure. It is only listed, as such, once it
+// has been decided to fix it later.
 type finding struct {
 	name    string
+	defect  bool // or else the specification permits the response
 	reason  string
 	message *regexp.Regexp
 	tests   []string // without the path of the module
@@ -44,9 +46,11 @@ var known = []finding{
 		},
 	},
 	{
-		// The test has a backend that puts "bad\x01" in every text. The schema
-		// does not object to the reply; xmllint's parser does.
-		name: "altered namespace name",
+		// KNOWN DEFECT, to be fixed, see hardening list. The test has a backend
+		// that puts "bad\x01" in every text. The schema does not object to the
+		// reply; xmllint's parser does.
+		name:   "altered namespace name",
+		defect: true,
 		reason: "A backend gives a result code or property a namespace with a character XML does not allow. " +
 			"The server replaces it by U+FFFD, as in every text, and logs that as an error (logAlteredText). " +
 			"The reply is well-formed and valid by the schema, but the name is not a URI, which the backend's was not either.",
@@ -107,17 +111,30 @@ func (l *ledger) unused() []string {
 
 func (l *ledger) print(out io.Writer) {
 	fmt.Fprintf(out, "\n== responses xmllint objects to for a known reason (internal/schemacheck/known.go)\n")
+	l.printKind(out, "permitted by the specification", false)
+	l.printKind(out, "KNOWN DEFECT, to be fixed, see hardening list", true)
+}
+
+// printKind prints the findings that are defects, or those that are not.
+func (l *ledger) printKind(out io.Writer, title string, defect bool) {
+	total := 0
+	var list strings.Builder
 	for _, k := range l.findings {
+		if k.defect != defect {
+			continue
+		}
+		total += len(l.covered[k.name])
 		kinds := map[string]int{}
 		for _, f := range l.covered[k.name] {
 			kinds[f.kind]++
 		}
-		fmt.Fprintf(out, "KNOWN: %s, %d different responses\n    %s\n", k.name, len(l.covered[k.name]), k.reason)
+		fmt.Fprintf(&list, "  %s, %d different responses\n    %s\n", k.name, len(l.covered[k.name]), k.reason)
 		for _, kind := range slices.Sorted(maps.Keys(kinds)) {
-			fmt.Fprintf(out, "    %4d %s\n", kinds[kind], kind)
+			fmt.Fprintf(&list, "    %4d %s\n", kinds[kind], kind)
 		}
-		fmt.Fprintf(out, "%s\n", indent(strings.Join(k.tests, "\n")))
+		fmt.Fprintf(&list, "%s\n", indent(strings.Join(k.tests, "\n")))
 	}
+	fmt.Fprintf(out, "%s: %d different responses\n%s", title, total, list.String())
 }
 
 // shortName is a test's name without its package's path.
