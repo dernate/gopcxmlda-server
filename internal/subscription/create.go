@@ -138,6 +138,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		for i := range results {
 			results[i].ResultID = backend.ErrorCodeFor(errResultCount)
 		}
+	} else {
+		// The results are used after more calls into the backend, which can
+		// take long. Everywhere else they are copied or used at once.
+		results = slices.Clone(results)
 	}
 
 	pingRate := req.SubscriptionPingRate

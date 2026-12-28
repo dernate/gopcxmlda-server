@@ -77,10 +77,37 @@ the goroutine, and whatever it holds, stays alive with nobody waiting for
 the result. A backend that checks `ctx.Done()` releases its connection or
 transaction when the client has already gone.
 
+**Do not end the goroutine you are called on.** `runtime.Goexit`, which `testing.T.Fatal` uses, counts as a
+panic: the call has no result, and the client gets a fault.
+
 **Do not block indefinitely without checking `ctx`.** In poll mode this is
 sharper than it looks: `Config.MaxConcurrentPolls` (32 by default) bounds
 how many poll calls run at once across *all* subscriptions, so 32 stuck
 reads stop the refresh of every subscription on the server.
+
+## Who may change what
+
+**Do not change what you have returned or sent.** That goes for the elements of every slice (`[]Result[…]`,
+`BrowseResult.Elements`, `[]Property`, `SupportedLocaleIDs`, the rates of `ReviseSamplingRates`) and for what
+their pointers point to (`WriteOutcome.Value`/`Quality`/`Timestamp`, `BrowseElement.Ref`, `Property.Ref`). The
+server does not copy all of it and reads it after your method has returned. A mutex of yours does not help,
+since you have released it by then: this is a data race, and it can mix up values or end the process.
+
+```go
+// Wrong: the next Read, on another goroutine, overwrites what the server is still reading.
+b.results = b.results[:0]
+// Right: a new slice for each call.
+results := make([]backend.Result[backend.ItemSample], len(items))
+```
+
+You need not copy anything that never changes. The server does not modify what it gets, so a fixed list of
+properties, locales or elements can be returned every time. An `xmlda.Value` cannot be changed and can be shared
+freely; its constructors copy the slices they are given, so a receive buffer is yours again as soon as
+`xmlda.NewFloat64Array(buf)` has returned.
+
+**What you are given is yours.** The slices of a request, and what their pointers point to, are made for this
+call. The server neither changes them nor reads their elements again, so you may keep and modify them, also after
+the call has been given up because of its timeout.
 
 ## `Reader` — required
 

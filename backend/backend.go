@@ -3,6 +3,26 @@
 // no knowledge of HTTP, SOAP, or XML encoding — only of OPC XML-DA
 // vocabulary, which is package xmlda; see
 // docs/architecture/decisions/012-public-packages.md.
+//
+// # Who may change what
+//
+// What a backend returns from a method or sends in a ChangeEvent, it must not
+// change afterwards: not the elements of a slice, nor what a pointer in them
+// points to. The server does not copy all of it, and reads it after the method
+// has returned, while other calls may be running. Changing it then is a data
+// race, which can put one item's value into another's place or end the
+// process, and no lock of the backend's prevents it. So a backend makes a new
+// slice for each call, or has one that never changes; that one it may return
+// as often as it likes, because the server never changes what it is given.
+//
+// An xmlda.Value cannot be changed, and may be kept, returned and shared
+// freely. Its constructors copy the slices they are given, so a backend can go
+// on using a buffer as soon as NewFloat64Array, for example, has returned.
+//
+// In the other direction, what the server hands to a method is the backend's
+// from then on: the slices, and what pointers in them point to, are for this
+// call only. The server neither reads their elements again nor changes them,
+// so the backend may keep them, and change them.
 package backend
 
 import (
@@ -46,6 +66,9 @@ type ItemRef struct {
 //
 // With a quality that is good or uncertain, set Timestamp as well. A zero
 // Timestamp is not sent.
+//
+// An ItemSample has nothing in it that could change, so a copy of one is
+// independent of it.
 type ItemSample struct {
 	Value     xmlda.Value
 	Quality   xmlda.OPCQuality
@@ -72,6 +95,9 @@ type ItemSample struct {
 //     and the client gets the code, a bad quality and no value.
 //   - a code that begins with neither is not allowed (§3.1.9, p.38), and is
 //     treated like an E_ code.
+//
+// The backend must not change a slice of Result after it has returned it, nor
+// what a Value in it points to.
 type Result[T any] struct {
 	Value          T
 	ResultID       xmlda.ErrorCode
@@ -83,6 +109,9 @@ type Result[T any] struct {
 // evaluate its Config.RequiresFault before any other backend call is made
 // (REQ-SERVER-002) — State is the one field every operation's dispatch
 // path depends on, not just GetStatus's own response.
+//
+// The server uses one for more than one request (see
+// server.Config.StatusCacheTTL).
 type ServerStatus struct {
 	// State is the server's current operating condition.
 	State xmlda.ServerState
@@ -96,6 +125,9 @@ type ServerStatus struct {
 	// SupportedLocaleIDs must list at least one entry (REQ-STATUS-004). The
 	// first one is the default. The empty string is the ID of the invariant
 	// locale (§2.4, p.11).
+	//
+	// The backend must not change the list after it has returned it. If the
+	// locales change, return another one.
 	SupportedLocaleIDs []string
 }
 
@@ -106,6 +138,9 @@ type ServerStatus struct {
 // locales. Then LocaleFromContext has none, and the texts are to be in the
 // default locale.
 type StatusProvider interface {
+	// GetStatus returns the status at this moment. The backend must not
+	// change what it has returned; the server does not either, so the same
+	// SupportedLocaleIDs can be returned every time.
 	GetStatus(ctx context.Context) (ServerStatus, error)
 }
 
@@ -167,7 +202,8 @@ func ContextWithRequestedLocale(ctx context.Context, id string) context.Context 
 	return context.WithValue(ctx, requestedLocaleKey{}, id)
 }
 
-// ReadRequestItem is one requested item for Reader.Read.
+// ReadRequestItem is one requested item for Reader.Read. The backend may keep
+// or change it.
 type ReadRequestItem struct {
 	Ref ItemRef
 	// MaxAge is the maximum acceptable age of a cached value; zero means
@@ -185,6 +221,10 @@ type Reader interface {
 	// per-item conditions (E_UNKNOWNITEMNAME, E_ACCESS_DENIED, E_RANGE,
 	// E_TIMEDOUT, E_WRITEONLY, E_BADTYPE, ...) go in each Result's
 	// ResultID.
+	//
+	// The backend must not change the slice it has returned: not in its next
+	// Read either, which can begin before the server has read this one. items
+	// is the backend's to keep or change.
 	Read(ctx context.Context, items []ReadRequestItem) ([]Result[ItemSample], error)
 }
 
@@ -193,6 +233,8 @@ type Reader interface {
 // Timestamp atomically: accept all three, or reject the whole item with
 // xmlda.ErrNotSupported (REQ-WRITE-003). Partial application (e.g. value
 // written, quality silently dropped) is a specification violation.
+//
+// The backend may keep or change it, and what Quality and Timestamp point to.
 type WriteRequestItem struct {
 	Ref ItemRef
 	// Value is always constructed, but may be nil (Value.IsNil): the client
@@ -207,6 +249,10 @@ type WriteRequestItem struct {
 // worth reporting (e.g. after clamping); the server includes them in the
 // response only if both the corresponding request option was set and the
 // backend provided one.
+//
+// The server reads what the pointers point to after Write has returned, so they
+// must not lead to the state of an item that the backend goes on changing, but
+// to copies.
 type WriteOutcome struct {
 	// Clamped reports whether the value was clamped to the item's valid
 	// range; a clamped write still succeeds, reported via
@@ -222,10 +268,17 @@ type WriteOutcome struct {
 // resolves to xmlda.ErrAccessDenied without any backend call at all
 // (REQ-SECURITY-002).
 type Writer interface {
+	// Write returns one Result per item in items, in the same order
+	// (len(result) == len(items) always), and an error only if the whole
+	// operation failed.
+	//
+	// The backend must not change the slice it has returned, nor what a
+	// WriteOutcome in it points to. items is the backend's to keep or change.
 	Write(ctx context.Context, items []WriteRequestItem) ([]Result[WriteOutcome], error)
 }
 
-// BrowseRequest is one Browse call (§3.8.1).
+// BrowseRequest is one Browse call (§3.8.1). The backend may keep or change it,
+// PropertyNames included.
 type BrowseRequest struct {
 	// Ref with a blank ItemName means "browse the address space root".
 	Ref ItemRef
@@ -259,7 +312,8 @@ type BrowseRequest struct {
 	ReturnPropertyValues bool
 }
 
-// BrowseElement is one entry in a BrowseResult.
+// BrowseElement is one entry in a BrowseResult. After Browse has returned it,
+// the backend must not change what Ref points to, nor the Properties.
 type BrowseElement struct {
 	Name string
 	// Ref is nil for a non-actionable "hint" node (REQ-BROWSE-005's
@@ -273,7 +327,9 @@ type BrowseElement struct {
 	Properties  []Property
 }
 
-// BrowseResult is the result of one Browse call.
+// BrowseResult is the result of one Browse call. The backend must not change
+// the Elements after it has returned them. It may return the same ones again,
+// or a part of a list that it keeps, if it never changes that list in place.
 type BrowseResult struct {
 	Elements []BrowseElement
 	// ContinuationPoint is the backend's own opaque cursor for the next
@@ -291,10 +347,14 @@ type BrowseResult struct {
 // valid, but does not have any children, then the Browse will succeed" (§3.8.2,
 // p.73), as it does if the filters leave nothing.
 type Browser interface {
+	// Browse returns the elements below req.Ref, or a page of them. The
+	// backend must not change what it has returned; see BrowseResult. req is
+	// the backend's to keep or change.
 	Browse(ctx context.Context, req BrowseRequest) (BrowseResult, error)
 }
 
-// PropertyRequest requests one item's properties.
+// PropertyRequest requests one item's properties. The backend may keep or
+// change it, Names included, but all requests of a call can share their Names.
 type PropertyRequest struct {
 	Ref ItemRef
 	// All requests every property the item has, the vendor's own included.
@@ -314,6 +374,9 @@ type PropertyRequest struct {
 // Property is one property of an item. It needs a name: either ID, for a
 // standard property, or Name together with Namespace, for one of the
 // vendor's own.
+//
+// The backend must not change a slice of Property after it has returned it, nor
+// what a Ref in it points to. Several items may have the same slice.
 type Property struct {
 	// ID identifies a standard property. Name and Namespace are ignored
 	// then.
@@ -349,10 +412,17 @@ func (p Property) QName() xmlda.QName {
 // subscribes to with a Deadband, which is "the percentage of full engineering
 // unit range" (§3.5.1, p.57). For an item without both it reports every change.
 type PropertyReader interface {
+	// GetProperties returns one Result per entry of reqs, in the same order
+	// (len(result) == len(reqs) always), and an error only if the whole
+	// operation failed.
+	//
+	// The backend must not change the slices it has returned, neither the
+	// outer nor the inner ones. reqs is the backend's to keep or change.
 	GetProperties(ctx context.Context, reqs []PropertyRequest) ([]Result[[]Property], error)
 }
 
-// WatchRequest is one item to watch, for ChangeNotifier.WatchItems.
+// WatchRequest is one item to watch, for ChangeNotifier.WatchItems. The backend
+// may keep or change it.
 type WatchRequest struct {
 	Ref ItemRef
 	// RequestedSamplingRate is the rate the client was promised, after
@@ -384,6 +454,9 @@ type WatchRequest struct {
 // If the backend's watch is broken more broadly rather than for just one
 // item, close the whole channel instead (see ChangeNotifier.WatchItems)
 // to trigger the subscription-wide poll-mode fallback.
+//
+// A ChangeEvent is sent as a copy, so the backend may use its own again for the
+// next one. Only what Err points to must not change any more.
 type ChangeEvent struct {
 	Ref      ItemRef
 	Sample   ItemSample
@@ -400,7 +473,7 @@ type ChangeEvent struct {
 }
 
 // RateRequest is one item's requested sampling rate, for
-// SamplingRateReviser.ReviseSamplingRates.
+// SamplingRateReviser.ReviseSamplingRates. The backend may keep or change it.
 type RateRequest struct {
 	Ref ItemRef
 	// RequestedSamplingRate is the rate the client asks for, but no shorter
@@ -449,6 +522,9 @@ type SamplingRateReviser interface {
 	// keeps its requested rate — rather than failing the Subscribe: an
 	// unavailable rate negotiation is a worse reason to refuse a
 	// subscription than to serve it at the rate the client named.
+	//
+	// The backend must not change the slice it has returned. reqs is the
+	// backend's to keep or change.
 	ReviseSamplingRates(ctx context.Context, reqs []RateRequest) ([]time.Duration, error)
 }
 
@@ -464,6 +540,9 @@ type ChangeNotifier interface {
 	// backend pushes on the returned channel and must close it when ctx
 	// is done or it gives up (the subscription manager also selects on
 	// ctx directly as a belt-and-suspenders measure).
+	//
+	// items is the backend's to keep or change, for as long as it watches.
+	// See ChangeEvent for what it sends.
 	WatchItems(ctx context.Context, items []WatchRequest) (<-chan ChangeEvent, error)
 }
 
@@ -531,6 +610,10 @@ func ErrorCodeFor(err error) xmlda.ErrorCode {
 // Properties are nil-able — their absence is a normal, well-defined
 // feature-detection signal (e.g. a nil Writer means read-only), not an
 // error condition callers must special-case beyond a nil check.
+//
+// Their methods are called from several goroutines at once, also the same
+// method. The package comment says who may change what is passed between them
+// and the server.
 type Backend struct {
 	Status     StatusProvider
 	Reader     Reader
