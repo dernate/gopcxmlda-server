@@ -176,10 +176,12 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				usable, resultID = false, code
 			}
 		}
-		if usable && resultID.IsZero() && rates[i].unsupported {
+		if usable && rates[i].unsupported {
 			// §3.5.2's own signal for "you asked for a rate I cannot do;
 			// here is the one you get". A success code, so the item stays
-			// subscribed and keeps delivering values.
+			// subscribed and keeps delivering values. It replaces one of the
+			// backend's, which is about the value: only this reply can say
+			// that the rate is another.
 			resultID = xmlda.SuccessUnsupportedRate
 		}
 		itemResult := CreateItemResult{

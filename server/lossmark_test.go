@@ -184,3 +184,59 @@ func TestPolledRefresh_MarkIsMeasured(t *testing.T) {
 		}
 	}
 }
+
+// TestSubscribe_RevisedRateIsToldWhateverTheCode: "If error conditions (like …
+// unsupported rate) are detected by the server, then Item Elements will be
+// returned" (§3.5.2, p.59), also if the backend has given the value a success code,
+// which gives way as it does to S_DATAQUEUEOVERFLOW. An error stays.
+func TestSubscribe_RevisedRateIsToldWhateverTheCode(t *testing.T) {
+	vendor := xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:v", Local: "S_VENDOR"}}
+	for name, tc := range map[string]struct{ code, slow, asked, refreshed xmlda.ErrorCode }{
+		"none":        {xmlda.ErrorCode{}, xmlda.SuccessUnsupportedRate, xmlda.ErrorCode{}, xmlda.ErrorCode{}},
+		"clamped":     {xmlda.SuccessClamp, xmlda.SuccessUnsupportedRate, xmlda.SuccessClamp, xmlda.SuccessClamp},
+		"vendor":      {vendor, xmlda.SuccessUnsupportedRate, vendor, vendor},
+		"not to send": {impossible("S_V"), xmlda.SuccessUnsupportedRate, xmlda.ErrorCode{}, xmlda.ErrorCode{}},
+		"error":       {xmlda.ErrAccessDenied, xmlda.ErrAccessDenied, xmlda.ErrAccessDenied, xmlda.ErrorCode{}},
+	} {
+		for _, returned := range []string{"true", "false"} {
+			t.Run(name+"/ReturnValuesOnReply="+returned, func(t *testing.T) {
+				r := newPerItemCodes()
+				for _, item := range []string{"slow", "asked"} {
+					r.set(item, xmlda.NewString("v"), tc.code)
+				}
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+					Config{ReapInterval: time.Hour, MinSamplingRate: time.Second}, clocktest.New(testEpoch))
+				resp := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="`+returned+`"`,
+					`<ItemList><Items ItemName="slow" ClientItemHandle="slow" RequestedSamplingRate="10"/>`+
+						`<Items ItemName="asked" ClientItemHandle="asked" RequestedSamplingRate="1000"/></ItemList>`)))
+				want := map[string]xmlda.ErrorCode{"slow": tc.slow, "asked": tc.asked}
+				if returned == "false" && tc.asked.IsZero() {
+					delete(want, "asked")
+				}
+				for _, it := range resp.RItemList.Items {
+					iv := it.ItemValue
+					code, ok := want[iv.ClientItemHandle]
+					if delete(want, iv.ClientItemHandle); !ok || iv.ResultID != code || it.RevisedSamplingRate != 1000 {
+						t.Errorf("item %s: code %v at rate %d, want %v at 1000, listed %v", iv.ClientItemHandle, iv.ResultID, it.RevisedSamplingRate, code, ok)
+					}
+					if (iv.Value != nil) != (returned == "true" && !code.IsError()) {
+						t.Errorf("item %s: value %v", iv.ClientItemHandle, iv.Value)
+					}
+				}
+				if len(want) != 0 {
+					t.Errorf("not listed: %v", want)
+				}
+				if tc.code.IsError() {
+					return
+				}
+				// The rate is no matter of the value: with that comes the backend's code.
+				res := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("true", resp.ServerSubHandle)))
+				for _, iv := range res.RItemList[0].Items {
+					if iv.ResultID != tc.refreshed || iv.Value == nil {
+						t.Errorf("refresh: item %s: %v, want %v", iv.ClientItemHandle, iv.ResultID, tc.refreshed)
+					}
+				}
+			})
+		}
+	}
+}
