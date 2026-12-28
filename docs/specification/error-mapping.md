@@ -112,6 +112,9 @@ A request that cannot be read has a text that begins with `malformed request:` o
 - `a markup declaration (<!…>) is not allowed in a SOAP message`
 - `the Envelope has no Body in its namespace`
 - `the Envelope holds an element that is neither its Header nor its Body`
+- `the document is not valid UTF-8`
+- `the document is not valid UTF-16`
+- `the document is not valid US-ASCII`
 
 In SOAP 1.2 the code is the sender's (`Sender`) for `E_ACCESS_DENIED`, `E_BADTYPE`,
 `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDHOLDTIME`, `E_INVALIDITEMID`,
