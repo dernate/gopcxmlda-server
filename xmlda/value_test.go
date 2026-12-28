@@ -174,9 +174,10 @@ func TestArray_TypeError_PopulatesTypeNameAndAttributesToArray(t *testing.T) {
 	}
 }
 
-// TestNewBytes_NilVsEmpty guards the nil-vs-non-nil-empty distinction of base64Binary that NewBytes documents: NewBytes(nil) and NewBytes([]byte{}) must round-trip
-// through Bytes() as nil and non-nil-empty respectively, not both
-// collapsing to nil.
+// TestNewBytes_NilVsEmpty guards the nil-vs-non-nil-empty distinction of
+// base64Binary that NewBytes documents: NewBytes(nil) and NewBytes([]byte{})
+// must round-trip through Bytes() as nil and non-nil-empty respectively, not
+// both collapsing to nil.
 func TestNewBytes_NilVsEmpty(t *testing.T) {
 	nilGot, err := NewBytes(nil).Bytes()
 	if err != nil {
