@@ -180,7 +180,7 @@ showErrors = show . map (\e -> (#id e, #text e)) . V.toList
 unknownItemText, writeOnlyText, noSubscriptionText, readOnlyText, clampText, badTypeText :: Text
 unknownItemText = "The requested item name is not known to the server."
 writeOnlyText = "The item is write-only."
-noSubscriptionText = "None of the supplied subscription handles are valid."
+noSubscriptionText = "An invalid set of subscription handles was passed to the request."
 readOnlyText = "The item is read-only."
 clampText = "The supplied value was clamped to the item's valid range."
 badTypeText = "The requested data type is invalid or the value could not be converted to it."

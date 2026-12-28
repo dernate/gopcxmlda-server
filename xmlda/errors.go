@@ -69,7 +69,7 @@ var standardErrorText = map[ErrorCode]string{
 	ErrInvalidItemName:          "The supplied item name is malformed.",
 	ErrInvalidItemPath:          "The supplied item path is malformed.",
 	ErrInvalidPID:               "The requested property ID is not recognized.",
-	ErrNoSubscription:           "None of the supplied subscription handles are valid.",
+	ErrNoSubscription:           "An invalid set of subscription handles was passed to the request.",
 	ErrNotSupported:             "The requested operation or combination of options is not supported.",
 	ErrOutOfMemory:              "The server has insufficient resources to complete the operation.",
 	ErrRange:                    "The supplied value is outside the item's valid range.",

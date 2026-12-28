@@ -363,8 +363,10 @@ func TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry(t *testing.T) {
 	if len(got.InvalidServerSubHandles) != 2 {
 		t.Errorf("InvalidServerSubHandles = %v, want both", got.InvalidServerSubHandles)
 	}
-	if len(got.Errors) != 1 || got.Errors[0].ID != xmlda.ErrNoSubscription || got.Errors[0].Text == "" {
-		t.Errorf("Errors = %+v, want one E_NOSUBSCRIPTION with its text", got.Errors)
+	// The specification's own text (§3.1.9, p. 38), true also if some are valid.
+	const text = "An invalid set of subscription handles was passed to the request."
+	if len(got.Errors) != 1 || got.Errors[0].ID != xmlda.ErrNoSubscription || got.Errors[0].Text != text {
+		t.Errorf("Errors = %+v, want one E_NOSUBSCRIPTION with the text %q", got.Errors, text)
 	}
 	if got := post(`<Options ReturnErrorText="false"/>`, valid+invalid); len(got.Errors) != 0 {
 		t.Errorf("Errors = %+v although the client switched the texts off", got.Errors)
