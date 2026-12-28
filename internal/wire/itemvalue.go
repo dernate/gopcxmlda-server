@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
@@ -249,7 +248,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		}
 	}
 
-	if raw, ok := attrValue(start.Attr, xml.Name{Local: "Timestamp"}); ok && strings.TrimSpace(raw) != "" {
+	if raw, ok := attrValue(start.Attr, xml.Name{Local: "Timestamp"}); ok && lexical.Collapse(raw) != "" {
 		// An empty Timestamp is "no timestamp", for the same reason an
 		// empty RequestDeadline is (see wireTime, replybase.go).
 		// lexical.ParseDateTime, not a time.Time struct field: xsd:dateTime's
@@ -537,9 +536,9 @@ func applyValueTypeQualifier(v *ValueElement, qn xmlda.QName) error {
 		if err != nil {
 			return fmt.Errorf("xmlda: ValueTypeQualifier %s on a value that holds no literal", qn)
 		}
-		d, err := xmlda.NewDuration(lit)
+		d, err := xmlda.NewDuration(lexical.Collapse(lit)) // the whitespace was only part of the string
 		if err != nil {
-			return fmt.Errorf("xmlda: ValueTypeQualifier %s, but %q is not a valid xsd:duration literal", qn, lit)
+			return fmt.Errorf("xmlda: ValueTypeQualifier %s, but %q is not a valid xsd:duration literal", qn, lexical.Shortened(lit))
 		}
 		v.Value = d
 	}

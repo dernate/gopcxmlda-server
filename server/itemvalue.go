@@ -45,13 +45,20 @@ func valueIsSent(sample backend.ItemSample) bool {
 // buildItemValue is the function of the same name for an outcome that came
 // from the backend: a value or quality no response can carry becomes the item's own
 // E_FAIL, logged for the operator, instead of failing the encoding of the
-// response with every other item in it.
+// response with every other item in it. For a result code none can carry see
+// sendableCode.
 //
 // The caller must take the item's result code from the returned ItemValue,
 // not from resultID, when it assembles the response's Errors list.
 func (r *replyValues) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts wire.RequestOptions) wire.ItemValue {
 	h := r.h
 	h.noteCode(resultID)
+	if code, replaced := h.sendableCode("item ResultID", ref.ItemName, resultID); replaced {
+		if resultID = code; code.IsError() {
+			sample, haveSample = backend.ItemSample{}, false
+		}
+		diagnosticInfo = joinDiagnostics(impossibleCode, diagnosticInfo)
+	}
 	// A Value that was never constructed is not an error here:
 	// buildItemValue reports such an item without a value.
 	if haveSample {
@@ -106,7 +113,6 @@ func (h *Handler) sendableItemValue(ref backend.ItemRef, clientItemHandle string
 	if opts.ReturnDiagnosticInfoOrDefault() {
 		h.logAlteredText("DiagnosticInfo", ref.ItemName, diagnosticInfo)
 	}
-	h.logAlteredCode("item ResultID", ref.ItemName, resultID)
 	iv := buildItemValue(ref, clientItemHandle, sample, haveSample, resultID, diagnosticInfo, opts)
 	if iv.Value != nil && iv.Timestamp == nil && opts.ReturnItemTimeOrDefault() {
 		h.timestampWarnOnce.Do(func() {

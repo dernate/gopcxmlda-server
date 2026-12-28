@@ -619,11 +619,8 @@ func TestFault12_HeaderBeforeBody(t *testing.T) {
 func TestFault12_ReservedNamespaces(t *testing.T) {
 	const other = `<SOAP-ENV:NotUnderstood xmlns:h="urn:x" qname="h:h"></SOAP-ENV:NotUnderstood>`
 	for block, want := range map[string]string{
-		`<xml:foo SOAP-ENV:mustUnderstand="1"/>`:                                              `<SOAP-ENV:NotUnderstood qname="xml:foo"></SOAP-ENV:NotUnderstood>`,
-		`<p:foo xmlns:p="http://www.w3.org/2000/xmlns/" SOAP-ENV:mustUnderstand="1"/>`:        "",
-		`<foo xmlns="http://www.w3.org/2000/xmlns/" SOAP-ENV:mustUnderstand="1"/>`:            "",
-		`<xmlns:foo SOAP-ENV:mustUnderstand="1"/>`:                                            "",
-		`<p:foo xmlns:p="http://www.w3.org/XML/1998/namespace" SOAP-ENV:mustUnderstand="1"/>`: `<SOAP-ENV:NotUnderstood qname="xml:foo"></SOAP-ENV:NotUnderstood>`,
+		`<xml:foo SOAP-ENV:mustUnderstand="1"/>`:   `<SOAP-ENV:NotUnderstood qname="xml:foo"></SOAP-ENV:NotUnderstood>`,
+		`<xmlns:foo SOAP-ENV:mustUnderstand="1"/>`: "",
 	} {
 		h := newTestHandler(t, amplifyingBackend(), Config{}, nil)
 		body := strings.Replace(getStatusRequestBody("c"), "<SOAP-ENV:Body>",
@@ -634,6 +631,18 @@ func TestFault12_ReservedNamespaces(t *testing.T) {
 		}
 		if header := "<SOAP-ENV:Header>" + want + other + "</SOAP-ENV:Header>"; !strings.Contains(raw, header) {
 			t.Errorf("%s: want %s in\n%s", block, header, raw)
+		}
+	}
+	// A request that does so itself is no such document either.
+	for _, block := range []string{
+		`<p:foo xmlns:p="http://www.w3.org/2000/xmlns/" SOAP-ENV:mustUnderstand="1"/>`,
+		`<foo xmlns="http://www.w3.org/2000/xmlns/" SOAP-ENV:mustUnderstand="1"/>`,
+		`<p:foo xmlns:p="http://www.w3.org/XML/1998/namespace" SOAP-ENV:mustUnderstand="1"/>`,
+	} {
+		h := newTestHandler(t, amplifyingBackend(), Config{}, nil)
+		body := strings.Replace(getStatusRequestBody("c"), "<SOAP-ENV:Body>", "<SOAP-ENV:Header>"+block+"</SOAP-ENV:Header><SOAP-ENV:Body>", 1)
+		if got := parseFault12(t, readBody(t, postSOAP(t, h, strings.ReplaceAll(body, soap.NS11, soap.NS12)))); got.value != "Sender" || !strings.Contains(got.text, "malformed request") {
+			t.Errorf("%s: %+v, want Sender and that the request is malformed", block, got)
 		}
 	}
 }

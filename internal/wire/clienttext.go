@@ -1,7 +1,6 @@
 package wire
 
 import (
-	"encoding/xml"
 	"errors"
 	"regexp"
 	"strconv"
@@ -68,37 +67,3 @@ func replaceCause(text, cause, value, reason string) string {
 	}
 	return before + reason + after
 }
-
-// attributeError adds to an error from decoding the attributes of start
-// which of them it is about. encoding/xml does not say, for those it
-// decodes itself.
-func attributeError(start xml.StartElement, err error) error {
-	var value string
-	var num *strconv.NumError
-	var date *time.ParseError
-	switch {
-	case errors.As(err, &num):
-		value = num.Num
-	case errors.As(err, &date):
-		value = date.Value
-	default:
-		return err
-	}
-	for _, a := range start.Attr {
-		if a.Name.Local == "ClientRequestHandle" || a.Name.Local == "LocaleID" {
-			continue // any text will do there, this one included
-		}
-		if strings.TrimSpace(a.Value) == value {
-			return &namedAttributeError{name: a.Name.Local, err: err}
-		}
-	}
-	return err
-}
-
-type namedAttributeError struct {
-	name string
-	err  error
-}
-
-func (e *namedAttributeError) Error() string { return e.name + ": " + e.err.Error() }
-func (e *namedAttributeError) Unwrap() error { return e.err }

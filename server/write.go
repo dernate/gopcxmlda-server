@@ -215,7 +215,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 					DiagnosticInfo: "the RequestDeadline passed while the item was being written; it may or may not have been written"}}, len(writeItems))
 			} else if err != nil {
 				h.noteBackendFailure("Write", err)
-				f := backendErrorFault(err)
+				f := h.backendErrorFault("Write", err)
 				switch {
 				case timedOut:
 					f.Text = "The write did not complete within the allowed time. " + writeOutcomeUnknown
@@ -233,7 +233,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 				}
 			}
 			for j, i := range origIdx {
-				results[i] = backendResults[j]
+				results[i] = h.withSendableCode(writeItems[j].Ref, backendResults[j])
 			}
 		}
 	}
@@ -243,6 +243,21 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 		reply.values, reply.valuesErr = h.valuesAfterWrite(ctx, h.newReplyValues(requestCtx, w), refs, req.ItemList.Items, results)
 	}
 	reply.send(w, soapVersion(doc))
+}
+
+// withSendableCode returns the result of a write with a code that a reply can
+// carry.
+func (h *Handler) withSendableCode(ref backend.ItemRef, res backend.Result[backend.WriteOutcome]) backend.Result[backend.WriteOutcome] {
+	code, replaced := h.sendableCode("item ResultID", ref.ItemName, res.ResultID)
+	if !replaced {
+		return res
+	}
+	res.DiagnosticInfo = joinDiagnostics(impossibleCode, res.DiagnosticInfo)
+	if code.IsZero() {
+		res.DiagnosticInfo = joinDiagnostics("the item was written", res.DiagnosticInfo)
+	}
+	res.ResultID = code
+	return res
 }
 
 // writeRecovered calls Writer.Write and turns a panic into an error.

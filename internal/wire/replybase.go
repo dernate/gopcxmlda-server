@@ -3,7 +3,6 @@ package wire
 import (
 	"encoding/xml"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
@@ -16,12 +15,13 @@ import (
 // through time.Time.UnmarshalText, which accepts only RFC 3339 — a
 // strictly narrower grammar than xsd:dateTime, whose timezone offset is
 // optional and whose lexical space also admits the end-of-day form
-// "T24:00:00" and surrounding whitespace. A conforming peer sending
+// "T24:00:00" and surrounding whitespace, and in part a wider one: it takes a
+// zone of 23:59, which there is not, and a comma for the point. A conforming peer sending
 // HoldTime="2026-08-30T12:00:00" (no offset) therefore used to fault the
 // whole request, which for SubscriptionPolledRefresh means the client
 // cannot poll its subscription at all. lexical.ParseDateTime already accepted
 // those forms for element content; this type is what routes attribute
-// values through the same parser.
+// values through the same check and parser.
 //
 // It is unexported and used only inside the shadow structs the request
 // types decode into, so the public API keeps plain *time.Time fields.
@@ -53,13 +53,17 @@ func (w *wireTime) UnmarshalXMLAttr(attr xml.Attr) error {
 	// SubscriptionPolledRefresh, so subscriptions were unreachable for
 	// it entirely. This widens what decodes without changing any
 	// conforming request, which cannot contain an empty one.
-	if strings.TrimSpace(attr.Value) == "" {
+	if lexical.Collapse(attr.Value) == "" {
 		w.absent = true
 		return nil
 	}
-	t, err := lexical.ParseDateTime(attr.Value)
+	var t time.Time
+	literal, err := inboundLiteral(xmlda.TypeDateTime, attr.Value)
+	if err == nil {
+		t, err = lexical.ParseDateTime(literal)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("xmlda: invalid %s: %w", attr.Name.Local, err)
 	}
 	w.t = t
 	return nil

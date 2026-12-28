@@ -56,18 +56,6 @@ var known = []finding{
 		message: regexp.MustCompile(`: Element '\{http://opcfoundation\.org/webservices/XMLDA/1\.0/\}Value': '9{1000}9+$`),
 		tests:   []string{"server.TestValueCost_PolledRefresh"},
 	},
-	{
-		// KNOWN DEFECT, to be fixed, see hardening list. The test has a backend
-		// that puts "bad\x01" in every text. The schema does not object to the
-		// reply; xmllint's parser does.
-		name:   "altered namespace name",
-		defect: true,
-		reason: "A backend gives a result code or property a namespace with a character XML does not allow. " +
-			"The server replaces it by U+FFFD, as in every text, and logs that as an error (logAlteredText). " +
-			"The reply is well-formed and valid by the schema, but the name is not a URI, which the backend's was not either.",
-		message: regexp.MustCompile(`^\d+: namespace error : xmlns:ext\d*: '(urn:)?bad\x{FFFD}' is not a valid URI$`),
-		tests:   []string{"server.TestAlteredTexts_EveryBackendString"},
-	},
 }
 
 // ledger collects which responses the known findings cover.

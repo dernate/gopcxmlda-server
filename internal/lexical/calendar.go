@@ -12,11 +12,8 @@ import (
 //
 // The list is wider than RFC 3339 on purpose. xsd:dateTime's timezone
 // offset is OPTIONAL (XSD Part 2 §3.2.7: a value with no offset denotes
-// an unspecified/local zone), and a date alone is accepted as an interop
-// tolerance for peers that shorten a midnight value. That one is for the
-// attributes that say how a request is to be processed (RequestDeadline,
-// HoldTime): a value to be written and its Timestamp have to be a literal, see
-// IsCalendar. Go's own
+// an unspecified/local zone). What of a request gets here has to be a literal,
+// see IsCalendar; a date alone, which is accepted here, is none. Go's own
 // time.Time.UnmarshalText — which encoding/xml calls for any time.Time
 // field — accepts only RFC 3339 and so rejects a conforming offsetless
 // value outright; that is why no dateTime of a request is
@@ -71,7 +68,7 @@ func ParseDateTimeZone(s string) (time.Time, error) {
 	base, endOfDay := normalizeEndOfDay(s)
 	t, err := parseLayouts(base, dateTimeLayouts)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:dateTime value: %w", s, err)
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:dateTime value: %w", Shortened(s), ShortenedCause(err))
 	}
 	if endOfDay {
 		t = t.AddDate(0, 0, 1)
@@ -145,7 +142,7 @@ func ParseTime(s string) (time.Time, error) {
 	normalized, _ := normalizeEndOfDay("T" + s)
 	t, err := parseLayouts(normalized[1:], timeLayouts)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, err)
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", Shortened(s), ShortenedCause(err))
 	}
 	return t, nil
 }
@@ -164,7 +161,7 @@ func ParseDate(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	t, err := parseLayouts(s, dateLayouts)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:date value: %w", s, err)
+		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:date value: %w", Shortened(s), ShortenedCause(err))
 	}
 	return t, nil
 }

@@ -381,7 +381,10 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		if values.skipped {
 			owed = append(owed, itemRes)
 		}
-		if !haveSample && resultID.IsSuccess() {
+		if !keepValueless && iv.ResultID.IsZero() {
+			continue // it was a success code that cannot be sent
+		}
+		if !haveSample && iv.ResultID.IsSuccess() {
 			// The entry has no value because none was asked for, not
 			// because the item has none: an S_ code leaves it healthy
 			// (§2.6), and buildItemValue's "bad" for a missing sample would

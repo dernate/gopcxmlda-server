@@ -4,8 +4,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
-	"strings"
 
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -91,7 +91,7 @@ func decodeItemParamsAttrs(d *xml.Decoder, attrs []xml.Attr) (ItemParams, error)
 	if v, ok := attrValue(attrs, xml.Name{Local: "ItemPath"}); ok {
 		p.ItemPath = &v
 	}
-	if v, ok := attrValue(attrs, xml.Name{Local: "ReqType"}); ok && strings.TrimSpace(v) == "" {
+	if v, ok := attrValue(attrs, xml.Name{Local: "ReqType"}); ok && lexical.Collapse(v) == "" {
 		p.ReqType = &xmlda.QName{}
 	} else if ok {
 		qn, err := resolveQNameIn(d, attrs, v)
@@ -110,10 +110,14 @@ func decodeItemParamsAttrs(d *xml.Decoder, attrs []xml.Attr) (ItemParams, error)
 		return p, &ItemDecodeError{Field: "MaxAge", Code: xmlda.ErrFail, Err: err}
 	}
 	if v, ok := presentAttr(attrs, "Deadband"); ok {
-		f, err := strconv.ParseFloat(v, 64)
+		literal, err := inboundLiteral(xmlda.TypeFloat, v)
+		if err != nil {
+			return p, &ItemDecodeError{Field: "Deadband", Code: xmlda.ErrFail, Err: err}
+		}
+		f, err := strconv.ParseFloat(literal, 64)
 		if err != nil {
 			return p, &ItemDecodeError{Field: "Deadband", Code: xmlda.ErrFail,
-				Err: fmt.Errorf("%q is not a valid xsd:float: %w", v, err)}
+				Err: fmt.Errorf("%q is not a valid xsd:float: %w", lexical.Shortened(v), lexical.ShortenedCause(err))}
 		}
 		p.Deadband = &f
 	}

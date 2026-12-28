@@ -72,16 +72,20 @@ func (v Value) CheckEncodable() error {
 		// these two do not define, no document is valid.
 		switch v.typeName.Space {
 		case Namespace:
-			return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", v.typeName.Local)
+			return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", lexical.Shortened(v.typeName.Local))
 		case XSDNamespace:
 			isLiteral, ok := otherBuiltInTypes[v.typeName.Local]
 			if !ok {
-				return fmt.Errorf("xmlda: XML Schema has no type %s for values", v.typeName.Local)
+				return fmt.Errorf("xmlda: XML Schema has no type %s for values", lexical.Shortened(v.typeName.Local))
 			}
 			if isLiteral != nil && !v.isNil {
 				if text, ok := simpleContent(v.raw.InnerXML); !ok || !isLiteral(text) {
 					return fmt.Errorf("xmlda: the value is not a possible %s", v.typeName)
 				}
+			}
+		default:
+			if !v.longNamespaceOK && !lexical.IsNamespaceURI(v.typeName.Space) {
+				return fmt.Errorf("xmlda: %s is not a possible name of a type: %s", v.typeName, lexical.NoNamespaceURI)
 			}
 		}
 	}
@@ -96,7 +100,7 @@ func (v Value) CheckEncodable() error {
 			switch {
 			case !lexical.IsNCName(qn.Local) || !v.possibleNamespace(qn.Space):
 				reason = "it is not a qualified name"
-			case !v.longNamespaceOK && !lexical.IsAnyURI(qn.Space):
+			case !v.longNamespaceOK && !lexical.IsNamespaceURI(qn.Space):
 				reason = lexical.NoNamespaceURI
 			}
 			break

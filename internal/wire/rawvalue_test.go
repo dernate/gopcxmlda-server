@@ -243,8 +243,6 @@ func TestRawValue_UnrepresentableContentIsBadType(t *testing.T) {
 		"prefix of another item":           {"", `<elsewhere:a/>`},
 		"prefix bound to nothing":          {"", `<a xmlns:p=""/>`},
 		"prefix bound to nothing on Value": {`xmlns:p=""`, `<p:a/>`},
-		"xml prefix rebound":               {"", `<a xmlns:xml="urn:x"/>`},
-		"prefix for the xml namespace":     {"", `<a xmlns:p="` + xmlNamespace + `"/>`},
 		"element prefix xmlns":             {"", `<xmlns:a/>`},
 		"local name starting with a digit": {"", `<v:1a/>`},
 		"empty prefix":                     {"", `<:a/>`},
@@ -258,6 +256,15 @@ func TestRawValue_UnrepresentableContentIsBadType(t *testing.T) {
 				t.Error("the item carries a value although it was refused")
 			}
 		})
+	}
+	// These cost the whole document; see checkReservedNames.
+	for name, content := range map[string]string{
+		"xml prefix rebound":           `<a xmlns:xml="urn:x"/>`,
+		"prefix for the xml namespace": `<a xmlns:p="` + xmlNamespace + `"/>`,
+	} {
+		if _, err := NewDocument([]byte(vendorItem("", content))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 	t.Run("type name", func(t *testing.T) {
 		doc := strings.Replace(vendorItem("", "x"), `"v:T"`, `"v:no name"`, 1)

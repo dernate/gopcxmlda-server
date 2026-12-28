@@ -25,11 +25,11 @@ func (q QName) IsZero() bool { return q.Space == "" && q.Local == "" }
 
 // String returns a Clark-notation representation ("{space}local") suitable
 // for logging and error messages. It is never used for equality checks: a
-// namespace of more than 256 bytes is shortened, because one declaration in
-// a request can turn up in the message about each of its items.
+// namespace or name of more than 256 bytes is shortened, because one
+// declaration in a request can turn up in the message about each of its items.
 func (q QName) String() string {
 	if q.Space == "" {
-		return q.Local
+		return lexical.Shortened(q.Local)
 	}
-	return "{" + lexical.Shortened(q.Space) + "}" + q.Local
+	return "{" + lexical.Shortened(q.Space) + "}" + lexical.Shortened(q.Local)
 }

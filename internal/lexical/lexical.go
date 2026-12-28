@@ -13,8 +13,10 @@ package lexical
 
 import (
 	"bytes"
+	"errors"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -437,6 +439,12 @@ func IsAnyURI(s string) bool {
 	return !strings.ContainsAny(path, "[]")
 }
 
+// IsNamespaceURI reports whether s can be the name of a namespace that every
+// client can read: a URI reference (Namespaces in XML 1.0 §2.3), and neither with a
+// }, at which Python's ElementTree ends the namespace of a name, so that it
+// refuses the document, nor with U+FFFD, which stands for what was no text.
+func IsNamespaceURI(s string) bool { return !strings.ContainsAny(s, "}\uFFFD") && IsAnyURI(s) }
+
 // IsNCName reports whether s is a name without colon, which is what each
 // half of a qualified name has to be (Namespaces in XML 1.0 §4; the
 // character classes are those of XML 1.0, fifth edition, §2.3).
@@ -506,6 +514,22 @@ func Shortened(s string) string {
 		return s
 	}
 	return strings.ToValidUTF8(s[:limit], "") + "..."
+}
+
+// ShortenedCause returns err, the error of a parser of the standard library,
+// with the text it quotes Shortened. It is of the same type and wraps the same
+// error.
+func ShortenedCause(err error) error {
+	var num *strconv.NumError
+	var date *time.ParseError
+	switch {
+	case errors.As(err, &num):
+		return &strconv.NumError{Func: num.Func, Num: Shortened(num.Num), Err: num.Err}
+	case errors.As(err, &date):
+		return &time.ParseError{Layout: date.Layout, Value: Shortened(date.Value), LayoutElem: date.LayoutElem,
+			ValueElem: Shortened(date.ValueElem), Message: Shortened(date.Message)}
+	}
+	return err
 }
 
 // IsDuration: an optional sign, a mandatory "P", at least one component, in

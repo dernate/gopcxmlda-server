@@ -45,8 +45,8 @@ func sendersFault(f *soap.Fault) *soap.Fault {
 // included verbatim — only the description matching the resolved code
 // (faultWriter) — so backend implementation details never reach a client
 // (docs/specification/error-mapping.md).
-func backendErrorFault(err error) *soap.Fault {
-	code := backend.ErrorCodeFor(err)
+func (h *Handler) backendErrorFault(opName string, err error) *soap.Fault {
+	code := h.sendableFaultCode(opName, backend.ErrorCodeFor(err))
 	return fault(code, xmlda.StandardErrorText(code))
 }
 
@@ -55,10 +55,8 @@ func backendErrorFault(err error) *soap.Fault {
 // so the log is where the cause can be found, and the only place.
 func (h *Handler) backendFailed(w http.ResponseWriter, version soap.Version, opName string, err error) {
 	h.noteBackendFailure(opName, err)
-	code := backend.ErrorCodeFor(err)
-	h.noteCode(code)
-	h.logAlteredCode("fault code", opName, code)
-	writeFault(w, version, backendErrorFault(err))
+	h.noteCode(backend.ErrorCodeFor(err))
+	writeFault(w, version, h.backendErrorFault(opName, err))
 }
 
 // browseRefusals are the codes a backend answers a Browse with that names
@@ -84,7 +82,7 @@ func (h *Handler) browseFailed(w http.ResponseWriter, version soap.Version, err 
 	}
 	h.log.Debug("the backend refused a Browse", "reason", reason, "error", err.Error())
 	h.metrics.IncRequestError("Browse", reason)
-	writeFault(w, version, backendErrorFault(err))
+	writeFault(w, version, h.backendErrorFault("Browse", err))
 }
 
 // noteBackendFailure logs and counts the failure of a backend call.

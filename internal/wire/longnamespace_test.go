@@ -81,6 +81,30 @@ func TestDecodedNamespace_IsPossibleText(t *testing.T) {
 	}
 }
 
+// TestLongNamespace_OfAVendorTypeIsAURI: the same for a value of a vendor's type
+// and for what its content uses.
+func TestLongNamespace_OfAVendorTypeIsAURI(t *testing.T) {
+	uri := "urn:" + strings.Repeat("n", DefaultMaxNamespaceLength)
+	for _, content := range []string{` xsi:type="q:T">1`, ` xsi:type=" q:T " xsi:nil="1">`, ` xsi:type="v:T"><q:a/>`, ` xsi:type="v:T"><a xsi:type="q:x"/>`} {
+		for _, tc := range []struct {
+			outer, inner string
+			ok           bool
+		}{
+			{uri, "", true}, {uri + "%zz", "", false}, {uri + "}", "", false},
+			{uri + "}", ` xmlns:q="` + uri + `"`, true}, {uri, ` xmlns:q="` + uri + `}"`, false},
+		} {
+			doc, err := NewDocumentWithLimits([]byte(`<a xmlns:v="urn:v" xmlns:xsi="`+XSINamespace+`" xmlns:q="`+tc.outer+`"><Value`+tc.inner+content+`</Value></a>`), DocumentLimits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct{ Value ValueElement }
+			if err := doc.Decode(&got); (err == nil) != tc.ok {
+				t.Errorf("%s: declared as ...%s and ...%s: %v, accepted should be %v", content, tc.outer[len(uri)-3:], tc.inner[max(0, len(tc.inner)-3):], err, tc.ok)
+			}
+		}
+	}
+}
+
 // TestLongNamespace_OfAQNameIsAURI: it is not read for each value, but it is
 // read, wherever it is declared.
 func TestLongNamespace_OfAQNameIsAURI(t *testing.T) {

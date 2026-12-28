@@ -68,19 +68,19 @@ func parseScalar(st xmlda.ScalarType, text string) (any, error) {
 	case xmlda.TypeBoolean:
 		b, err := strconv.ParseBool(text)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return b, nil
 	case xmlda.TypeFloat:
 		f, err := strconv.ParseFloat(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return float32(f), nil
 	case xmlda.TypeDouble:
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return f, nil
 	case xmlda.TypeDecimal:
@@ -88,49 +88,49 @@ func parseScalar(st xmlda.ScalarType, text string) (any, error) {
 	case xmlda.TypeLong:
 		i, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return i, nil
 	case xmlda.TypeInt:
 		i, err := strconv.ParseInt(text, 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return int32(i), nil
 	case xmlda.TypeShort:
 		i, err := strconv.ParseInt(text, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return int16(i), nil
 	case xmlda.TypeByte:
 		i, err := strconv.ParseInt(text, 10, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return int8(i), nil
 	case xmlda.TypeUnsignedLong:
 		u, err := parseUnsigned(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return u, nil
 	case xmlda.TypeUnsignedInt:
 		u, err := parseUnsigned(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return uint32(u), nil
 	case xmlda.TypeUnsignedShort:
 		u, err := parseUnsigned(text, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return uint16(u), nil
 	case xmlda.TypeUnsignedByte:
 		u, err := parseUnsigned(text, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return uint8(u), nil
 	case xmlda.TypeBase64Binary:
@@ -144,7 +144,7 @@ func parseScalar(st xmlda.ScalarType, text string) (any, error) {
 	case xmlda.TypeDuration:
 		d := text
 		if !xmlda.ValidDuration(d) {
-			return nil, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", d)
+			return nil, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", lexical.Shortened(d))
 		}
 		return d, nil
 	default:
@@ -816,11 +816,15 @@ func (v *ValueElement) decodeElement(d *xml.Decoder, start xml.StartElement, dep
 			v.Value = xmlda.NewNil(untyped)
 			return true, noContent(d, errNilContent)
 		}
-		return false, fmt.Errorf("xmlda: <%s> is missing a required xsi:type attribute", start.Name.Local)
+		return false, fmt.Errorf("xmlda: <%s> is missing a required xsi:type attribute", lexical.Shortened(start.Name.Local))
 	}
 	tn, err := resolveQNameIn(d, start.Attr, rawType)
 	if err != nil {
 		return false, err
+	}
+
+	if len(tn.Space) > DefaultMaxNamespaceLength && namesNoURI(d, start.Attr, lexical.Collapse(rawType)) {
+		return false, fmt.Errorf("xmlda: the type %s: %s", tn, lexical.NoNamespaceURI)
 	}
 
 	// A nil value of the type says what values of it are.
@@ -975,9 +979,7 @@ func textInArray(tok xml.Token) error {
 // be nil: ArrayOfString is the only one here for which the schema of the
 // specification (Appendix A) has nillable="true".
 //
-// The element names their type. An xsi:type is redundant, and if it names
-// another type, even one derived from it, it is not known as what the client
-// meant the value.
+// The element names their type. For an xsi:type see elementType.
 func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, parse func(string) (T, error)) ([]T, error) {
 	var out []T
 	for {
@@ -1006,7 +1008,8 @@ func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, 
 				return nil, fmt.Errorf("array %s: unexpected child element %s, want %s", tn, xmlda.QName{Space: t.Name.Space, Local: t.Name.Local}, xmlda.QName{Space: xmlda.Namespace, Local: wantLocal})
 			}
 			nilled, nilErr := isNilled(t.Attr)
-			attrErr := errors.Join(nilErr, checkElementType(d, t.Attr, wantLocal))
+			typ, typeErr := elementType(d, t.Attr, wantLocal)
+			attrErr := errors.Join(nilErr, typeErr)
 			if nilled {
 				err := noContent(d, errNilContent)
 				if err == nil && wantLocal != string(xmlda.TypeString) {
@@ -1023,6 +1026,9 @@ func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, 
 			if err = errors.Join(attrErr, err); err != nil {
 				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
 			}
+			if text, err = typedText(typ, wantLocal, text); err != nil {
+				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
+			}
 			val, err := parse(text)
 			if err != nil {
 				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
@@ -1036,20 +1042,6 @@ func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, 
 			}
 		}
 	}
-}
-
-// checkElementType checks the xsi:type of an element of a typed array, if it
-// has one.
-func checkElementType(d *xml.Decoder, attrs []xml.Attr, want string) error {
-	raw, ok := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "type"})
-	if !ok {
-		return nil
-	}
-	qn, err := resolveQNameIn(d, attrs, raw)
-	if err == nil && qn != (xmlda.QName{Space: xmlda.XSDNamespace, Local: want}) {
-		err = fmt.Errorf("it has the type %s", qn)
-	}
-	return err
 }
 
 // decodeAnyTypeArray reads child elements of an ArrayOfAnyType value,
@@ -1087,10 +1079,10 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]xmlda.Value, error) {
 
 // documentPrefix resolves prefix against the declarations in scope at d's
 // position in the document registered for it, if there is one.
-func documentPrefix(d *xml.Decoder, prefix string) (string, bool) {
+func documentPrefix(d *xml.Decoder, prefix string) prefixBinding {
 	v, ok := decoderScopes.Load(d)
 	if !ok {
-		return "", false
+		return prefixBinding{}
 	}
-	return v.(*prefixScope).table.lookup(prefix, d.InputOffset())
+	return v.(*prefixScope).table.bindingAt(prefix, d.InputOffset())
 }

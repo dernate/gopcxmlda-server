@@ -411,10 +411,11 @@ func TestResolveQName_RefusedBindings(t *testing.T) {
 	}
 	const reserved = `xmlns:p="http://www.w3.org/2000/xmlns/"`
 	for name, tc := range map[string]struct{ items, item, want string }{
-		"reserved, here":  {"", reserved, "reserved namespace"},
-		"reserved, above": {reserved, "", "reserved namespace"},
+		"reserved, here":  {"", reserved, "must not be declared"},
+		"reserved, above": {reserved, "", "must not be declared"},
 		"empty, here":     {`xmlns:p="urn:v"`, `xmlns:p=""`, "empty namespace"},
-		"possible":        {reserved, `xmlns:p="urn:v"`, ""},
+		"reserved, there": {reserved, `xmlns:p="urn:v"`, "must not be declared"},
+		"possible":        {`xmlns:p=""`, `xmlns:p="urn:v"`, ""},
 	} {
 		err := quality(tc.items, tc.item)
 		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {

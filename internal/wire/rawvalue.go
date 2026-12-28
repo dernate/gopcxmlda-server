@@ -26,11 +26,11 @@ import (
 // checkDeclaration reports whether a document may declare prefix, "" for
 // the default namespace, as uri (Namespaces in XML 1.0 §3 and §5).
 func checkDeclaration(prefix, uri string) error {
-	switch {
-	case prefix == "xmlns", uri == lexical.XMLNSNamespace, (prefix == "xml") != (uri == xmlNamespace):
-		return fmt.Errorf("xmlda: prefix %q must not be bound to %q", prefix, uri)
-	case prefix != "" && uri == "":
-		return fmt.Errorf("xmlda: prefix %q is bound to the empty namespace", prefix)
+	if err := checkReservedNames(prefix, uri); err != nil {
+		return err
+	}
+	if prefix != "" && uri == "" {
+		return fmt.Errorf("xmlda: prefix %q is bound to the empty namespace", lexical.Shortened(prefix))
 	}
 	return nil
 }
@@ -56,9 +56,9 @@ func (v *ValueElement) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn 
 			declared[prefix] = a.Value
 		}
 	}
-	namespaces, err := checkRawContent(holder.Inner, func(prefix string) (string, bool) {
+	namespaces, err := checkRawContent(holder.Inner, func(prefix string) prefixBinding {
 		if uri, ok := declared[prefix]; ok {
-			return uri, true
+			return prefixBinding{uri: uri, bound: true, noURI: isLongNoURI(uri)}
 		}
 		return documentPrefix(d, prefix)
 	})
@@ -75,13 +75,14 @@ func (v *ValueElement) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn 
 
 // checkRawContent verifies that inner, the content of an element that
 // encoding/xml has read, is also well-formed in the points encoding/xml
-// does not check: every prefix is bound, and no reserved name is redefined.
+// does not check: every prefix is bound, no reserved name is redefined, and
+// every namespace is one that other clients can read (lexical.IsNamespaceURI).
 // That attributes are unique has been checked for the whole document
 // (checkUniqueAttrs).
 //
 // It returns the bindings inner uses but does not declare, as outside
 // reports them for the element around it; nil if there are none.
-func checkRawContent(inner []byte, outside func(prefix string) (string, bool)) (map[string]string, error) {
+func checkRawContent(inner []byte, outside func(prefix string) prefixBinding) (map[string]string, error) {
 	var inherited map[string]string
 	// scopes holds, per prefix, the URIs the open elements bind it to, the
 	// innermost last. open holds the prefixes each open element declares.
@@ -98,12 +99,16 @@ func checkRawContent(inner []byte, outside func(prefix string) (string, bool)) (
 		if uri, ok := inherited[prefix]; ok {
 			return uri, nil
 		}
-		uri, ok := outside(prefix)
-		if !ok && prefix != "" { // no default namespace is one of ""
-			return "", fmt.Errorf("unbound prefix %q", prefix)
+		b := outside(prefix)
+		uri := b.uri
+		if !b.bound && prefix != "" { // no default namespace is one of ""
+			return "", fmt.Errorf("%w %q", errUnboundPrefix, lexical.Shortened(prefix))
 		}
 		if err := checkDeclaration(prefix, uri); err != nil {
 			return "", err
+		}
+		if b.noURI || len(uri) <= DefaultMaxNamespaceLength && !lexical.IsNamespaceURI(uri) {
+			return "", fmt.Errorf("prefix %q: %s", lexical.Shortened(prefix), lexical.NoNamespaceURI)
 		}
 		if inherited == nil {
 			inherited = map[string]string{}
@@ -132,6 +137,9 @@ func checkRawContent(inner []byte, outside func(prefix string) (string, bool)) (
 				if err := checkDeclaration(prefix, a.Value); err != nil {
 					return nil, err
 				}
+				if !lexical.IsNamespaceURI(a.Value) {
+					return nil, fmt.Errorf("prefix %q: %s", lexical.Shortened(prefix), lexical.NoNamespaceURI)
+				}
 				scopes[prefix] = append(scopes[prefix], a.Value)
 				declares = append(declares, prefix)
 			}
@@ -148,12 +156,14 @@ func checkRawContent(inner []byte, outside func(prefix string) (string, bool)) (
 	}
 }
 
+var errUnboundPrefix = errors.New("unbound prefix")
+
 // checkRawNames checks the names of one start tag, given the bindings in
 // scope: its own declarations included.
 func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, error)) error {
 	check := func(n xml.Name) (uri string, err error) {
 		if !lexical.IsNCName(n.Local) {
-			return "", fmt.Errorf("%q is not a qualified name", flatName(n).Local)
+			return "", fmt.Errorf("%q is not a qualified name", lexical.Shortened(flatName(n).Local))
 		}
 		return resolve(n.Space)
 	}
@@ -180,7 +190,9 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 			if !ok {
 				prefix = ""
 			}
-			_, _ = resolve(prefix)
+			if _, err := resolve(prefix); err != nil && !errors.Is(err, errUnboundPrefix) {
+				return err
+			}
 		}
 	}
 	return nil
