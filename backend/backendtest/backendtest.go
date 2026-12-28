@@ -5,12 +5,17 @@
 //
 // WARNING: the suite WRITES to the item that Fixture.WritableItem names: the
 // value of Fixture.WriteValue, also with a quality and a timestamp, and a
-// value of the WRONG TYPE. After each check it writes back the value that the
-// item had before, and the quality as far as the backend lets it, reads the
-// item, and fails if it does not have that value again. Nothing is restored of
-// an item that cannot be read or had no value, or if the test process is
-// killed, and an item whose value moves by itself cannot be verified. Run it against a test instance, or against items
-// reserved for it, NEVER against the setpoints of a live plant.
+// value of the WRONG TYPE. After a check that wrote, it writes back the value
+// that the item had before, and the quality as far as the backend lets it, and
+// reads the item until the value stays. It fails if the Write of that value
+// succeeds and the item does not get it. Only a NOTE says that the item was
+// not restored, if it refuses the value, could not be read or had none. It
+// cannot be verified for an item whose value changes by itself, nor for a
+// device that applies a write more than four seconds after it accepted it, and
+// nothing is restored if the test process is killed. Run it against a test
+// instance, or against items reserved for it, NEVER against the setpoints of a
+// live plant. Give WritableItem a value that can be written before the suite
+// runs.
 //
 // A backend has to keep rules that the interfaces cannot express: results of
 // the same length and order as the request; a whole-operation error only for
@@ -20,8 +25,8 @@
 // missing; property values only next to no code or an S_ code, and a value
 // next to every S_ code; Value, Quality and Timestamp written all or not at
 // all, an item's type unchanged by a write, and nothing changed by a write
-// that is refused; Browse elements with a name, as the filter asks for them, no
-// more than asked for, and a continuation cursor treated as untrusted input;
+// that is refused; Browse elements as the filter asks for them, no more than
+// asked for, and a continuation cursor treated as untrusted input;
 // every call returning, also once its context is done; changes of watched
 // items sent with the new value, and the channel closed when the context is
 // done; and nothing that was returned modified afterwards. This package checks
@@ -42,14 +47,33 @@
 //	}
 //
 // No call into the backend, Fixture.Cleanup included, is waited for longer
-// than 30 seconds: the check that made it fails with the name of the method, and
-// later calls of that method are given 2 seconds. A call that is made with a
-// context that is done has 5 seconds. The goroutine of a call that does not
-// return is left behind.
+// than 30 seconds, and a Read of several items one second longer for each item
+// after the first (79 seconds for 50): the check that made it fails with the
+// name of the method. The backend is not judged by that method any further:
+// each later check that needs it fails at once with "not checked" and the name
+// of the first check. What else is wrong that only those checks would find
+// stays hidden until the method returns; the run has failed all the same. A
+// backend whose calls rightly take longer than these bounds cannot be tested
+// with this version of the suite, in which they are fixed. A call
+// that is made with a context that is done has 5 seconds. The goroutine of a
+// call that does not return is left behind.
 //
 // Run skips whatever the fixture does not describe: a backend with no
 // Writer, or one that cannot name an unknown item, simply has those checks
 // reported as skipped rather than failed.
+//
+// # How long it waits
+//
+// A change of a watched item that a Write made has 5 seconds to come as an
+// event, or twice the rate that a SamplingRateReviser gives, up to 30 seconds.
+// A backend that looks for changes less often says so with that interface.
+//
+// A run takes a while, which is no sign that it hangs. About nine checks write
+// to WritableItem, and each then takes about a second to see that the item
+// keeps the value it is given back; 5 to 6 seconds if its value changes by
+// itself. With many calls of Run, one for each writable item, or a slow device,
+// the tests can exceed the 10 minutes that go test allows by default: give a
+// longer -timeout then.
 //
 // # What the suite cannot detect
 //
@@ -68,17 +92,24 @@
 //     quality for a missing value;
 //   - the order of results beyond two items, ReadableItem and WritableItem, and
 //     not at all if they are the same, or cannot be told apart;
-//   - requests of many items: a Read that answers no more than a few of them;
+//   - requests of more than 50 items in a Read, or more than a few in the
+//     other methods;
+//   - an item that takes a value of any type although it should not, in a
+//     backend without a PropertyReader;
 //   - which E_ code an unknown item gets in Read, Write and GetProperties;
 //   - Browse: a Ref that cannot be read, elements lost only between pages of
-//     other sizes than one, a level of more than 1000 pages, anything beyond
+//     other sizes than one and two, a level of more than 1000 pages, anything beyond
 //     the first page of a level where an item is looked for, and MoreElements
 //     without a continuation point, which a backend that does not page may
 //     report;
 //   - push: a second watch of the same items, and changes the suite does not
 //     cause; no change is looked for if WriteValue is the value the item has,
-//     or the item's value moves by itself;
+//     or the item's value moves by itself or is gone again, as that of a
+//     command that resets itself;
 //   - a context that is cancelled while a call is running;
+//   - a device that applies writes in another order than they were made: to
+//     restore WritableItem the suite relies on the order, and such a device can
+//     be left changed without the suite noticing;
 //   - what the backend's own goroutines change later in what they returned,
 //     and data races: run the tests with -race.
 package backendtest
@@ -87,7 +118,7 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,7 +162,7 @@ type Fixture struct {
 // build a fresh one each time.
 func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	t.Helper()
-	hung := &sync.Map{}
+	state := &runState{hung: map[string]string{}}
 	for _, tc := range []struct {
 		name string
 		fn   func(*testing.T, Fixture)
@@ -148,7 +179,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"ReadEmptyRequest", testReadEmptyRequest, false},
 		{"ReadValuesAreEncodable", testReadValuesAreEncodable, false},
 		{"ReadHonorsContext", testReadHonorsContext, true},
-		{"CallsReturnWhenContextIsDone", testCallsReturnWhenContextIsDone, true},
+		{"CallsReturnWhenContextIsDone", testCallsReturnWhenContextIsDone(state), true},
 		{"ReviseSamplingRates", testReviseSamplingRates, false},
 		{"WriteResultShape", testWriteResultShape, false},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity, false},
@@ -172,7 +203,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			g := &guard{t: t, hung: hung}
+			g := &guard{t: t, state: state}
 			if cleanup := f.Cleanup; cleanup != nil {
 				t.Cleanup(func() {
 					t.Helper()
@@ -186,18 +217,20 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 			guarded.Backend = g.backend(f.Backend)
 			// What the check writes to is read before its first Write, and put
 			// back after it: registered after Fixture.Cleanup, so run before.
-			var restore func()
+			var restore func([]backend.WriteRequestItem)
 			remember := func() {
 				if restore == nil {
-					restore = func() {} // for the Writes of restoreAfter's own
+					restore = func([]backend.WriteRequestItem) {} // for the Writes of restoreAfter's own
 					restore = restoreAfter(t, guarded)
 				}
 			}
 			g.wrote = remember
+			state.acceptedRaw = nil
 			t.Cleanup(func() {
 				t.Helper()
 				if restore != nil {
-					restore()
+					g.restoring = true
+					restore(slices.Concat(g.accepted, state.acceptedRaw))
 				}
 			})
 			// The one check that writes past the guard.
@@ -209,6 +242,10 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 			}
 			tc.fn(t, f)
 		})
+	}
+	if len(state.abandoned) > 0 {
+		t.Errorf("WARNING: a Write did not return, and the suite cannot know what became of it. It may have changed, "+
+			"or may still change: %s. Check the item, and set it back by hand.", strings.Join(state.abandoned, "; "))
 	}
 }
 
@@ -332,11 +369,13 @@ func localeMatters(ctx context.Context, f Fixture, ids []string) bool {
 // reorder or re-pair them, so a backend that returns a different number
 // silently mislabels every item after the discrepancy.
 func testReadResultShape(t *testing.T, f Fixture) {
-	items := []backend.ReadRequestItem{
-		{Ref: f.ReadableItem},
-		{Ref: f.ReadableItem, MaxAge: time.Second},
-		{Ref: f.ReadableItem},
+	// Many, as a subscription asks for them: a backend that answers only so
+	// many must be noticed.
+	items := make([]backend.ReadRequestItem, 50)
+	for i := range items {
+		items[i].Ref = f.ReadableItem
 	}
+	items[1].MaxAge = time.Second
 	got, err := f.Backend.Reader.Read(context.Background(), items)
 	if err != nil {
 		t.Fatalf("Read of %d readable items returned a whole-operation error: %v", len(items), err)
@@ -529,7 +568,10 @@ func testWriteResultShape(t *testing.T, f Fixture) {
 				return false
 			}
 			want, err := f.WriteValue.ConvertTo(last.Value.Type())
-			return err == nil && last.Value.Equal(want)
+			if err != nil {
+				want = f.WriteValue // an array converts to nothing
+			}
+			return last.Value.Equal(want)
 		}
 		for end := time.Now().Add(applyWait); !written() && readable && time.Now().Before(end); {
 			time.Sleep(applyWait / 100)
@@ -590,12 +632,16 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 			now.Timestamp.Sub(ts).Abs() < time.Second, true
 	}
 	value, quality, timestamp, ok := applied()
+	changesAgain := func() bool {
+		now, ok := readOne(f, f.WritableItem)
+		return ok && movesByItself(t, f, f.WritableItem, now.Value, "that a refused write leaves it as it was")
+	}
 	if got[0].ResultID.IsError() {
 		had, err := f.WriteValue.ConvertTo(before.Value.Type())
 		if err != nil {
 			had = f.WriteValue
 		}
-		if ok && value && !before.Value.Equal(had) {
+		if ok && value && !before.Value.Equal(had) && !changesAgain() {
 			t.Errorf("Write with Quality+Timestamp reports %v, but the value was written; an item that is refused "+
 				"is left as it was (REQ-WRITE-003)", got[0].ResultID)
 		}
@@ -879,11 +925,11 @@ func testWatchEvents(t *testing.T, f Fixture) {
 	if write && f.WritableItem != f.ReadableItem {
 		watched = append(watched, backend.WatchRequest{Ref: f.WritableItem, RequestedSamplingRate: rate})
 	}
-	wait := watchEventWait
+	wait, revised := watchEventWait, false
 	if r, ok := f.Backend.Reader.(backend.SamplingRateReviser); ok && write {
 		got, err := r.ReviseSamplingRates(ctx, []backend.RateRequest{{Ref: f.WritableItem, RequestedSamplingRate: rate}})
 		if err == nil && len(got) == 1 {
-			wait = max(wait, min(2*got[0], 30*time.Second))
+			wait, revised = max(wait, min(2*got[0], 30*time.Second)), got[0] > 0
 		}
 	}
 	var before backend.ItemSample
@@ -907,10 +953,21 @@ func testWatchEvents(t *testing.T, f Fixture) {
 		if after, ok := readOne(f, f.WritableItem); ok && readable && len(got) == 1 && usable(got[0].ResultID) {
 			changed, now = !after.Value.Equal(before.Value), after.Value
 			if !changed {
-				t.Log("NOTE: after the Write, Fixture.WritableItem has the value it had before, so it cannot be " +
-					"checked that a change is sent; choose another Fixture.WriteValue")
+				want, err := f.WriteValue.ConvertTo(before.Value.Type())
+				if err != nil {
+					want = f.WriteValue
+				}
+				why := "the write has not arrived yet, as with a device that applies a write late, or it changed nothing"
+				if want.Equal(before.Value) {
+					why = "that is the value written; choose another Fixture.WriteValue"
+				}
+				t.Logf("NOTE: after the Write, Fixture.WritableItem has the value it had before, so it cannot be "+
+					"checked that a change is sent: %s", why)
 			}
 		}
+	}
+	if changed && !revised {
+		wait = max(wait, unrevisedWait)
 	}
 	events, others, draining := 0, 0, false
 	deadline := time.After(wait)
@@ -944,13 +1001,14 @@ func testWatchEvents(t *testing.T, f Fixture) {
 			switch {
 			case changed:
 				// A value that moves by itself need not be in any event.
-				if later, ok := readOne(f, f.WritableItem); ok && others > 0 && !later.Value.Equal(now) {
+				if later, ok := readOne(f, f.WritableItem); ok && !later.Value.Equal(now) {
 					t.Log("NOTE: Fixture.WritableItem changes by itself, so it cannot be checked that what is written is sent")
 					return
 				}
 				t.Errorf("Fixture.WritableItem was written and has another value now, but no event with that value came "+
 					"within %v (%d events for the item with another one). The server does not poll an item that is "+
-					"watched, so clients would keep the old value.", wait, others)
+					"watched, so clients would keep the old value. A backend that looks for changes less often than that says "+
+					"so with a SamplingRateReviser.", wait, others)
 			case events == 0:
 				t.Skipf("no event within %v; nothing to check", wait)
 			}

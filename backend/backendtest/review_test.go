@@ -143,6 +143,9 @@ func (b *lab) Write(ctx context.Context, items []backend.WriteRequestItem) ([]ba
 			out[i].ResultID = xmlda.ErrRange
 			continue
 		}
+		if b.is("keeps another value when the item gets back what it had") && v.Equal(xmlda.NewFloat64(3)) {
+			v = xmlda.NewFloat64(99)
+		}
 		if b.is("stores something else than was written") {
 			v = xmlda.NewFloat64(99)
 		}
@@ -345,10 +348,10 @@ func (b *lab) fixture() Fixture {
 }
 
 // catches runs the whole suite over a lab for each flaw, which it has to
-// fail, and over one without a flaw, which it has to pass.
+// fail. TestSuite_AcceptsTheLab runs it over one without a flaw.
 func catches(t *testing.T, flaws ...string) {
 	shortWaits(t)
-	for _, flaw := range append([]string{""}, flaws...) {
+	for _, flaw := range flaws {
 		var all []*lab
 		failed := runSuite(t, func() Fixture {
 			all = append(all, newLab(flaw))
@@ -361,6 +364,10 @@ func catches(t *testing.T, flaws ...string) {
 			close(b.block)
 		}
 	}
+}
+
+func TestSuite_AcceptsTheLab(t *testing.T) {
+	catches(t, "")
 }
 
 // TestSuite_EndsWhenACallDoesNotReturn: no call into the backend is waited
@@ -420,7 +427,6 @@ func TestSuite_CatchesAnOutcomeThatCannotBeSent(t *testing.T) {
 func TestSuite_CatchesWrongBrowseElements(t *testing.T) {
 	catches(t,
 		"ignores the browse filter",
-		"element without a name",
 	)
 }
 
@@ -465,6 +471,8 @@ func TestSuite_Notes(t *testing.T) {
 		"stores something else than was written":                 "does not have the value written",
 		"a wrong-typed write is reported as success and ignored": "reports success and changes nothing",
 		"timestamp zero with good quality":                       "has no Timestamp",
+		"refuses the value the item had":                         "could not be restored",
+		"element without a name":                                 "nothing to show for",
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestSuite_Notes$", "-test.v")
 		cmd.Env = append(os.Environ(), noteFlaw+"="+flaw)
@@ -477,3 +485,17 @@ func TestSuite_Notes(t *testing.T) {
 
 // noteFlaw names the flaw for the process that TestSuite_Notes starts.
 const noteFlaw = "BACKENDTEST_NOTE_FLAW"
+
+// TestSuite_CatchesAReadOfFewerThanAsked when there are many: the server pairs by position.
+func TestSuite_CatchesAReadOfFewerThanAsked(t *testing.T) {
+	catches(t,
+		"Read of more than 3 items returns only 3",
+	)
+}
+
+// TestSuite_CatchesAnElementLostBetweenLargerPages than of one element.
+func TestSuite_CatchesAnElementLostBetweenLargerPages(t *testing.T) {
+	catches(t,
+		"loses an element in pages of two",
+	)
+}

@@ -18,8 +18,6 @@ import (
 var (
 	// callWait is how long any call may take to return.
 	callWait = 30 * time.Second
-	// laterWait is that for a method that has not returned in time before.
-	laterWait = 2 * time.Second
 	// cancelWait is how long a call may take to return although its context is
 	// done.
 	cancelWait = 5 * time.Second
@@ -27,6 +25,9 @@ var (
 	applyWait = 2 * time.Second
 	// watchEventWait is how long testWatchEvents waits for an event.
 	watchEventWait = 2 * time.Second
+	// unrevisedWait is how long it waits for a change, if the backend does not
+	// say how often it looks.
+	unrevisedWait = 5 * time.Second
 	// watchDrain is how long testWatchEvents goes on looking at further events.
 	watchDrain = 100 * time.Millisecond
 )
@@ -200,7 +201,8 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 			t.Logf("NOTE: Write of a %s to an item of the type %s reports success and changes nothing; the client "+
 				"should get xmlda.ErrBadType", other.TypeName().Local, before.Value.TypeName().Local)
 		}
-		if got[0].ResultID.IsError() && !moves && !after.Value.Equal(before.Value) {
+		if got[0].ResultID.IsError() && !after.Value.Equal(before.Value) &&
+			!movesByItself(t, f, f.WritableItem, after.Value, "that a refused write leaves it as it was") {
 			t.Errorf("Write of a %s reports %v, but the item had %s and has %s now; an item that is refused is left "+
 				"as it was", other.TypeName().Local, got[0].ResultID, show(before.Value), show(after.Value))
 		}
@@ -211,9 +213,25 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
 	default:
 		t.Errorf("after a Write of a %s the item is of the type %s, before it was of the type %s; convert what is "+
-			"written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType", other.TypeName().Local,
+			"written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType. An item that takes every type declares its "+
+			"dataType as xsd:anyType.", other.TypeName().Local,
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
 	}
+}
+
+// movesByItself reports whether ref gets another value than v within applyWait
+// although the suite does not write to it, and says in the log that what could
+// therefore not be checked. A value that counts, or follows a process, differs
+// without anybody's fault from what was there before.
+func movesByItself(t *testing.T, f Fixture, ref backend.ItemRef, v xmlda.Value, what string) bool {
+	t.Helper()
+	for end := time.Now().Add(applyWait); time.Now().Before(end); time.Sleep(applyWait / 100) {
+		if s, ok := readOne(f, ref); ok && !s.Value.Equal(v) {
+			t.Logf("NOTE: %+v changes by itself, so it could not be checked %s", ref, what)
+			return true
+		}
+	}
+	return false
 }
 
 // hasDataType reports whether the property dataType of ref is name.
@@ -287,17 +305,20 @@ func testBrowseLimit(t *testing.T, f Fixture) {
 	}
 	for _, level := range levels {
 		all, allComplete := pages(level, 0)
-		one, oneComplete := pages(level, 1)
-		if !allComplete || !oneComplete {
-			t.Logf("NOTE: the pages of %+v do not end after %d, or there is no continuation point for the rest; "+
-				"they are not compared with the level in one piece", level, maxPages)
-			continue
-		}
 		slices.Sort(all)
-		slices.Sort(one)
-		if !slices.Equal(all, one) {
-			t.Errorf("Browse of %+v gives %q in one piece and %q in pages of one element; a continuation point has to "+
-				"lead to every element once", level, all, one)
+		for _, limit := range []int{1, 2} {
+			paged, complete := pages(level, limit)
+			if !allComplete || !complete {
+				t.Logf("NOTE: the pages of %+v do not end after %d, or there is no continuation point for the rest; "+
+					"they are not compared with the level in one piece", level, maxPages)
+				break
+			}
+			slices.Sort(paged)
+			if !slices.Equal(all, paged) {
+				t.Errorf("Browse of %+v gives %q in one piece and %q in pages of %d; a continuation point has to "+
+					"lead to every element once", level, all, paged, limit)
+				break
+			}
 		}
 	}
 }
@@ -327,19 +348,38 @@ func callReturns(t *testing.T, method string, call func()) (returned bool) {
 // testCallsReturnWhenContextIsDone checks that no method waits for something
 // else once its context is done. Whether it then fails or still answers is up
 // to the backend.
-func testCallsReturnWhenContextIsDone(t *testing.T, f Fixture) {
+func testCallsReturnWhenContextIsDone(state *runState) func(*testing.T, Fixture) {
+	return func(t *testing.T, f Fixture) { checkCallsReturn(t, f, state) }
+}
+
+func checkCallsReturn(t *testing.T, f Fixture, state *runState) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	returns := func(method string, call func()) {
 		t.Helper()
+		if first, ok := state.hung[method]; ok {
+			t.Errorf("not checked: %s", first)
+			return
+		}
 		callReturns(t, method, call)
 	}
 	returns("GetStatus", func() { _, _ = f.Backend.Status.GetStatus(ctx) })
 	returns("Read", func() { _, _ = f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}}) })
 	if f.Backend.Writer != nil && f.WritableItem != (backend.ItemRef{}) && f.WriteValue.IsValid() {
-		returns("Write", func() {
-			_, _ = f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
-		})
+		items := []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}}
+		var accepted bool
+		if _, hung := state.hung["Write"]; hung {
+			returns("Write", nil)
+		} else if !callReturns(t, "Write", func() {
+			got, err := f.Backend.Writer.Write(ctx, items)
+			accepted = err == nil && len(got) == 1 && !got[0].ResultID.IsError()
+		}) {
+			t.Errorf("The Write that did not return may still change %+v to %s. Check the item, and set it back by hand.",
+				f.WritableItem, show(f.WriteValue))
+		} else if accepted {
+			// Restoring has to know of a write that may still be on its way.
+			state.acceptedRaw = items
+		}
 	}
 	if f.Backend.Browser != nil {
 		returns("Browse", func() {
@@ -583,9 +623,9 @@ func checkOutcome(t *testing.T, r backend.Result[backend.WriteOutcome]) {
 	}
 }
 
-// testBrowseElements checks that every element has a name, and that the filter
-// is obeyed: "item" asks for items only, "branch" for what has children
-// (§3.8.1, p.70).
+// testBrowseElements notes elements without a name, and checks that the filter
+// is obeyed: "item" asks for items only, "branch" for everything but the items
+// without children (§3.8.1, p.71).
 func testBrowseElements(t *testing.T, f Fixture) {
 	if f.Backend.Browser == nil {
 		t.Skip("Backend has no Browser")
@@ -601,13 +641,18 @@ func testBrowseElements(t *testing.T, f Fixture) {
 				t.Fatalf("Browse of %+v with the filter %v: %v", level, filter, err)
 			}
 			for _, el := range res.Elements {
+				// The Name is optional in the schema (p.73).
+				if el.Name == "" && filter == xmlda.BrowseFilterAll {
+					t.Logf("NOTE: Browse of %+v returns an element without a Name (%+v), which a client has nothing to "+
+						"show for", level, el.Ref)
+				}
 				switch {
-				case el.Name == "":
-					t.Errorf("Browse of %+v returns an element without a Name (%+v)", level, el.Ref)
 				case filter == xmlda.BrowseFilterItem && !el.IsItem:
 					t.Errorf("Browse of %+v for items only returns %q, which is none", level, el.Name)
-				case filter == xmlda.BrowseFilterBranch && !el.HasChildren:
-					t.Errorf("Browse of %+v for branches only returns %q, which has no children", level, el.Name)
+				// The table of §3.8.1 (p.71): an empty branch, which is no
+				// item and has no children, is listed under "branch", too.
+				case filter == xmlda.BrowseFilterBranch && el.IsItem && !el.HasChildren:
+					t.Errorf("Browse of %+v for branches only returns %q, which is an item without children", level, el.Name)
 				default:
 					continue
 				}
