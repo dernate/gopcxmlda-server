@@ -65,7 +65,9 @@ func TestSimulator_GoesOnFromWhatWasWritten(t *testing.T) {
 		b := New()
 		defer b.Close()
 		bad := xmlda.NewQuality(xmlda.QualityBad, xmlda.LimitNone, 0)
-		write(t, b, backend.WriteRequestItem{Ref: counter, Value: xmlda.NewInt32(999), Quality: &bad})
+		write(t, b, backend.WriteRequestItem{Ref: counter, Value: xmlda.NewInt32(999)})
+		// The value next to a quality that is not good is ignored.
+		write(t, b, backend.WriteRequestItem{Ref: counter, Value: xmlda.NewInt32(5), Quality: &bad})
 		for _, want := range []int32{1000, 0, 1} {
 			time.Sleep(time.Second)
 			synctest.Wait()

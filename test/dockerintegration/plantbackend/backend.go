@@ -338,6 +338,20 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 			out[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrReadOnly}
 			continue
 		}
+		if it.Quality != nil && !it.Quality.IsGood() {
+			// The value is a placeholder of the client's, which is not
+			// looked at (§3.4.1, p.52).
+			itm.mu.Lock()
+			itm.quality = *it.Quality
+			if it.Timestamp != nil {
+				itm.ts = *it.Timestamp
+			} else {
+				itm.ts = time.Now()
+			}
+			b.notify(it.Ref, itm)
+			itm.mu.Unlock()
+			continue
+		}
 		// Coerced to the item's own type before anything else. Storing
 		// the written value verbatim let a write CHANGE an item's data
 		// type — an int written to Speed made a double item report

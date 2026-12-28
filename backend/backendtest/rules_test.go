@@ -147,10 +147,14 @@ func (b *flawed) Write(ctx context.Context, items []backend.WriteRequestItem) ([
 			}
 			v = it.Value
 		}
+		// The value of a write whose quality is not good is ignored.
+		if it.Quality != nil && !it.Quality.IsGood() {
+			v = b.value
+		}
 		switch {
-		case b.flaw == "drops the quality written" && it.Quality != nil:
+		case b.flaw == "drops the quality written" && it.Quality != nil && it.Timestamp != nil:
 			b.value, b.ts = v, *it.Timestamp
-		case b.flaw == "drops the timestamp written" && it.Quality != nil:
+		case b.flaw == "drops the timestamp written" && it.Quality != nil && it.Timestamp != nil:
 			b.value, b.quality, b.ts = v, *it.Quality, time.Now()
 		case b.flaw == "refuses quality and timestamp but writes the value" && it.Quality != nil:
 			b.value = v

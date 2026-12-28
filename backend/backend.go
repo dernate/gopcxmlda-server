@@ -228,16 +228,20 @@ type Reader interface {
 	Read(ctx context.Context, items []ReadRequestItem) ([]Result[ItemSample], error)
 }
 
-// WriteRequestItem is one requested item for Writer.Write. If Quality
-// and/or Timestamp are non-nil, the backend MUST apply Value+Quality+
-// Timestamp atomically: accept all three, or reject the whole item with
-// xmlda.ErrNotSupported (REQ-WRITE-003). Partial application (e.g. value
-// written, quality silently dropped) is a specification violation.
+// WriteRequestItem is one requested item for Writer.Write. A Writer keeps two
+// rules of §3.4.1 (p.52) of the specification:
 //
-// The server passes Value on as the client sent it, whatever Quality says.
-// With a quality other than Good the specification expects the value to be a
-// default of the client's, such as 0 or an empty string, that "will be ignored
-// by the server" (§3.4.1, p.52): ignoring it is the backend's part.
+// Write Value, Quality and Timestamp all or not at all. If Quality and/or
+// Timestamp are non-nil, apply all that are given together with the value, or
+// reject the whole item with xmlda.ErrNotSupported (REQ-WRITE-003). Partial
+// application (e.g. value written, quality silently dropped) is a
+// specification violation.
+//
+// Ignore Value if Quality is not good (Quality != nil && !Quality.IsGood()).
+// Set the quality, and the timestamp if one is given, and leave the item's value
+// as it was. Value is a placeholder of the client's then, such as 0 or an empty
+// string: do not store it, and do not check its type or range. The server passes
+// it on as the client sent it.
 //
 // The backend may keep or change it, and what Quality and Timestamp point to.
 type WriteRequestItem struct {

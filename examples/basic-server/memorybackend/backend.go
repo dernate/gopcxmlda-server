@@ -307,6 +307,18 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 			out[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrReadOnly}
 			continue
 		}
+		if it.Quality != nil && !it.Quality.IsGood() {
+			// The value is a placeholder of the client's, which is not
+			// looked at (§3.4.1, p.52).
+			ts := time.Now()
+			if it.Timestamp != nil {
+				ts = *it.Timestamp
+			}
+			itm.mu.Lock()
+			b.store(it.Ref, itm, itm.value, *it.Quality, ts)
+			itm.mu.Unlock()
+			continue
+		}
 		// An item has one type. What a client writes is converted to it, or
 		// refused (§3.4.1, p.53). A nil value is refused, too: no item here
 		// can be without one.

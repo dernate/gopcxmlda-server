@@ -24,8 +24,9 @@
 // type that the property dataType names, and a bad quality for a value that is
 // missing; property values only next to no code or an S_ code, and a value
 // next to every S_ code; Value, Quality and Timestamp written all or not at
-// all, an item's type unchanged by a write, and nothing changed by a write
-// that is refused; Browse elements as the filter asks for them, no more than
+// all; the value left as it is by a write
+// whose quality is not good; an item's type unchanged by a write, and nothing
+// changed by a write that is refused; Browse elements as the filter asks for them, no more than
 // asked for, and a continuation cursor treated as untrusted input;
 // every call returning, also once its context is done; changes of watched
 // items sent with the new value, and the channel closed when the context is
@@ -68,7 +69,7 @@
 // event, or twice the rate that a SamplingRateReviser gives, up to 30 seconds.
 // A backend that looks for changes less often says so with that interface.
 //
-// A run takes a while, which is no sign that it hangs. About nine checks write
+// A run takes a while, which is no sign that it hangs. About ten checks write
 // to WritableItem, and each then takes about a second to see that the item
 // keeps the value it is given back; 5 to 6 seconds if its value changes by
 // itself. With many calls of Run, one for each writable item, or a slow device,
@@ -87,6 +88,10 @@
 //   - a Write that reports success and writes nothing, stores another value, or
 //     ignores a value of the wrong type: a NOTE only, because a command resets
 //     itself and a device rounds;
+//   - a write whose quality is not good and that changes nothing at all: a
+//     NOTE only, nor what a backend does with the value if it refuses to write
+//     a quality, or if it stores another value than the one written without
+//     saying Clamped;
 //   - a missing Timestamp: a NOTE, for ReadableItem only;
 //   - anything about other items than those of the fixture, such as a bad
 //     quality for a missing value;
@@ -184,6 +189,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"ReviseSamplingRates", testReviseSamplingRates, false},
 		{"WriteResultShape", testWriteResultShape, false},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity, false},
+		{"WriteBadQualityKeepsTheValue", testWriteBadQuality, false},
 		{"WriteInAnyLocale", testWriteInAnyLocale, false},
 		{"WriteUnknownItemIsPerItem", testWriteUnknownItem, false},
 		{"WriteKeepsTheItemsType", testWriteKeepsType, false},
@@ -597,7 +603,9 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 		t.Skip("Fixture.WritableItem/WriteValue not set")
 	}
 	before, readable := readOne(f, f.WritableItem)
-	q := xmlda.NewQuality(xmlda.QualityUncertain, xmlda.LimitNone, 0)
+	// Good, so that the value is to be written too (see testWriteBadQuality),
+	// and not the quality a backend gives by itself.
+	q := xmlda.NewQuality(xmlda.QualityGoodLocalOverride, xmlda.LimitNone, 0)
 	// An hour ago, to tell it from a time of the backend's own.
 	ts := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	got, err := f.Backend.Writer.Write(context.Background(), []backend.WriteRequestItem{

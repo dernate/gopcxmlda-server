@@ -149,6 +149,10 @@ func (b *lab) Write(ctx context.Context, items []backend.WriteRequestItem) ([]ba
 		if b.is("stores something else than was written") {
 			v = xmlda.NewFloat64(99)
 		}
+		// The value of a write whose quality is not good is ignored.
+		if it.Quality != nil && !it.Quality.IsGood() {
+			v = c.v
+		}
 		c.v, c.q, c.ts = v, xmlda.NewGoodQuality(), time.Now()
 		if it.Quality != nil {
 			c.q = *it.Quality
