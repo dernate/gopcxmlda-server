@@ -311,6 +311,16 @@ func TestImpossibleCode_InAFault(t *testing.T) {
 	}
 }
 
+// A fault needs a code, so one of success is not dropped there but replaced too.
+func TestImpossibleCode_OfSuccessInAFault(t *testing.T) {
+	h, _ := codeBackend{}.handler(t, Config{RequiresFault: func(string, xmlda.ServerState) (bool, xmlda.ErrorCode) {
+		return true, xmlda.ErrorCode{QName: xmlda.QName{Space: "%zz", Local: "S_V"}}
+	}})
+	if raw := readBody(t, postSOAP(t, h, opElement("Read", "", codeItems))); strings.Contains(raw, "S_V") || !strings.Contains(raw, ":E_FAIL<") {
+		t.Errorf("want a fault with E_FAIL:\n%s", raw)
+	}
+}
+
 func testImpossibleFault(t *testing.T, impossible xmlda.ErrorCode) {
 	t.Helper()
 	failing, failingLog := codeBackend{err: &backend.Error{Code: impossible}}.handler(t, Config{})
