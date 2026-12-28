@@ -103,7 +103,7 @@ Tests are named with their file. Three sources of evidence work across many rows
 | REQ-TYPE-011 | none | none | **NOT COVERED** | The server converts values with `Value.ConvertTo`, which cannot turn an enumeration string into its index, and `ReqType` is not passed to the backend (`backend.ReadRequestItem` has no field for it). A backend can only return one representation. |
 | REQ-TYPE-003 | `internal/wire/valuecodec.go`, `xmlda/value.go` | `internal/wire/valuecodec_test.go`: `TestValue_ArrayRoundTrip_AllTypes`, `TestStringArray_NullElements`<br>`test/clientintegration/client_test.go`: `TestRealClient_WriteArray_DecodesCorrectly` | implemented |  |
 | REQ-TYPE-004 | `internal/wire/valuecodec.go` | `internal/wire/valuecodec_test.go`: `TestValue_ArrayOfAnyType_NestedAndHeterogeneous`<br>`internal/wire/auditfix_test.go`: `TestDecodeArray_NilledElementWithoutType` | implemented | Nesting is accepted to a depth of 64. |
-| REQ-TYPE-012 | `xmlda/value.go` | `server/reqtype_limits_test.go`: `TestUndefinedTypeOfTheProtocol`<br>`internal/wire/valuecodec_test.go`: `TestValue_ScalarRoundTrip` | implemented | An undefined type name of the OPC namespace is `E_BADTYPE` on writing. `TestUndefinedTypeOfTheProtocol` uses other undefined names, not this one. |
+| REQ-TYPE-012 | `xmlda/value.go` | `server/reqtype_limits_test.go`: `TestUndefinedTypeOfTheProtocol`<br>`internal/wire/valuecodec_test.go`: `TestValue_ScalarRoundTrip` | implemented | An undefined type name of the OPC namespace is `E_BADTYPE` on writing. |
 | REQ-TYPE-008 | `xmlda/value.go`, `server/itemvalue.go` | `internal/wire/nil_test.go`: `TestNewNil_OnTheWire`<br>`server/nilvalue_test.go`: `TestNilValue_IsLeftOut`<br>`server/write_test.go`: `TestHandleWrite_WhatAnItemSupplies` | deviation: The server leaves `Value` out; `xsi:nil` is accepted from a client. ([limitations](../limitations.md#a-nil-value-is-sent-by-leaving-out-value)) |  |
 
 ## Security (§2.8) and compliance (§2.9)
@@ -260,7 +260,7 @@ Tests are named with their file. Three sources of evidence work across many rows
 | REQ-BROWSE-011 | `server/browse.go` | `server/addressspace_test.go`: `TestHandleBrowse_ValuesOnlyIfRequested` | implemented |  |
 | REQ-BROWSE-012 | `server/browse.go` | `server/browse_test.go`: `TestHandleBrowse_ReportsPropertyErrors`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry` | implemented |  |
 | REQ-BROWSE-005 | `internal/wire/browse.go` | `internal/wire/browse_test.go`: `TestBrowseElement_RequiredBoolsAlwaysEmitted`<br>`server/browse_test.go`: `TestHandleBrowse_RoundTrip` | implemented |  |
-| REQ-BROWSE-013 | `server/browse.go`, `backend.BrowseElement` | `internal/wire/browse_test.go`: `TestBrowseElement_HintNode`<br>`backend/backendtest/late_test.go`: `TestSuite_AcceptsAnElementWithoutAName` | implemented | An element whose `Ref` is nil has neither. |
+| REQ-BROWSE-013 | `server/browse.go`, `backend.BrowseElement` | `internal/wire/browse_test.go`: `TestBrowseElement_HintNode` | implemented | An element whose `Ref` is nil has neither. |
 | REQ-BROWSE-006 | `server/browse.go` | `server/browse_test.go`: `TestHandleBrowse_EmptyResultIsSuccess` | implemented |  |
 | REQ-BROWSE-008 | `server/browse.go`, `backend.Error` | `server/backendcodes_test.go`: `TestHandleBrowse_FaultCodesOfTheBackend`<br>`server/browse_test.go`: `TestHandleBrowse_InvalidFilterIsRejected`, `TestHandleBrowse_ContinuationPointMismatch` | implemented |  |
 
