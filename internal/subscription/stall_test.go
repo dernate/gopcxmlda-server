@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -58,5 +59,40 @@ func TestSuspects_SizeThatNeverWorks(t *testing.T) {
 	t.Logf("%d tests, %d timeouts, %d hung", x.tests, x.timeouts(), hung)
 	if hung > 8 {
 		t.Errorf("%d reads of more than %d items in %d timeouts, want at most 8", hung, largest, x.timeouts())
+	}
+}
+
+// TestSuspects_BackOffOfASizeThatHangs: what has to go into answered tests before
+// a group size that hung is tried again doubles, up to a limit, and never becomes
+// less, whatever the timeout. It did from the 30th group on with the default one.
+func TestSuspects_BackOffOfASizeThatHangs(t *testing.T) {
+	for _, timeout := range []time.Duration{time.Second, Config{}.withDefaults().PollTimeout, math.MaxInt64 / 1000, math.MaxInt64 / 2, math.MaxInt64} {
+		for _, groups := range []int{1, 2, 5, 11, 12, 29, 30, 31, 60, 100, 1000} {
+			want := timeout
+			for range min(groups-1, 10) {
+				if want > math.MaxInt64/2 {
+					want = math.MaxInt64
+					break
+				}
+				want *= 2
+			}
+			x := newSearch(t, 10, nil)
+			x.s.mgr.cfg.PollTimeout = timeout
+			for _, it := range x.items {
+				it.suspect = true
+			}
+			q := &x.s.suspects
+			q.queue = append(q.queue, x.items...)
+			q.tooLarge, q.hungGroups, q.size, q.spent = 8, groups, 4, want-2
+			x.s.testAnswered(x.items[:1], 1)
+			if q.tooLarge == 0 {
+				t.Errorf("timeout %v, %d groups hung: the size is tried again before %v", timeout, groups, want)
+				continue
+			}
+			x.s.testAnswered(x.items[1:2], 1)
+			if q.tooLarge != 0 {
+				t.Errorf("timeout %v, %d groups hung: the size is not tried again after %v", timeout, groups, want)
+			}
+		}
 	}
 }

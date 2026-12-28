@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"math"
 	"slices"
 	"time"
 )
@@ -314,13 +315,14 @@ func (s *subState) foundDead(it *itemState, returned bool, now time.Time) {
 // If it has, but by the time that this one took it should not have been, not
 // even by far, something else may have been the reason, and it is tried once
 // more. As a device may have reasons that do not show in the time, that is after
-// one timeout in answered tests, then two, then four and so on.
+// one timeout in answered tests, then two, then four and so on, up to 1024 (8.5
+// hours with the default timeout).
 func (s *subState) testAnswered(items []*itemState, took time.Duration) {
 	q := &s.suspects
 	timeout := s.mgr.cfg.callTimeout()
 	size := 2 * max(1, q.size)
 	q.spent += took
-	if q.tooLarge != 0 && size >= q.tooLarge && q.spent >= timeout<<min(q.hungGroups-1, 30) &&
+	if q.tooLarge != 0 && size >= q.tooLarge && q.spent >= retrySizeAfter(timeout, q.hungGroups) &&
 		took*time.Duration(q.tooLarge)/time.Duration(len(items)) <= timeout/2 {
 		q.tooLarge = 0
 	}
@@ -338,6 +340,18 @@ func (s *subState) testAnswered(items []*itemState, took time.Duration) {
 	q.all = q.hungInRow >= 2
 	q.hungInRow = 0
 	q.searchAt = time.Time{}
+}
+
+// retrySizeAfter returns how much time has to go into answered tests before a
+// group size is tried again, after hungGroups of them have hung.
+func retrySizeAfter(timeout time.Duration, hungGroups int) time.Duration {
+	for range min(hungGroups-1, 10) {
+		if timeout > math.MaxInt64/2 {
+			return math.MaxInt64
+		}
+		timeout *= 2
+	}
+	return timeout
 }
 
 // stuckCallReturned makes the suspects among items due for a test: a read of
