@@ -159,11 +159,29 @@ func (h *Handler) valueNamesFit(v xmlda.Value) bool {
 // keep that alive: a megabyte of prefix or white space for a type name of
 // three letters. Equal names share one copy, or each item of a request
 // would have its own of a namespace that the request contains once.
+//
+// It goes through the whole name. typeNames avoids that for the next items.
 func ownedQName(q *xmlda.QName) *xmlda.QName {
 	if q == nil {
 		return nil
 	}
 	return &xmlda.QName{Space: unique.Make(q.Space).Value(), Local: unique.Make(q.Local).Value()}
+}
+
+// typeNames gives the items of one request their ownedQName. Items usually
+// all have the same type or none, and the decoder has a namespace in memory
+// once, so telling that a name is the previous one again takes no time however
+// long it is.
+type typeNames struct{ last, owned *xmlda.QName }
+
+func (n *typeNames) keep(q *xmlda.QName) *xmlda.QName {
+	if q == nil {
+		return nil
+	}
+	if n.last == nil || *q != *n.last {
+		n.last, n.owned = q, ownedQName(q)
+	}
+	return n.owned
 }
 
 func (h *Handler) overlongItemField(field string, code xmlda.ErrorCode) error {

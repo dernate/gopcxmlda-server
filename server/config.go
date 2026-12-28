@@ -83,10 +83,10 @@ type Config struct {
 	// not once for each use: of the Writes of 4 MiB that were tried, with
 	// 900 items or an array of 20,000 values of a type whose namespace fills
 	// the rest, each took 0.5 to 0.9 seconds. A Subscribe does go through
-	// the namespace of a ReqType once for each item that has one: 4 MiB took
-	// 1 second with 900 items, and 14 with 20,000, which the default limits
-	// on items do not allow. What the backend does with it is another
-	// matter. What a subscription keeps of its request can reach
+	// the ReqType of an item if the one before has a different one: with
+	// 20,000 items, which the default limits do not allow, and types that
+	// take turns, that can be 14 seconds. What the backend does with it is
+	// another matter. What a subscription keeps of its request can reach
 	// MaxRequestBodyBytes for each of MaxConcurrentSubscriptions.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
@@ -203,7 +203,9 @@ type Config struct {
 	// With this set, the call runs on its own goroutine and the handler
 	// stops waiting when the timeout elapses. The abandoned goroutine
 	// still runs — Go cannot cancel it — but it no longer holds the
-	// request, so the server stays answerable. Zero applies the built-in
+	// request, so the server stays answerable. How many such
+	// goroutines there can be, MaxConcurrentPolls says: those of Read,
+	// Write, Browse and GetProperties have no limit. Zero applies the built-in
 	// default (RequestTimeout plus a small grace); a negative value
 	// restores the previous cooperative-only behavior. A client's
 	// RequestDeadline ends the waiting in the same way, and with a negative

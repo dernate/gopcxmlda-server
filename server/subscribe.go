@@ -166,6 +166,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// of the whole subscription. engineIdx maps each engine request slot
 	// back to its position in req.ItemList.Items.
 	items := make([]subscription.CreateItemRequest, 0, len(req.ItemList.Items))
+	var types typeNames
 	engineIdx := make([]int, 0, len(req.ItemList.Items))
 	refs := make([]backend.ItemRef, len(req.ItemList.Items))
 	clientHandles := make([]string, len(req.ItemList.Items))
@@ -227,7 +228,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			// as xsd:double silently got unsignedShort back — neither the
 			// conversion it asked for nor the E_BADTYPE that would have
 			// told it so.
-			ReqType: ownedQName(p.ReqType),
+			ReqType: types.keep(p.ReqType),
 		})
 		engineIdx = append(engineIdx, i)
 	}
