@@ -229,3 +229,22 @@ func TestQNameValue_NamespaceIsAURI(t *testing.T) {
 		t.Errorf("the property %s would be left out", p.QName())
 	}
 }
+
+// TestWrite_LongLiteralIsNotSentBack: the error text says what is wrong with a
+// literal and how it begins. All of it, with its characters escaped, would be
+// three times the request.
+func TestWrite_LongLiteralIsNotSentBack(t *testing.T) {
+	const size = 100_000
+	for _, content := range []string{
+		typed("int", strings.Repeat("\u00a0", size)), typed("int", strings.Repeat("9", size)), typed("double", "1"+strings.Repeat("0", size)),
+		typed("dateTime", strings.Repeat("x", size)), typed("QName", strings.Repeat("\u00a0", size)),
+		typed("QName", strings.Repeat("x", size)+":a"), typed("QName", "a"+strings.Repeat("x", size)),
+		typed("opc:ArrayOfInt", "<int>"+strings.Repeat("x", size)+"</int>"),
+	} {
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: &testWriter{reader: newTestReader()}}, Config{}, nil)
+		raw := readBody(t, postSOAP(t, h, writeBody("true", `<Options ReturnDiagnosticInfo="true"/>`, `<Items ItemName="A">`+strings.ReplaceAll(content, "opc:", "")+`</Items>`)))
+		if !strings.Contains(raw, "could not read Value") || len(raw) > 5000 {
+			t.Errorf("%.40s: a reply of %d bytes: %.900s", content, len(raw), raw)
+		}
+	}
+}

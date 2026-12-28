@@ -1609,19 +1609,19 @@ func parseScalar(st ScalarType, text string) (any, error) {
 	case TypeBoolean:
 		b, err := strconv.ParseBool(text)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", shortened(text), err)
 		}
 		return b, nil
 	case TypeFloat:
 		f, err := strconv.ParseFloat(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", shortened(text), err)
 		}
 		return float32(f), nil
 	case TypeDouble:
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", shortened(text), err)
 		}
 		return f, nil
 	case TypeDecimal:
@@ -1629,49 +1629,49 @@ func parseScalar(st ScalarType, text string) (any, error) {
 	case TypeLong:
 		i, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", shortened(text), err)
 		}
 		return i, nil
 	case TypeInt:
 		i, err := strconv.ParseInt(text, 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", shortened(text), err)
 		}
 		return int32(i), nil
 	case TypeShort:
 		i, err := strconv.ParseInt(text, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", shortened(text), err)
 		}
 		return int16(i), nil
 	case TypeByte:
 		i, err := strconv.ParseInt(text, 10, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", shortened(text), err)
 		}
 		return int8(i), nil
 	case TypeUnsignedLong:
 		u, err := parseUnsigned(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", shortened(text), err)
 		}
 		return u, nil
 	case TypeUnsignedInt:
 		u, err := parseUnsigned(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", shortened(text), err)
 		}
 		return uint32(u), nil
 	case TypeUnsignedShort:
 		u, err := parseUnsigned(text, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", shortened(text), err)
 		}
 		return uint16(u), nil
 	case TypeUnsignedByte:
 		u, err := parseUnsigned(text, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", text, err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", shortened(text), err)
 		}
 		return uint8(u), nil
 	case TypeBase64Binary:

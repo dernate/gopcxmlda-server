@@ -65,7 +65,7 @@ var toleratedFloats = map[string]string{
 
 // inboundLiteral returns the literal of type st that text is, which a client sent,
 // without the whitespace around it, except for a string. The error quotes the
-// text: it is for the client, see ClientErrorText.
+// beginning of the text: it is for the client, see ClientErrorText.
 func inboundLiteral(st ScalarType, text string) (string, error) {
 	isLiteral, ok := understoodTypes[st]
 	if !ok {
@@ -90,7 +90,7 @@ func inboundLiteral(st ScalarType, text string) (string, error) {
 		case st == TypeDateTime || st == TypeDate || st == TypeTime:
 			reason += ", or there is no such date or time"
 		}
-		return "", fmt.Errorf("xmlda: invalid xsd:%s literal %q: %s", st, text, reason)
+		return "", fmt.Errorf("xmlda: invalid xsd:%s literal %q: %s", st, shortened(text), reason)
 	}
 	return text, nil
 }

@@ -54,13 +54,14 @@ var packagePrefix = regexp.MustCompile(`(^|: )(?:(?:xmlda|soap|xml): )+`)
 var callPath = regexp.MustCompile(`^(?:decoding envelope: |decoding Body content <[^<>]*>: |decoding \w+ request: |scanning namespace declarations: |reading the XML declaration: )+`)
 
 // replaceCause replaces cause in text by reason, with the value it is about
-// unless the text in front has that already.
+// unless the text in front has that already. Of a long value it is the
+// beginning, as a client need not get back all it sent.
 func replaceCause(text, cause, value, reason string) string {
 	before, after, found := strings.Cut(text, cause)
 	if !found {
 		return text
 	}
-	if quoted := strconv.Quote(value); !strings.Contains(before, quoted) {
+	if quoted := strconv.Quote(shortened(value)); !strings.Contains(before, quoted) {
 		reason = quoted + " is " + reason
 	}
 	return before + reason + after

@@ -490,7 +490,7 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 	if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
 		switch {
 		case uri == xmlnsNamespace:
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", raw, prefix, uri)
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", shortened(raw), shortened(prefix), uri)
 		case uri != "":
 			return QName{Space: uri, Local: local}, nil
 		case prefix == "":
@@ -498,7 +498,7 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 			// this library's own encoder emits for an unqualified QName.
 			return QName{Local: local}, nil
 		default:
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is locally bound to the empty namespace", raw, prefix)
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is locally bound to the empty namespace", shortened(raw), shortened(prefix))
 		}
 	}
 	return resolveQName(d, raw)
@@ -564,12 +564,12 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 	uri, ok := ps.table.lookup(prefix, d.InputOffset())
 	if !ok || (uri == "" && prefix != "") {
 		if prefix == "" {
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: %w", raw, errNoDefaultNamespace)
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: %w", shortened(raw), errNoDefaultNamespace)
 		}
-		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", raw, prefix)
+		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", shortened(raw), shortened(prefix))
 	}
 	if uri == xmlnsNamespace {
-		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", raw, prefix, uri)
+		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", shortened(raw), shortened(prefix), uri)
 	}
 	return QName{Space: uri, Local: local}, nil
 }
