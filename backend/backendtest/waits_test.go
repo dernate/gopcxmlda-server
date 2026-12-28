@@ -7,11 +7,11 @@ import (
 
 // shortWaits keeps the backends that never answer from costing seconds each.
 func shortWaits(t *testing.T) {
-	old := []time.Duration{unrevisedWait, callWait, cancelWait, applyWait, watchEventWait}
-	unrevisedWait = time.Second
+	old := []time.Duration{watchDrain, unrevisedWait, callWait, cancelWait, applyWait, watchEventWait}
+	watchDrain, unrevisedWait = 20*time.Millisecond, time.Second
 	callWait = time.Second
-	cancelWait, applyWait, watchEventWait = 500*time.Millisecond, 100*time.Millisecond, 500*time.Millisecond
+	cancelWait, applyWait, watchEventWait = 500*time.Millisecond, 40*time.Millisecond, 500*time.Millisecond
 	t.Cleanup(func() {
-		unrevisedWait, callWait, cancelWait, applyWait, watchEventWait = old[0], old[1], old[2], old[3], old[4]
+		watchDrain, unrevisedWait, callWait, cancelWait, applyWait, watchEventWait = old[0], old[1], old[2], old[3], old[4], old[5]
 	})
 }

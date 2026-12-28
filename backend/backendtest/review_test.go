@@ -348,10 +348,10 @@ func (b *lab) fixture() Fixture {
 }
 
 // catches runs the whole suite over a lab for each flaw, which it has to
-// fail, and over one without a flaw, which it has to pass.
+// fail. TestSuite_AcceptsTheLab runs it over one without a flaw.
 func catches(t *testing.T, flaws ...string) {
 	shortWaits(t)
-	for _, flaw := range append([]string{""}, flaws...) {
+	for _, flaw := range flaws {
 		var all []*lab
 		failed := runSuite(t, func() Fixture {
 			all = append(all, newLab(flaw))
@@ -364,6 +364,10 @@ func catches(t *testing.T, flaws ...string) {
 			close(b.block)
 		}
 	}
+}
+
+func TestSuite_AcceptsTheLab(t *testing.T) {
+	catches(t, "")
 }
 
 // TestSuite_EndsWhenACallDoesNotReturn: no call into the backend is waited

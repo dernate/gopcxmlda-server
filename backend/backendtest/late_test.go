@@ -30,9 +30,9 @@ func output(t *testing.T, what string) string {
 // it accepted them still has the old value when the check ends.
 func TestSuite_RestoresALateWrite(t *testing.T) {
 	shortWaits(t)
-	applyWait = time.Second
+	applyWait = 400 * time.Millisecond // twice what a write is late by
 	d := newDev()
-	d.apply = 150 * time.Millisecond
+	d.apply = 60 * time.Millisecond
 	accepts(t, "writes applied late", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), false) })
 	time.Sleep(4 * d.apply)
 	if s, _ := d.get("w"); !s.Value.Equal(xmlda.NewFloat64(3)) {
@@ -101,6 +101,7 @@ func count(t *testing.T, d *dev, period time.Duration) {
 // was restored, or left as it was.
 func TestSuite_AcceptsAnItemThatCounts(t *testing.T) {
 	shortWaits(t)
+	applyWait = 100 * time.Millisecond // more than a few counts
 	for _, push := range []bool{false, true} {
 		d := newDev()
 		d.call = 10 * time.Millisecond

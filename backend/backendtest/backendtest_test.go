@@ -684,6 +684,7 @@ func (f propertyFunc) GetProperties(ctx context.Context, reqs []backend.Property
 
 // TestSuite_ChecksTheCodesOfWrite: like those of the other operations.
 func TestSuite_ChecksTheCodesOfWrite(t *testing.T) {
+	shortWaits(t)
 	for _, tc := range []struct {
 		code  xmlda.ErrorCode
 		fails bool

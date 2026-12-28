@@ -48,6 +48,7 @@ func (a *anyItem) Write(_ context.Context, items []backend.WriteRequestItem) ([]
 // TestSuite_AcceptsAnItemOfAnyTypeWithoutProperties: that it takes any type
 // cannot be told from the outside then.
 func TestSuite_AcceptsAnItemOfAnyTypeWithoutProperties(t *testing.T) {
+	shortWaits(t)
 	if runSuite(t, func() Fixture {
 		a := &anyItem{value: xmlda.NewString("a")}
 		ref := backend.ItemRef{ItemName: "it"}
