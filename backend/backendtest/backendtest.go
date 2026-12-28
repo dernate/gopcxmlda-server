@@ -470,6 +470,7 @@ func testWriteResultShape(t *testing.T, f Fixture) {
 	}
 	for _, r := range got {
 		checkCode(t, "Write's ResultID", r.ResultID)
+		checkOutcome(t, r)
 	}
 }
 

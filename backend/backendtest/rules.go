@@ -533,3 +533,26 @@ func testStatus(t *testing.T, f Fixture) {
 		t.Error("GetStatus reports no StartTime; clients take from it whether the server was started anew")
 	}
 }
+
+// checkOutcome checks what a successful Write says about the item now, which
+// the server sends on.
+func checkOutcome(t *testing.T, r backend.Result[backend.WriteOutcome]) {
+	t.Helper()
+	if !usable(r.ResultID) {
+		return
+	}
+	if q := r.Value.Quality; q != nil {
+		if err := q.CheckEncodable(); err != nil {
+			t.Errorf("the server cannot send WriteOutcome.Quality: %v", err)
+		}
+	}
+	switch v := r.Value.Value; {
+	case v == nil:
+	case !v.IsValid():
+		t.Error("WriteOutcome.Value was never constructed; leave it nil if there is no value to report")
+	case !v.IsNil():
+		if err := v.CheckEncodable(); err != nil {
+			t.Errorf("the server cannot send WriteOutcome.Value: %v", err)
+		}
+	}
+}

@@ -404,3 +404,11 @@ func TestSuite_CatchesAnIncompleteStatus(t *testing.T) {
 		"status with an invalid State",
 	)
 }
+
+// TestSuite_CatchesAnOutcomeThatCannotBeSent - the value of a Write is part of the reply.
+func TestSuite_CatchesAnOutcomeThatCannotBeSent(t *testing.T) {
+	catches(t,
+		"write outcome carries an unencodable value",
+		"write outcome with a value of nothing",
+	)
+}
