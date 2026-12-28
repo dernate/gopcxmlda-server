@@ -356,7 +356,13 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 		}()
 		err := m.PolledRefreshFunc(context.Background(), RefreshRequest{Handles: hs, ReturnAllItems: all}, func(res *RefreshResult) error {
 			if outcome == 1 || outcome == 2 {
-				res.Reduce(int64(rng.Intn(8)), func(RefreshItemResult) int64 { return 1 })
+				// With less, items wait for a later refresh, which the model
+				// does not know; see TestReduce_EveryLossIsReportedOnce.
+				room := len(items) + rng.Intn(8)
+				if !all && rng.Intn(8) == 0 {
+					room = 0 // the latest of each
+				}
+				res.Reduce(int64(room), func(RefreshItemResult) int64 { return 1 })
 			}
 			check(res, all, polled)
 			var sending int64

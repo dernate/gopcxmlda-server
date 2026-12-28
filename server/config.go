@@ -103,9 +103,10 @@ type Config struct {
 	// it is to return do, it is answered without them. A
 	// SubscriptionPolledRefresh over the limit is first reduced by leaving out
 	// the oldest changes, down to the latest value of each item, with
-	// DataBufferOverflow set; if it is answered with the fault even so, no
-	// buffered change is lost. A single change over the limit makes that
-	// happen at every refresh until its item changes again. Zero applies the
+	// DataBufferOverflow set. What does not fit even so comes with the next
+	// refresh, and a value over the limit on its own is replaced by the result
+	// code E_OUTOFMEMORY for its item, once. The fault is left for a limit too
+	// small for the items without their values, and loses no change. Zero applies the
 	// built-in default (32 MiB); a negative value explicitly requests no
 	// limit, which New accepts only if MaxBufferedBytes is negative too:
 	// every response counts towards that.

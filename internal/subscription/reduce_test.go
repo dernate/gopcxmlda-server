@@ -32,7 +32,7 @@ func TestReduce_SharesTheRoom(t *testing.T) {
 		{"a7*3 | b7", 16, "3! | 7"},
 		{"a7*3 | b7", 15, "2! | 7"},
 		{"a1*9 | b5", 12, "1 | 3!"}, // the latest of each comes first
-		{"a1*9 | b5", 2, "1 | 1!"},
+		{"a1*9 | b5", 2, "1 | 2!"},  // the 9 cannot be sent, and E_OUTOFMEMORY for it takes 0
 	} {
 		var res RefreshResult
 		total := 0
@@ -247,11 +247,14 @@ func TestReduce_WaitingItemsTakeTurns(t *testing.T) {
 // entry says that changes are missing if and only if some are, just before it,
 // and the reply says so with it. Nothing comes twice or out of order, every item
 // ends up with its latest value, no slot of the budget is lost, and an item with
-// something to report gets an entry in one of as many replies as there are items,
-// unless its value is too large.
+// something to report gets an entry in one of as many replies as there are items.
+//
+// A value that is too large is reported with E_OUTOFMEMORY, once, unless there was
+// a newer one by then. One that only had no room next to the others of a
+// ReturnAllItems refresh says that too, but follows. No reply is a fault.
 func TestReduce_EveryLossIsReportedOnce(t *testing.T) {
 	const items, room = 5, 6
-	marks, faults, oversize, reduced := 0, 0, 0, 0
+	marks, faults, oversize, reduced, errors := 0, 0, 0, 0, 0
 	for seed := range int64(500) {
 		rng := rand.New(rand.NewSource(seed))
 		r, clk := newFakeReader(), clocktest.New(testEpoch)
@@ -260,6 +263,7 @@ func TestReduce_EveryLossIsReportedOnce(t *testing.T) {
 		// A value is ten times its number, plus its size.
 		var number, last, waited [items]int32
 		var buffered, tooLarge [items]bool
+		var promised [items]bool // the next refresh has the value, new or not
 		set := func(i int, size int32) {
 			number[i]++
 			r.Set(backend.ItemRef{ItemName: fmt.Sprint(i)}, xmlda.NewInt32(number[i]*10+size))
@@ -289,6 +293,9 @@ func TestReduce_EveryLossIsReportedOnce(t *testing.T) {
 		}
 		refresh := func(all, lost bool) {
 			size := func(e RefreshItemResult) int64 {
+				if !e.HaveSample {
+					return 1
+				}
 				v, _ := e.Sample.Value.Int32()
 				return int64(v % 10)
 			}
@@ -313,20 +320,42 @@ func TestReduce_EveryLossIsReportedOnce(t *testing.T) {
 				if lost {
 					return errLost
 				}
-				marked := false
+				marked, lostBeforeError, maybe := false, false, false
 				var got [items]bool
 				for _, s := range res.Subscriptions {
 					for _, e := range s.Items {
 						i, _ := strconv.Atoi(e.Ref.ItemName)
 						v, _ := e.Sample.Value.Int32()
 						v /= 10
-						if v < last[i] || v == last[i] && !all {
+						if !e.HaveSample {
+							if e.ResultID != xmlda.ErrOutOfMemory {
+								t.Errorf("seed %d, item %d: no value and %v", seed, i, e.ResultID)
+							}
+							if !tooLarge[i] {
+								if !all {
+									t.Errorf("seed %d, item %d: no value although it fits", seed, i)
+								}
+								promised[i] = true
+								continue
+							}
+							// What is read last is recorded, and no reply is
+							// sent before that.
+							v = number[i]
+							errors++
+							maybe = maybe || promised[i]
+							if buffered[i] && v > last[i]+1 {
+								lostBeforeError = true // which has no place for a mark
+								last[i] = v - 1
+							}
+						}
+						if v < last[i] || v == last[i] && !all && !promised[i] {
 							t.Errorf("seed %d, item %d: %d after %d", seed, i, v, last[i])
 						}
 						mark := e.ResultID == xmlda.SuccessDataQueueOverflow
-						if missing := v > last[i]+1; buffered[i] && mark != missing {
+						if missing := v > last[i]+1; buffered[i] && mark != missing && !promised[i] {
 							t.Errorf("seed %d, item %d: %d after %d, marked: %v", seed, i, v, last[i], mark)
 						}
+						promised[i] = false // or its value was purged from the buffer, which the mark says
 						if mark {
 							marks++
 						}
@@ -334,12 +363,12 @@ func TestReduce_EveryLossIsReportedOnce(t *testing.T) {
 						last[i], got[i] = v, true
 					}
 				}
-				if res.DataBufferOverflow != marked {
+				if told := marked || lostBeforeError; res.DataBufferOverflow != told && (told || !maybe) {
 					t.Errorf("seed %d: DataBufferOverflow is %v, an item says so: %v", seed, res.DataBufferOverflow, marked)
 				}
 				for i := range items {
 					waited[i]++
-					if got[i] || last[i] == number[i] || tooLarge[i] {
+					if got[i] || last[i] == number[i] {
 						waited[i] = 0
 					}
 					if waited[i] >= items {
@@ -379,10 +408,13 @@ func TestReduce_EveryLossIsReportedOnce(t *testing.T) {
 			return
 		}
 	}
-	if marks == 0 || faults == 0 || reduced == 0 {
+	if marks == 0 || errors == 0 || reduced == 0 {
 		t.Error("nothing was tested")
 	}
-	t.Logf("%d oversize values, %d faults, %d reductions, %d marks", oversize, faults, reduced, marks)
+	if faults != 0 {
+		t.Errorf("%d refreshes were faults", faults)
+	}
+	t.Logf("%d oversize values, %d faults, %d reductions, %d marks, %d times E_OUTOFMEMORY", oversize, faults, reduced, marks, errors)
 }
 
 // TestReduce_WithoutRoomNothingIsTooLarge: the second attempt of the server has

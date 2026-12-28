@@ -240,11 +240,9 @@ func TestHandlePolledRefresh_InitialValuesAreNotStarved(t *testing.T) {
 }
 
 // TestHandlePolledRefresh_InitialValueThatNeverFits: one that is too large on
-// its own does not keep the others and their changes from the client, and is a
-// fault only when it is all there is, or the client would never learn of it. A
-// change of that size is a fault at once, and the other items of the subscription
-// get nothing either, those of another one do. Both are over with the next value
-// of the item, buffered or not, and of all others nothing is lost by then.
+// its own does not keep the others and their changes from the client, and is
+// reported once, with E_OUTOFMEMORY. A change of that size is no different. The
+// next value of the item comes as usual, and nothing is lost.
 func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
 	for _, returned := range []string{"false", "true"} { // "true": huge becomes so by a change
 		for _, buffering := range []string{"false", "true"} {
@@ -268,23 +266,21 @@ func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
 				handle := subscribe(`<Items ItemName="huge"/><Items ItemName="small"/>`)
 				other := subscribe(`<Items ItemName="small"/>`)
 				set("huge", huge)
+				raw := func(handle string) string { return readBody(t, postSOAP(t, h, refreshBody("false", handle))) }
 				for n, small := range []string{"b", "c", "d", ""} {
 					if small != "" {
 						set("small", small)
 					}
 					clk.Advance(time.Second)
-					if returned == "false" && small != "" {
-						want := small
-						if n == 0 && buffering == "true" {
-							want = "ab"
+					want := small
+					if n == 0 {
+						want = "#b"
+						if returned == "false" && buffering == "true" {
+							want = "#ab"
 						}
-						if s := texts(t, decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))); s != want {
-							t.Errorf("next to the huge value: got %q, want %q", s, want)
-						}
-						continue
 					}
-					if f := decodeFault(t, postSOAP(t, h, refreshBody("false", handle))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
-						t.Errorf("with the huge value: %+v, want E_OUTOFMEMORY", f)
+					if s := outline(t, raw(handle)); s != want {
+						t.Errorf("refresh %d next to the huge value: got %q, want %q", n, s, want)
 					}
 				}
 				if s := texts(t, decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", other)))); !strings.HasSuffix(s, "d") {
@@ -292,14 +288,8 @@ func TestHandlePolledRefresh_InitialValueThatNeverFits(t *testing.T) {
 				}
 				set("huge", "i")
 				clk.Advance(time.Second)
-				want := map[string]string{"false/false": "i", "false/true": "!i", "true/false": "id",
-					"true/true": "!ibcd"}[returned+"/"+buffering] // "!": the item says that a change is missing
-				got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))
-				if s := texts(t, got); s != want {
-					t.Errorf("got %q, want %q", s, want)
-				}
-				if got.DataBufferOverflow != (buffering == "true") {
-					t.Errorf("DataBufferOverflow is %v", got.DataBufferOverflow)
+				if s := outline(t, raw(handle)); s != "i" {
+					t.Errorf("got %q, want the new value, unmarked", s)
 				}
 			})
 		}
@@ -314,9 +304,10 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 	const items, refreshes = 6, 200
 	for name, tc := range map[string]struct {
 		oversize, last int // the steps at which item 2 is too large, and all change for the last time
+		told           int // how often the client gets E_OUTOFMEMORY for it: it has no newer value when it is its turn
 	}{
-		"as the first value":       {0, 0},
-		"as a change, in the line": {20, 20},
+		"as the first value":       {0, 0, 1},
+		"as a change, in the line": {20, 20, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clk, r := clocktest.New(testEpoch), newTestReader()
@@ -340,12 +331,12 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 				Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 5000}, clk)
 			handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="false"`,
 				`<ItemList EnableBuffering="true">`+list.String()+`</ItemList>`))).ServerSubHandle
-			faults, overflows := 0, 0
+			faults, overflows, told := 0, 0, 0
 			var marked, got, want [items][]int
 			for step := range refreshes {
 				resp := postSOAP(t, h, refreshBody("false", handle))
 				raw := readBody(t, resp)
-				if strings.Contains(raw, "E_OUTOFMEMORY") {
+				if strings.Contains(raw, "Fault>") {
 					faults++
 				} else {
 					res := decodeResponseFrom[wire.SubscriptionPolledRefreshResponse](t, raw)
@@ -353,6 +344,10 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 					for _, l := range res.RItemList {
 						for _, it := range l.Items {
 							i, _ := strconv.Atoi(it.ClientItemHandle)
+							if i == 2 && it.ResultID == xmlda.ErrOutOfMemory {
+								told++
+								continue
+							}
 							s, _ := it.Value.StringValue()
 							v, _ := strconv.Atoi(s)
 							got[i] = append(got[i], v)
@@ -372,8 +367,9 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 				change(step + 1)
 				clk.Advance(time.Second)
 			}
-			if faults > 0 || overflows != 1 {
-				t.Errorf("%d faults, want none; an overflow in %d replies, want 1", faults, overflows)
+			if faults > 0 || told != tc.told || overflows != 1-tc.told {
+				t.Errorf("%d faults, want none; E_OUTOFMEMORY %d times, want %d; an overflow in %d replies, want %d",
+					faults, told, tc.told, overflows, 1-tc.told)
 			}
 			for i := range items {
 				for v := range tc.last + 1 {
@@ -386,7 +382,11 @@ func TestHandlePolledRefresh_OversizeEntryDoesNotBlock(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("got  %v\nwant %v", got, want)
 			}
-			if want := [items][]int{2: {tc.oversize + 1}}; !reflect.DeepEqual(marked, want) {
+			wantMarked := [items][]int{}
+			if tc.told == 0 {
+				wantMarked[2] = []int{tc.oversize + 1}
+			}
+			if want := wantMarked; !reflect.DeepEqual(marked, want) {
 				t.Errorf("S_DATAQUEUEOVERFLOW at %v, want %v", marked, want)
 			}
 		})

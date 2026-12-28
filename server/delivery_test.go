@@ -314,22 +314,32 @@ func TestAnswerFetch_ReleasesTheLockFirst(t *testing.T) {
 }
 
 // TestPolledRefresh_FaultKeepsTheSubscription: a client whose refreshes are
-// refused for their size is still there, and has been told what to do.
+// refused for their size is still there, and has been told what to do. This is
+// the one case left for a fault: ReturnAllItems with more items than there is
+// room for even without their values.
 func TestPolledRefresh_FaultKeepsTheSubscription(t *testing.T) {
 	fake, r := clocktest.New(testEpoch), newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString("a"))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
 		Config{ReapInterval: time.Second, ReapGraceMultiplier: 1, MaxResponseBytes: 4000}, fake)
 	handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe",
-		`ReturnValuesOnReply="true" SubscriptionPingRate="5000"`, `<ItemList><Items ItemName="A"/></ItemList>`))).ServerSubHandle
-	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewString(strings.Repeat("v", 5000)))
+		`ReturnValuesOnReply="false" SubscriptionPingRate="5000"`, `<ItemList>`+strings.Repeat(`<Items ItemName="A"/>`, 200)+`</ItemList>`))).ServerSubHandle
 	for range 5 {
 		for range 3 {
 			fake.Advance(time.Second)
 		}
-		if f := decodeFault(t, postSOAP(t, h, refreshBody("true", handle))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
-			t.Fatalf("got %+v, want E_OUTOFMEMORY", f)
+		if f := decodeFault(t, postSOAP(t, h, refreshBody("true", handle))); f == nil || f.Code.Local != "E_OUTOFMEMORY" ||
+			!strings.Contains(f.Text, "larger than the 4000 bytes") || !strings.Contains(f.Text, "fewer ServerSubHandles") {
+			t.Fatalf("got %+v, want an E_OUTOFMEMORY that says what to do", f)
 		}
+	}
+	// None of the values got lost by that.
+	n := 0
+	for range 200 {
+		n += strings.Count(outline(t, readBody(t, postSOAP(t, h, refreshBody("false", handle)))), "a")
+	}
+	if n != 200 {
+		t.Errorf("%d values delivered afterwards, want 200", n)
 	}
 }
 

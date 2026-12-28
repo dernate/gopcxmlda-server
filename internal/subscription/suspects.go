@@ -128,10 +128,8 @@ import (
 //
 // And for a reply that has a limit to its size, whatever the backend does:
 //
-//  14. A change that is too large for a reply of its own makes every refresh a
-//     fault until its item changes again, and the other items of that refresh
-//     get nothing in the meantime, unless some values wait already
-//     (RefreshResult.Reduce). Other subscriptions are not affected.
+//  14. A value that is too large for a reply of its own is never delivered. The
+//     client is told so for the item, once (RefreshResult.Reduce).
 const (
 	// searchCalls is how many calls may be stuck before the first test of an
 	// item has to wait as well. The rest up to callGate.repeatLimit is then

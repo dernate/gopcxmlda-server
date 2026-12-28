@@ -279,8 +279,7 @@ func TestPolledRefresh_ReplyOverTheLimitIsReduced(t *testing.T) {
 }
 
 // TestPolledRefresh_LatestValuesOverTheLimit: if not even one value per item
-// fits there is nothing to send, but the fault says how to get the values,
-// and doing so returns all of them.
+// fits, a refresh has those that do, and the next ones the rest.
 func TestPolledRefresh_LatestValuesOverTheLimit(t *testing.T) {
 	h, r, fake, handles := undeliveredSetup(t, Config{MaxResponseBytes: 8000}, "A", "B", "C")
 	metrics := newCauseMetrics()
@@ -291,21 +290,14 @@ func TestPolledRefresh_LatestValuesOverTheLimit(t *testing.T) {
 		}
 		fake.Advance(time.Second)
 	}
-	for range 3 {
-		f := decodeFault(t, postSOAP(t, h, refreshBody("false", handles...)))
-		if f == nil || f.Code.Local != "E_OUTOFMEMORY" || !strings.Contains(f.Text, "larger than the 8000 bytes") ||
-			!strings.Contains(f.Text, "fewer ServerSubHandles") {
-			t.Fatalf("got %+v, want an E_OUTOFMEMORY that says what to do", f)
+	for i, want := range []string{"!b!b", "ab", ""} { // A and B lost their first change, C none
+		got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles...)))
+		if s := texts(t, got); s != want || got.DataBufferOverflow != (i == 0) {
+			t.Errorf("refresh %d returned %q (overflow %v), want %q", i, s, got.DataBufferOverflow, want)
 		}
 	}
-	if n := metrics.count("SubscriptionPolledRefresh:response_too_large"); n != 3 {
-		t.Errorf("counted %d refusals, want 3", n)
-	}
-	for _, handle := range handles {
-		got := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))
-		if s := texts(t, got); s != "ab" || got.DataBufferOverflow {
-			t.Errorf("the refresh of one subscription returned %q (overflow %v), want \"ab\"", s, got.DataBufferOverflow)
-		}
+	if n := metrics.count("SubscriptionPolledRefresh:response_too_large"); n != 0 {
+		t.Errorf("counted %d refusals, want none", n)
 	}
 }
 

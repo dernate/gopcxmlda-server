@@ -66,6 +66,12 @@ type RefreshItemResult struct {
 
 	// Seq tells the entry apart from all others of the result.
 	Seq int
+	// owed says that Reduce has left out the value, and that a later refresh
+	// has to report it (ReturnAllItems).
+	owed bool
+	// TooLarge says that no reply has room for the value, and Reduce has put
+	// E_OUTOFMEMORY in its place.
+	TooLarge bool
 
 	item *itemState // whose entry this is; an item's entries are adjacent
 	// inLine is the item's waitsSince.
@@ -91,6 +97,12 @@ type RefreshResult struct {
 	DataBufferOverflow bool
 	InvalidHandles     []Handle
 	Subscriptions      []RefreshSubscriptionResult
+	// Alone may be set for Reduce, to the room there is for the entries of a
+	// single subscription if the reply has no other.
+	Alone int64
+	// TextRoom may be set for Reduce, to what a reply has to have in addition as
+	// soon as one of its items says E_OUTOFMEMORY.
+	TextRoom int64
 
 	all     bool          // the request had ReturnAllItems
 	sending []sendingItem // what settle needs
@@ -411,10 +423,12 @@ func (r *RefreshResult) InLine() []*RefreshItemResult {
 			out = append(out, &s.Items[i])
 		}
 	}
-	slices.SortStableFunc(out, func(a, b *RefreshItemResult) int {
-		return cmp.Compare(a.inLine-1, b.inLine-1) // 0, not waiting, comes last
-	})
+	slices.SortStableFunc(out, compareInLine)
 	return out
+}
+
+func compareInLine(a, b *RefreshItemResult) int {
+	return cmp.Compare(a.inLine-1, b.inLine-1) // 0, not waiting, comes last
 }
 
 // Postpone leaves the entries with these Seq for a later refresh, because the
@@ -448,7 +462,7 @@ func (r *RefreshResult) Postpone(seqs map[int]bool) {
 			entries := s.Items[first:end]
 			first = end
 			l := left{entries: len(entries), sent: len(entries)}
-			if at := slices.IndexFunc(entries, func(e RefreshItemResult) bool { return seqs[e.Seq] }); at >= 0 {
+			if at := slices.IndexFunc(entries, func(e RefreshItemResult) bool { return seqs[e.Seq] || e.owed }); at >= 0 {
 				l.sent = at
 			}
 			l.marked = slices.ContainsFunc(entries[:l.sent], isMarked)

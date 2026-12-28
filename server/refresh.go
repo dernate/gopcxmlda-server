@@ -114,15 +114,16 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 // waits for pile up; DataBufferOverflow is the specification's way to say
 // that there were more than the server's resources allow (§3.6.2 p. 65),
 // and it obliges the server to "provide at least the most recent change for
-// each item". The values that a Subscribe with ReturnValuesOnReply="false" did
-// not return are no changes. Those without room wait for the next refresh, and
-// go before all else then, for which changes of other items may have to wait
-// (subscription.RefreshResult.Reduce). Only if not even that fits is there a
-// fault, and the changes stay available to a refresh that asks for less. One
-// change that is too large for a reply of its own is therefore a fault at every
-// refresh, for all items in it, until the item has another value; what waits lets
-// the other items go ahead, and is one if there is nothing else. The same goes for all the changes if it is other requests that leave
-// no memory: that is over soon, and no reason to give up any.
+// each item". What there is no room for even so waits for the next refresh, and
+// goes before all else then. A value that no reply has room for is replaced by
+// E_OUTOFMEMORY for that item, once; the others get theirs
+// (subscription.RefreshResult.Reduce).
+//
+// A fault says that the operation "fails entirely" (§2.6, p.21), and is left for
+// the case that the reply has no room for a single item even without its value,
+// or with ReturnAllItems not for all of them. No change is lost then. The same
+// goes if it is other requests that leave no memory: that is over soon, and no
+// reason to give up any.
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
 	res *subscription.RefreshResult, opts wire.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
@@ -136,20 +137,31 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 	}
 	out, err := encode()
 	tooLarge := func() bool { return errors.Is(err, errResponseTooLarge) || errors.Is(err, errBudgetTooSmall) }
+	limit, value := "Config.MaxResponseBytes", h.cfg.MaxResponseBytes
 	if tooLarge() {
-		limit, value := "Config.MaxResponseBytes", h.cfg.MaxResponseBytes
 		if errors.Is(err, errBudgetTooSmall) {
 			limit, value = "Config.MaxBufferedBytes", h.cfg.MaxBufferedBytes
 		}
-		// The second attempt, with only the latest value of each item, is for
-		// the case that the estimate of the first was too low.
-		for _, room := range []int64{h.roomForItems(w, version, resp, h.errorTextFunc(opts, oc)), 0} {
-			if !tooLarge() || !res.Reduce(room, h.refreshItemSize(h.newReplyValues(ctx, w), room, opts)) {
+		room, alone := h.roomForItems(w, version, resp, h.errorTextFunc(opts, oc))
+		res.Alone = alone
+		if !hasError(resp.Errors, xmlda.ErrOutOfMemory) {
+			var text byteCounter
+			for _, e := range buildErrors([]xmlda.ErrorCode{xmlda.ErrOutOfMemory}, h.errorTextFunc(opts, oc)) {
+				enc := xml.NewEncoder(&text)
+				undeclare := wire.DeclareAncestorNamespaces(enc, wire.ResponseNamespaces())
+				_ = enc.EncodeElement(e, xml.StartElement{Name: xml.Name{Local: "Errors"}})
+				undeclare()
+			}
+			res.TextRoom = int64(text)
+		}
+		// The others are for the case that the estimate of the first was too low.
+		for _, room := range []int64{room, 0, -1} {
+			if !tooLarge() || !res.Reduce(room, h.refreshItemSize(h.newReplyValues(ctx, w), res.Whole(room), opts)) {
 				continue
 			}
 			if out, err = encode(); err == nil {
 				h.log.Warn("reply reduced by a configured limit; the oldest changes are left out, "+
-					"but values the client has not had since it subscribed, and what these leave no room for, wait for the next refresh", "operation", opName,
+					"and what there is no room for even so waits for the next refresh", "operation", opName,
 					"limit", limit, "value", value)
 				break
 			}
@@ -157,34 +169,58 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 	}
 	if cause := err; cause != nil {
 		return func() {
-			refuseResponse(h, w, opName, version, cause, ", even with only the latest value of each item; "+
+			refuseResponse(h, w, opName, version, cause, ", even with a single item or, for ReturnAllItems, without the values; "+
 				"ask for fewer ServerSubHandles at once, or subscribe fewer items per subscription")
 		}, subscription.ErrFaulted
+	}
+	for _, s := range res.Subscriptions {
+		for _, it := range s.Items {
+			if it.TooLarge {
+				h.logItemProblem(h.log.Warn, "value too large", subjectOf(it.Ref), "a value is too large for any reply; the client gets E_OUTOFMEMORY for the item instead",
+					"operation", opName, "itemPath", it.Ref.ItemPath, "itemName", it.Ref.ItemName, "limit", limit, "value", value)
+			}
+		}
 	}
 	return sendAllButLast(ctx, w, version, out)
 }
 
+func hasError(errs wire.Errors, code xmlda.ErrorCode) bool {
+	return slices.ContainsFunc(errs, func(e wire.OPCError) bool { return e.ID == code })
+}
+
 // roomForItems returns how many bytes Config.MaxResponseBytes and
-// Config.MaxBufferedBytes leave for the items of a reduced resp.
-func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp wire.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) int64 {
+// Config.MaxBufferedBytes leave for the items of a reduced resp, and how many
+// there are if only one of its subscriptions has any. That leaves out the text of
+// S_DATAQUEUEOVERFLOW, or a large value that needs the mark would not fit after all.
+func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp wire.SubscriptionPolledRefreshResponse, textOf func(xmlda.ErrorCode) string) (room, alone int64) {
+	// The handles are all of the same length.
+	var list byteCounter
+	if len(resp.RItemList) > 1 {
+		enc := xml.NewEncoder(&list)
+		_ = enc.EncodeElement(wire.SubscriptionPolledRefreshReplyItemList{SubscriptionHandle: resp.RItemList[0].SubscriptionHandle},
+			xml.StartElement{Name: xml.Name{Local: "RItemList"}})
+	}
 	lists := make([]wire.SubscriptionPolledRefreshReplyItemList, len(resp.RItemList))
 	for i, l := range resp.RItemList {
 		lists[i].SubscriptionHandle = l.SubscriptionHandle
 	}
 	resp.RItemList = lists
-	resp.Errors = slices.Concat(resp.Errors, buildErrors([]xmlda.ErrorCode{xmlda.SuccessDataQueueOverflow}, textOf))
+	if !hasError(resp.Errors, xmlda.SuccessDataQueueOverflow) {
+		resp.Errors = slices.Concat(resp.Errors, buildErrors([]xmlda.ErrorCode{xmlda.SuccessDataQueueOverflow}, textOf))
+	}
 	out, err := encodeResponse(h, w, version, resp)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	size := int64(out.buf.Len())
 	out.buf.discard()
-	room := memoryOf(w).roomForResponse()
+	room = memoryOf(w).roomForResponse()
 	if limit := h.cfg.MaxResponseBytes; limit > 0 {
 		room = min(room, limit)
 	}
 	// ReplyTime is set anew and varies in length.
-	return room - size - 16
+	room -= size + 16
+	return room, room + int64(list)*int64(max(len(resp.RItemList)-1, 0))
 }
 
 // refreshItemSize returns a function that measures an item in a reply, for a
@@ -195,7 +231,7 @@ func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp
 // not fit into what is left, by a size of all of the room, once those it asked
 // about are several times that. It is never told that an item does not fit into
 // the room at all, for which Reduce would leave it out for good, unless that is
-// so.
+// so. room is that of a reply with a single item (roomForItems).
 //
 // What is encoded for that is at most eight times room and two items: four
 // times for those that can fit, and as much for those that turn out to be too
@@ -205,7 +241,7 @@ func (h *Handler) refreshItemSize(values *replyValues, room int64, opts wire.Req
 	values.limit = 4 * min(noRoomLeft, math.MaxInt64/4)
 	tooLarge := int64(0)
 	return func(it subscription.RefreshItemResult) int64 {
-		if room <= 0 || values.next() != nil {
+		if room <= 0 || it.HaveSample && values.next() != nil {
 			return noRoomLeft
 		}
 		if tooLarge > values.limit {
