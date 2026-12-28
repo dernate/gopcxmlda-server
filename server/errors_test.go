@@ -12,14 +12,14 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// TestBackendErrorFault_ADR013Mapping exercises backendErrorFault (and, via
+// TestBackendErrorFault_ADR005Mapping exercises backendErrorFault (and, via
 // it, backend.ErrorCodeFor) end to end through a real handler call:
 // no existing test in this package previously drove any backend method's
 // err != nil return, so this whole mapping mechanism — the core of
 // ADR-013's two-channel error model — ran with 0% coverage. Browse is used
 // as the vehicle since testBrowser is the one test double with an err
 // field wired up for this purpose.
-func TestBackendErrorFault_ADR013Mapping(t *testing.T) {
+func TestBackendErrorFault_ADR005Mapping(t *testing.T) {
 	cases := []struct {
 		name     string
 		err      error
