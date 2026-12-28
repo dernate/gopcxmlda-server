@@ -94,6 +94,8 @@ work towards the first beta. Code that uses the library: read
 - A written value that declares a namespace prefix which is no XML name is refused.
 - A SOAP 1.2 `MustUnderstand` fault names the header blocks in `NotUnderstood`.
 - The charset of `Content-Type` (ISO-8859-1, Windows-1252) now counts if the document declares no encoding.
+- Also refused as a whole: bytes that are not legal in the document's encoding, that is invalid UTF-8 anywhere, in UTF-16 an unpaired or misordered surrogate or an odd number of bytes, and a byte above 0x7F in a declared US-ASCII. Before, invalid UTF-8 in a comment or processing instruction was ignored, an unpaired surrogate became U+FFFD, an odd byte was dropped and US-ASCII was read as ISO-8859-1.
+- The bytes 0x80 to 0x9F of Windows-1252 are read as its characters, such as `€`; before, as those of ISO-8859-1.
 
 #### Subscriptions, Browse and HTTP
 
@@ -129,6 +131,7 @@ work towards the first beta. Code that uses the library: read
 
 - Stuck backend calls made for subscriptions are limited, and one dead item no longer stalls healthy ones.
 - A backend that stopped answering is reported as unreachable.
+- The context of a backend call is cancelled when the server gives the call up, and that of the status fetch when the fetch ends. Before, the first stayed alive until the request ended, and the second was never cancelled.
 - A subscription whose handle the client never received is cancelled.
 - One cancelled handle no longer ends a refresh of several subscriptions.
 
