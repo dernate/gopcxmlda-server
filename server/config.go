@@ -613,7 +613,10 @@ func (c Config) validate() error {
 	}
 
 	d := c.WithDefaults()
-	if polls, requests := d.MaxConcurrentPolledRefresh, d.MaxConcurrentRequests; polls > 0 && requests > 0 && polls >= requests {
+	if polls, requests := d.MaxConcurrentPolledRefresh, d.MaxConcurrentRequests; polls > 0 && c.MaxConcurrentPolledRefresh == 0 && requests == 1 {
+		add("Config.MaxConcurrentRequests is 1, which leaves no slot for other operations while a long poll waits; " +
+			"raise it, or set Config.MaxConcurrentPolledRefresh to a negative value if long polls may take the only one")
+	} else if polls > 0 && requests > 0 && polls >= requests {
 		add("Config.MaxConcurrentPolledRefresh (%d) leaves other operations nothing of Config.MaxConcurrentRequests (%d); "+
 			"raise the latter, or set the former to a negative value if long polls may take every slot", polls, requests)
 	}

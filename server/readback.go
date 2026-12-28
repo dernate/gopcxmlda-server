@@ -84,8 +84,8 @@ func (h *Handler) readBack(ctx context.Context, reqs []backend.ReadRequestItem) 
 	results, err := h.readRecovered(ctx, reqs)
 	if err != nil {
 		log := h.log.Error
-		if requestDeadlineExpired(ctx) {
-			log = h.log.Debug // the client's doing, and it is told
+		if requestDeadlineExpired(ctx) || errors.Is(ctx.Err(), context.Canceled) {
+			log = h.log.Debug // the client's doing: it is told, or has hung up
 		}
 		log("the items could not be read back after a write; replying without their values",
 			"operation", "Write", "items", len(reqs), "error", err.Error())
