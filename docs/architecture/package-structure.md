@@ -13,7 +13,7 @@ gopcxmlda-server/
   internal/subscription/   Subscription Manager (storage, scheduling, Hold+Wait, reaper).
   internal/quality/        Which qualities go without a value, for server and subscription.
   internal/lexical/        Literals of the types of XML Schema, for xmlda and wire.
-  internal/valuecheck/     What server and wire may do with an xmlda.Value and an application may not.
+  internal/valuecheck/     What server, wire and subscription may do with an xmlda.Value and an application may not.
   internal/layout/         Test of which package may import which.
   examples/basic-server/   In-memory reference backend + runnable example.
   test/consumer/           Module of a user: shows that the public packages are enough.

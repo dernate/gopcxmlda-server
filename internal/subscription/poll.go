@@ -8,6 +8,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/quality"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -462,12 +463,13 @@ func (m *Manager) applyPoll(s *subState, items []*itemState, results []backend.R
 	}
 
 	changed := false
+	cmp := comparisons{}
 	for i, it := range items {
 		res := failed
 		if err == nil {
 			res = results[i]
 		}
-		if applyUpdateMetered(it, res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
+		if applyUpdateMetered(it, res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp) {
 			changed = true
 		}
 	}
@@ -500,20 +502,20 @@ func (m *Manager) applyPoll(s *subState, items []*itemState, results []backend.R
 // resultID always counts as a change, since the client must learn the
 // item is healthy again.
 func applyUpdate(it *itemState, sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget) bool {
-	return applyUpdateMetered(it, sample, resultID, diagnosticInfo, maxBuffer, budget, nil)
+	return applyUpdateMetered(it, sample, resultID, diagnosticInfo, maxBuffer, budget, nil, nil)
 }
 
 // applyUpdateMetered is applyUpdate with somewhere to report discarded
 // samples. metrics may be nil (tests, and the direct applyUpdate entry
-// point).
-func applyUpdateMetered(it *itemState, sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) bool {
+// point). cmp is shared by the items that are updated together; it may be nil.
+func applyUpdateMetered(it *itemState, sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics, cmp comparisons) bool {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	return it.apply(sample, resultID, diagnosticInfo, maxBuffer, budget, metrics)
+	return it.apply(sample, resultID, diagnosticInfo, maxBuffer, budget, metrics, cmp)
 }
 
 // apply is applyUpdateMetered with it.mu held.
-func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) bool {
+func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, diagnosticInfo string, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics, cmp comparisons) bool {
 	// The subscription was terminated while this update was in flight;
 	// its buffers have already been returned to the server-wide budget.
 	// Acquiring more here would leak them (see itemState.released).
@@ -546,7 +548,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		// out of one, which the client must be told about even when the
 		// value itself compares equal.
 		changed = resultID != it.lastResultID || !it.haveLast ||
-			sampleChanged(it.last, sample, it.band)
+			cmp.sampleChanged(it.last, sample, it.band)
 		if changed {
 			// it.last is the last value REPORTED to the client, not the
 			// last value read — that is what a deadband is defined
@@ -618,7 +620,7 @@ func (it *itemState) owe(since uint64, maxBuffer int, budget *sampleBudget, metr
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	it.waitsSince, it.haveLast = since, false
-	it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, maxBuffer, budget, metrics)
+	it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, maxBuffer, budget, metrics, nil)
 }
 
 // arrayExceedsDeadband applies the deadband element-wise to two numeric
@@ -667,13 +669,48 @@ func scalarExceedsDeadband(pf, nf, band float64) bool {
 	return pf != nf && math.Abs(nf-pf) >= band
 }
 
+// comparisons are the arrays that have been compared since it was made, with the
+// outcome. It is for the items that get their samples at the same time.
+//
+// An array can have any number of elements, and a client can subscribe to the
+// same item as often as the limits allow. Without this, each of them cost a
+// comparison of its own. As it is, the work for a poll does not grow with the
+// number of items that get the same array and had the same one before. A backend
+// that makes a new array for every result has done as much work as it causes.
+//
+// nil remembers nothing.
+type comparisons map[comparison]bool
+
+type comparison struct {
+	prev, next any // valuecheck.ElementsOf
+	band       float64
+}
+
+// valueChanged is sampleChanged for the values alone, both of which are sent.
+func (c comparisons) valueChanged(prev, next *xmlda.Value, band float64) bool {
+	key := comparison{valuecheck.ElementsOf(prev), valuecheck.ElementsOf(next), band}
+	if c == nil || key.prev == nil || key.next == nil {
+		return valueChanged(*prev, *next, band)
+	}
+	changed, known := c[key]
+	if !known {
+		changed = valueChanged(*prev, *next, band)
+		c[key] = changed
+	}
+	return changed
+}
+
+func sampleChanged(prev, next backend.ItemSample, band float64) bool {
+	return comparisons(nil).sampleChanged(prev, next, band)
+}
+
 // sampleChanged reports whether next differs meaningfully from prev: any
 // quality change always counts; a change of a numeric value counts if it is no
 // smaller than band, which is in the units of the value; any other one counts,
 // as all do if band is 0. A value that is not
 // sent because of its quality is no value for the client, so what it is does
 // not count.
-func sampleChanged(prev, next backend.ItemSample, band float64) bool {
+func (c comparisons) sampleChanged(prev, next backend.ItemSample, band float64) bool {
 	if prev.Quality.QualityField() != next.Quality.QualityField() ||
 		prev.Quality.LimitField() != next.Quality.LimitField() ||
 		prev.Quality.VendorField() != next.Quality.VendorField() {
@@ -682,22 +719,29 @@ func sampleChanged(prev, next backend.ItemSample, band float64) bool {
 	if sent := valueIsSent(next); !sent || !valueIsSent(prev) {
 		return sent != valueIsSent(prev)
 	}
+	return c.valueChanged(&prev.Value, &next.Value, band)
+}
+
+func valueChanged(prev, next xmlda.Value, band float64) bool {
+	if prev.Equal(next) {
+		return false // whatever the band, and without converting an array for it
+	}
 	if band > 0 {
 		// §3.5.1: "The deadband will also apply to array types. The entire
 		// array is returned if any array element exceeds the deadband
 		// threshold." Falling through to a plain equality comparison for
 		// arrays meant a deadbanded client got every single element change
 		// — the exact flood it had asked the server to suppress.
-		if changed, ok := arrayExceedsDeadband(prev.Value, next.Value, band); ok {
+		if changed, ok := arrayExceedsDeadband(prev, next, band); ok {
 			return changed
 		}
-		pf, pok := prev.Value.NumericAsFloat64()
-		nf, nok := next.Value.NumericAsFloat64()
+		pf, pok := prev.NumericAsFloat64()
+		nf, nok := next.NumericAsFloat64()
 		if pok && nok {
 			return scalarExceedsDeadband(pf, nf, band)
 		}
 	}
-	return !prev.Value.Equal(next.Value)
+	return true
 }
 
 // isFailure reports whether an outcome with code c is a failure of the item, so

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"reflect"
 	"slices"
 	"strconv"
 	"time"
@@ -290,13 +289,16 @@ func (v Value) IsValid() bool { return !v.typeName.IsZero() }
 // namespaces. The same content written with another prefix is therefore a
 // different value. What a prefix within text stands for is not compared: only
 // the vendor's type tells that it is one, and RawValue does not record it.
-func (v Value) Equal(other Value) bool {
+func (v Value) Equal(other Value) bool { return v.equal(&other) }
+
+// equal is Equal without copying the values, of which an array has many.
+func (v *Value) equal(other *Value) bool {
 	if v.kind != other.kind || v.typ != other.typ || v.isNil != other.isNil {
 		return false
 	}
 	switch v.kind {
 	case KindArray:
-		return v.array.equal(other.array)
+		return v.array.equal(&other.array)
 	case KindUnknown:
 		// The bytes mean the same only with the same namespaces for their
 		// prefixes. Namespaces has the bindings the content uses from
@@ -387,44 +389,118 @@ func numericAsFloat(a any) (float64, bool) {
 	}
 }
 
-// equal compares two Arrays. Element-wise comparison uses scalarEqual for
-// the time/bytes special cases; anyType arrays recurse through Value.Equal.
-func (a Array) equal(other Array) bool {
-	if a.elemType != other.elemType || a.Len() != other.Len() {
+// equal compares two Arrays. The same rules apply to the elements as to a value
+// of their type: times by time.Time.Equal, NaN equals NaN, and the elements of
+// an ArrayOfAnyType by Value.Equal.
+//
+// The subscription engine asks at every poll, for each item, and the elements
+// can be many. So nothing is copied, and nothing is looked at if both have the
+// same elements in memory, as if a backend returns a value it keeps.
+func (a *Array) equal(other *Array) bool {
+	n := a.Len()
+	if a.elemType != other.elemType || n != other.Len() {
 		return false
 	}
-	if a.elemType == TypeAnyType {
-		av, _ := a.Any()
-		bv, _ := other.Any()
-		for i := range av {
-			if !av[i].Equal(bv[i]) {
-				return false
-			}
-		}
+	if n == 0 || a.first() == other.first() {
 		return true
 	}
-	if a.elemType == TypeDateTime {
-		at, _ := a.DateTimes()
-		bt, _ := other.DateTimes()
-		for i := range at {
-			if !at[i].Equal(bt[i]) {
-				return false
-			}
-		}
-		return true
+	if f := valuecheck.Compared.Load(); f != nil {
+		(*f)(n)
 	}
-	// Not DeepEqual for the floating-point types: it follows IEEE 754, where
-	// NaN differs from itself, and an array with one failed analog input
-	// would never equal its next reading. Same rule as scalarEqual's.
 	switch av := a.data.(type) {
+	case []Value:
+		bv, ok := other.data.([]Value)
+		if !ok {
+			return false
+		}
+		for i := range av {
+			if !av[i].equal(&bv[i]) {
+				return false
+			}
+		}
+		return true
+	case []*string:
+		return equalElements(av, other.data, func(a, b *string) bool { return a == b || a != nil && b != nil && *a == *b })
+	case []time.Time:
+		return equalElements(av, other.data, time.Time.Equal)
 	case []float32:
-		bv, ok := other.data.([]float32)
-		return ok && slices.EqualFunc(av, bv, equalOrBothNaN)
+		return equalElements(av, other.data, equalOrBothNaN[float32])
 	case []float64:
-		bv, ok := other.data.([]float64)
-		return ok && slices.EqualFunc(av, bv, equalOrBothNaN)
+		return equalElements(av, other.data, equalOrBothNaN[float64])
+	case []string:
+		return sameElements(av, other.data)
+	case []Decimal:
+		return sameElements(av, other.data)
+	case []bool:
+		return sameElements(av, other.data)
+	case []int8:
+		return sameElements(av, other.data)
+	case []int16:
+		return sameElements(av, other.data)
+	case []uint16:
+		return sameElements(av, other.data)
+	case []int32:
+		return sameElements(av, other.data)
+	case []uint32:
+		return sameElements(av, other.data)
+	case []int64:
+		return sameElements(av, other.data)
+	case []uint64:
+		return sameElements(av, other.data)
 	}
-	return reflect.DeepEqual(a.data, other.data)
+	return false
+}
+
+func equalElements[E any](a []E, other any, equal func(a, b E) bool) bool {
+	b, ok := other.([]E)
+	return ok && slices.EqualFunc(a, b, equal)
+}
+
+func sameElements[E comparable](a []E, other any) bool {
+	b, ok := other.([]E)
+	return ok && slices.Equal(a, b)
+}
+
+// first returns a pointer to the first element, nil if there is none. Two arrays
+// for which it is the same have the same elements: a slice is made for one array
+// and is never cut (see checked.go).
+func (a *Array) first() any {
+	if a.Len() == 0 {
+		return nil
+	}
+	switch d := a.data.(type) {
+	case []int8:
+		return &d[0]
+	case []int16:
+		return &d[0]
+	case []uint16:
+		return &d[0]
+	case []int32:
+		return &d[0]
+	case []uint32:
+		return &d[0]
+	case []int64:
+		return &d[0]
+	case []uint64:
+		return &d[0]
+	case []float32:
+		return &d[0]
+	case []Decimal:
+		return &d[0]
+	case []float64:
+		return &d[0]
+	case []bool:
+		return &d[0]
+	case []string:
+		return &d[0]
+	case []*string:
+		return &d[0]
+	case []time.Time:
+		return &d[0]
+	case []Value:
+		return &d[0]
+	}
+	return nil
 }
 
 func equalOrBothNaN[F float32 | float64](a, b F) bool {
@@ -1264,76 +1340,48 @@ func (a Array) Any() ([]Value, error) {
 // NumericAsFloat64 is, which is inherent to comparing against a
 // percentage.
 func (a Array) NumericFloat64s() ([]float64, bool) {
-	out := make([]float64, a.Len())
-	for i := range out {
-		e, err := elementAt(a, i)
-		if err != nil {
-			return nil, false
-		}
-		f, ok := numericAnyAsFloat64(e)
-		if !ok {
-			return nil, false
-		}
-		out[i] = f
-	}
-	return out, true
-}
-
-// numericAnyAsFloat64 converts one stored numeric element to float64.
-func numericAnyAsFloat64(e any) (float64, bool) {
-	switch v := e.(type) {
-	case int8:
-		return float64(v), true
-	case int16:
-		return float64(v), true
-	case uint16:
-		return float64(v), true
-	case int32:
-		return float64(v), true
-	case uint32:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case uint64:
-		return float64(v), true
-	case float32:
-		return float64(v), true
-	case float64:
-		return v, true
-	case Decimal:
-		f, err := v.Float64()
-		return f, err == nil
-	default:
-		return 0, false
-	}
-}
-
-// elementAt returns element i of a, an array of numbers, for NumericFloat64s.
-func elementAt(a Array, i int) (any, error) {
 	switch d := a.data.(type) {
 	case []int8:
-		return d[i], nil
+		return asFloats(d), true
 	case []int16:
-		return d[i], nil
+		return asFloats(d), true
 	case []uint16:
-		return d[i], nil
+		return asFloats(d), true
 	case []int32:
-		return d[i], nil
+		return asFloats(d), true
 	case []uint32:
-		return d[i], nil
+		return asFloats(d), true
 	case []int64:
-		return d[i], nil
+		return asFloats(d), true
 	case []uint64:
-		return d[i], nil
+		return asFloats(d), true
 	case []float32:
-		return d[i], nil
-	case []Decimal:
-		return d[i], nil
+		return asFloats(d), true
 	case []float64:
-		return d[i], nil
-	default:
-		return nil, fmt.Errorf("xmlda: array: unsupported element storage type %T", a.data)
+		return asFloats(d), true
+	case []Decimal:
+		out := make([]float64, len(d))
+		for i, e := range d {
+			f, err := e.Float64()
+			if err != nil {
+				return nil, false
+			}
+			out[i] = f
+		}
+		return out, true
 	}
+	if a.Len() > 0 {
+		return nil, false
+	}
+	return []float64{}, true
+}
+
+func asFloats[E int8 | int16 | uint16 | int32 | uint32 | int64 | uint64 | float32 | float64](d []E) []float64 {
+	out := make([]float64, len(d))
+	for i, e := range d {
+		out[i] = float64(e)
+	}
+	return out
 }
 
 // NoTimezone is the location of a time.Time that came from an xsd:time or

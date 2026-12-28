@@ -1,4 +1,4 @@
-// Package valuecheck is what packages server and wire may do with an
+// Package valuecheck is what packages server, wire and subscription may do with an
 // xmlda.Value and an application may not: have the values of a reply checked
 // once, know how much work that is, read them without a copy, and make the values that only a request can
 // have. Package xmlda would otherwise have to export the means. A server built
@@ -27,6 +27,11 @@ var (
 	// if the value is. What goes over the wire can be large, and is only read.
 	// The caller must not change what it gets, nor hand it on.
 	SharedContent func(value any) any
+	// ElementsOf returns something to tell the elements of an array apart from
+	// those of others without looking at them: it is the same (==) for two
+	// values if they have the same slice in memory, and nil for a value that is
+	// no array, or an empty one.
+	ElementsOf func(value any) any
 	// SetRaw makes the value one of a type that package xmlda does not know,
 	// with the content raw, an xmlda.RawValue. The caller has to have verified
 	// that the content is well-formed, with its namespaces, and must not use
@@ -71,6 +76,10 @@ func CountSteps(n int) {
 		(*f)(n)
 	}
 }
+
+// Compared, if a test has set it, is told how many elements two arrays have that
+// are compared one by one.
+var Compared atomic.Pointer[func(n int)]
 
 // Measured, if a test has set it, is told how many bytes were encoded to find
 // out how much room an item takes in a reply.

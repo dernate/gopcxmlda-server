@@ -354,7 +354,7 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 			// next change measured from it (it.last), beginning with what
 			// the item has come to in the meantime.
 			it.last = *si.current
-			it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
+			it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, nil)
 		}
 	case it.released:
 		m.budget.release(int64(held))
@@ -485,6 +485,7 @@ func allClosed(callCtx context.Context, chans []<-chan struct{}) <-chan struct{}
 // the next poll.
 func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllItems bool) RefreshResult {
 	result := RefreshResult{InvalidHandles: invalid}
+	cmp := comparisons{}
 	for _, s := range subs {
 		if s.ctx.Err() != nil {
 			result.InvalidHandles = append(result.InvalidHandles, s.handle)
@@ -502,7 +503,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 			si := sendingItem{it: it, updates: it.buffer, overflowed: it.overflowed}
 			updates := it.buffer
 			if returnAllItems {
-				updates = it.withCurrent(pushed, m.clock.Now())
+				updates = it.withCurrent(pushed, m.clock.Now(), cmp)
 				if it.haveLast {
 					current := it.cached
 					si.current = &current
@@ -572,7 +573,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 //     come first. The newest of them normally IS the current value and is
 //     not repeated; it is followed by the current one only where the two
 //     differ, which is when a deadband suppressed the latest movement.
-func (it *itemState) withCurrent(pushed bool, now time.Time) []update {
+func (it *itemState) withCurrent(pushed bool, now time.Time, cmp comparisons) []update {
 	current := update{resultID: it.lastResultID, diagnosticInfo: it.lastDiagnosticInfo}
 	// An item currently in an abnormal condition reports that condition,
 	// not its stale last value dressed up as current. isFailure, not
@@ -591,7 +592,7 @@ func (it *itemState) withCurrent(pushed bool, now time.Time) []update {
 	}
 	newest := it.buffer[len(it.buffer)-1]
 	if newest.resultID == current.resultID && newest.haveSample == current.haveSample &&
-		(!newest.haveSample || !sampleChanged(newest.sample, current.sample, 0)) {
+		(!newest.haveSample || !cmp.sampleChanged(newest.sample, current.sample, 0)) {
 		return it.buffer
 	}
 	return append(it.buffer[:len(it.buffer):len(it.buffer)], current)

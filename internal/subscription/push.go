@@ -262,11 +262,12 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 // it does not know about.
 func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
 	changed := false
+	cmp := comparisons{}
 	for i, res := range results {
 		if seen[items[i].ref] || isFailure(res.ResultID) || !items[i].expectRead(res.Value) {
 			continue
 		}
-		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
+		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp) {
 			changed = true
 		}
 	}
@@ -350,13 +351,14 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 			"resultID", resultID.Local, "error", cause)
 	}
 	changed := false
+	cmp := comparisons{}
 	for _, it := range its {
 		sample, ok := it.admitEvent(ev.Sample, isFailure(resultID))
 		if !ok {
 			dropped = true
 			continue
 		}
-		if applyUpdateMetered(it, sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics) {
+		if applyUpdateMetered(it, sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp) {
 			changed = true
 		}
 	}

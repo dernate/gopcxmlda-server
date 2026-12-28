@@ -53,7 +53,7 @@ var mayImport = map[string][]string{
 	"internal/repeated":     {},
 	"internal/schemacheck":  {"internal/capture"},
 	"internal/soap":         {},
-	"internal/subscription": {"backend", "clock", "telemetry", "xmlda", "internal/quality", "internal/repeated"},
+	"internal/subscription": {"backend", "clock", "telemetry", "xmlda", "internal/quality", "internal/repeated", "internal/valuecheck"},
 	"internal/valuecheck":   {},
 	"internal/wire":         {"xmlda", "internal/element", "internal/lexical", "internal/valuecheck"},
 
@@ -538,6 +538,7 @@ func TestAPI_NobodyMakesVendorContent(t *testing.T) {
 		"AllowLongNamespace": {"internal/wire"},
 		"RawText":            {"internal/wire", "xmlda/encodable.go"},
 		"SharedContent":      {"internal/wire", "server/limits.go"},
+		"ElementsOf":         {"internal/subscription"},
 	}
 	used := map[string]bool{}
 	for name, file := range sources(t) {
