@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 	"unique"
 
-	"github.com/dernate/gopcxmlda-server/soap"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 

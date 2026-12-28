@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/dernate/gopcxmlda-server/soap"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/subscription"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )

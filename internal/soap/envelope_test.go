@@ -161,7 +161,7 @@ func TestBody_MarshalNilPointerContent_Errors(t *testing.T) {
 
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "testdata", "faults", name))
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "faults", name))
 	if err != nil {
 		t.Fatalf("reading fixture %s: %v", name, err)
 	}

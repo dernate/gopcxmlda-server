@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dernate/gopcxmlda-server/soap"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 )
 
 func readTestdata(t *testing.T, parts ...string) []byte {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dernate/gopcxmlda-server/soap"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 )
 
 // TestSOAP12_RepliesAreTheSameInItsEnvelope: only the envelope depends on the

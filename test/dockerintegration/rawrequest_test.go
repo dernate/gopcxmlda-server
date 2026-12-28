@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dernate/gopcxmlda-server/soap"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 

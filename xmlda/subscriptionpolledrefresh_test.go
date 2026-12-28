@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dernate/gopcxmlda-server/soap"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 )
 
 func TestSubscriptionPolledRefreshRequest_RoundTrip(t *testing.T) {
