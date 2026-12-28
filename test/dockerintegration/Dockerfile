@@ -7,7 +7,10 @@
 #
 # testcontainers-go (see docker_test.go) does this automatically.
 
-FROM golang:1.26-alpine AS builder
+# The Go release line, which CI sets to that of the job.
+ARG GO_VERSION=1.26
+FROM golang:${GO_VERSION}-alpine AS builder
+RUN go version
 WORKDIR /src
 COPY . .
 WORKDIR /src/test/dockerintegration
