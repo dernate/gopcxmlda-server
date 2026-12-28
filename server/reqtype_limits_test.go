@@ -202,8 +202,9 @@ func TestTypesOfValues(t *testing.T) {
 		// The last ones are of XML Schema 1.1, which came after the protocol.
 		{xsd, false, names{"nosuch": "1", "Int": "1", "ArrayOfInt": "", "OPCQuality": "", "Integer": "1", "hexbinary": "01",
 			"dateTimeStamp": "2026-01-01T00:00:00Z", "dayTimeDuration": "PT1S", "yearMonthDuration": "P1Y", "anyAtomicType": "1"}},
-		// Defined, but no message can have a valid value of them.
-		{xsd, false, names{"NOTATION": "t:a", "ENTITY": "a", "ENTITIES": "a b"}},
+		// Defined, but no message can have a valid value of them, or it depends
+		// on the rest of the message whether it is one.
+		{xsd, false, names{"NOTATION": "t:a", "ENTITY": "a", "ENTITIES": "a b", "ID": "a", "IDREF": "a", "IDREFS": "a b"}},
 		{opc, false, names{"nosuch": "1", "int": "1", "ArrayOfUnsignedByte": array("unsignedByte", "1"), "ArrayOfDuration": "", "ItemValue": ""}},
 	} {
 		want := xmlda.ErrBadType
@@ -268,10 +269,11 @@ func TestTypesOfValues(t *testing.T) {
 }
 
 // otherBuiltInTypes are the built-in types of XML Schema that the table in
-// §2.7.1 does not have, each with a literal of it.
+// §2.7.1 does not have, each with a literal of it, as far as there are values
+// of them.
 var otherBuiltInTypes = map[string]string{
 	"anySimpleType": "1", "gYearMonth": "2026-01", "gYear": "2026", "gMonthDay": "--01-01", "gDay": "---01", "gMonth": "--01",
 	"hexBinary": "01", "anyURI": "urn:a", "normalizedString": " a  b ", "token": "a", "language": "de",
-	"NMTOKEN": "a", "NMTOKENS": "a b", "Name": "a", "NCName": "a", "ID": "a", "IDREF": "a", "IDREFS": "a b",
+	"NMTOKEN": "a", "NMTOKENS": "a b", "Name": "a", "NCName": "a",
 	"integer": "123456789012345678901234567890", "nonPositiveInteger": "-1", "negativeInteger": "-1", "nonNegativeInteger": "1", "positiveInteger": "+01",
 }

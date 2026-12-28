@@ -14,26 +14,39 @@ import (
 // primitive and then the derived ones here, and the two they all come from. The
 // protocol does not ask for them, but "Servers may support values of a type
 // other than those specified above" (§2.7.1, p.24): they are passed through as
-// they are, like those of a vendor (KindUnknown, ADR-003).
+// they are, like those of a vendor (KindUnknown, ADR-003), if they are literals
+// of their type, which the function reports. An anyType has no literals: it can
+// have any content.
 //
 // ENTITY, ENTITIES and NOTATION are not among them, as no message can have a
 // valid value of one: an entity has to be declared in a document type
 // declaration, which SOAP does not allow, and NOTATION can only be used through
 // a type derived from it (XML Schema Part 2, §3.2.19).
-var otherBuiltInTypes = map[string]bool{
-	"anyType": true, "anySimpleType": true,
+//
+// Nor are ID, IDREF and IDREFS. Whether a value of one is valid depends on the
+// rest of the document: an ID must be the only one of its name, and an IDREF
+// must refer to one (XML Schema Part 1, §3.3.4, cvc-id). The value of one item
+// cannot know what else is in a response.
+var otherBuiltInTypes = map[string]func(literal string) bool{
+	"anyType": nil, "anySimpleType": isAnyText,
 
-	"gYearMonth": true, "gYear": true, "gMonthDay": true, "gDay": true, "gMonth": true,
-	"hexBinary": true, "anyURI": true,
+	"gYearMonth": isGYearMonth, "gYear": isGYear, "gMonthDay": isGMonthDay, "gDay": isGDay, "gMonth": isGMonth,
+	"hexBinary": isHexBinary, "anyURI": isAnyURI,
 
-	"normalizedString": true, "token": true, "language": true, "NMTOKEN": true, "NMTOKENS": true,
-	"Name": true, "NCName": true, "ID": true, "IDREF": true, "IDREFS": true,
-	"integer": true, "nonPositiveInteger": true, "negativeInteger": true, "nonNegativeInteger": true, "positiveInteger": true,
+	"normalizedString": isAnyText, "token": isAnyText, "language": isLanguage,
+	"NMTOKEN": isNMTOKENLiteral, "NMTOKENS": isNMTOKENSLiteral, "Name": isNameLiteral, "NCName": isNCNameLiteral,
+	"integer": isIntegerLiteral, "nonPositiveInteger": isNonPositiveInteger, "negativeInteger": isNegativeInteger,
+	"nonNegativeInteger": isNonNegativeInteger, "positiveInteger": isPositiveInteger,
 }
 
 // CheckEncodable reports whether v can be put on the wire, and if not,
 // why. A Value that passes is guaranteed to marshal, into content that is
-// valid for the type it declares.
+// valid for the type it declares, if that is a type of OPC XML-DA or one built
+// into XML Schema. Two kinds of content are passed through without a look at
+// whether they are valid: that of a vendor's type, which only the vendor's
+// schema can tell, and that of an xsd:anyType, in which everything is allowed
+// but an element whose own type, from its xsi:type or because it is one of
+// the protocol's, does not have its content.
 //
 // Most constructors cannot go wrong, but some take what only the caller
 // can get right: NewString (see ValidText), NewDuration, NewDecimalValue (Decimal is a string type
@@ -59,8 +72,14 @@ func (v Value) CheckEncodable() error {
 		case Namespace:
 			return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", v.typeName.Local)
 		case XSDNamespace:
-			if !otherBuiltInTypes[v.typeName.Local] {
-				return fmt.Errorf("xmlda: XML Schema has no type %s", v.typeName.Local)
+			isLiteral, ok := otherBuiltInTypes[v.typeName.Local]
+			if !ok {
+				return fmt.Errorf("xmlda: XML Schema has no type %s for values", v.typeName.Local)
+			}
+			if isLiteral != nil && !v.isNil {
+				if text, ok := simpleContent(v.raw.InnerXML); !ok || !isLiteral(text) {
+					return fmt.Errorf("xmlda: the value is not a possible %s", v.typeName)
+				}
 			}
 		}
 	}
