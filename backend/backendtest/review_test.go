@@ -435,3 +435,10 @@ func TestSuite_CatchesASuccessWithoutAValue(t *testing.T) {
 		"property with S_ code and no value",
 	)
 }
+
+// TestSuite_CatchesAPageWithoutEnd - a client would ask for ever.
+func TestSuite_CatchesAPageWithoutEnd(t *testing.T) {
+	catches(t,
+		"the same page for ever",
+	)
+}

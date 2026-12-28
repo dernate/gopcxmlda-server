@@ -244,6 +244,8 @@ func testBrowseLimit(t *testing.T, f Fixture) {
 	const maxPages = 1000
 	pages := func(level backend.ItemRef, limit int) (names []string, complete bool) {
 		req := backend.BrowseRequest{Ref: level, Filter: xmlda.BrowseFilterAll, MaxElementsReturned: limit}
+		// The page that came with each continuation point.
+		seen := map[string][]string{}
 		for range maxPages {
 			res, err := f.Backend.Browser.Browse(context.Background(), req)
 			if err != nil {
@@ -255,6 +257,7 @@ func testBrowseLimit(t *testing.T, f Fixture) {
 					"which the client then cannot get", len(res.Elements), limit)
 				return nil, false
 			}
+			first := len(names)
 			for _, el := range res.Elements {
 				name := el.Name
 				if el.Ref != nil {
@@ -265,6 +268,15 @@ func testBrowseLimit(t *testing.T, f Fixture) {
 			if res.ContinuationPoint == "" {
 				return names, !res.MoreElements
 			}
+			// A backend may keep its place itself, and hand out the same
+			// continuation point again, but then not for the same page.
+			page, ok := seen[res.ContinuationPoint]
+			if ok && slices.Equal(page, names[first:]) {
+				t.Errorf("Browse of %+v with MaxElementsReturned %d gives the same page %q and the same continuation "+
+					"point %q again; a client would follow it for ever", level, limit, page, res.ContinuationPoint)
+				return nil, false
+			}
+			seen[res.ContinuationPoint] = slices.Clone(names[first:])
 			req.ContinuationPoint = res.ContinuationPoint
 		}
 		return names, false
@@ -273,6 +285,8 @@ func testBrowseLimit(t *testing.T, f Fixture) {
 		all, allComplete := pages(level, 0)
 		one, oneComplete := pages(level, 1)
 		if !allComplete || !oneComplete {
+			t.Logf("NOTE: the pages of %+v do not end after %d, or there is no continuation point for the rest; "+
+				"they are not compared with the level in one piece", level, maxPages)
 			continue
 		}
 		slices.Sort(all)

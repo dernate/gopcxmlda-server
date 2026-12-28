@@ -1074,7 +1074,7 @@ func testBrowsePropertiesByName(t *testing.T, f Fixture) {
 	}
 	level, ok := levelOf(f, f.ReadableItem)
 	if !ok {
-		t.Skipf("Fixture.ReadableItem was not found in the first %d levels", maxBrowsedLevels)
+		t.Skipf("Fixture.ReadableItem was not found in the first page of the first %d levels", maxBrowsedLevels)
 	}
 	browse := func(req backend.BrowseRequest) []backend.Property {
 		t.Helper()
