@@ -223,6 +223,11 @@ func (f *Fault) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 
 // readText decodes start's character-data content (no children expected),
 // trimmed of surrounding whitespace.
+//
+// For faultstring and Reason/Text, which are xsd:string, this gives up white
+// space that belongs to the value, for the sake of peers that indent the text
+// onto lines of its own (testdata/faults/fault_soap11_xml_syntax_error). The
+// server reads no fault's text; MarshalXML writes it as it is.
 func readText(d *xml.Decoder, start xml.StartElement) (string, error) {
 	var holder struct {
 		Text string `xml:",chardata"`

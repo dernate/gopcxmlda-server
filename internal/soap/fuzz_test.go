@@ -10,7 +10,8 @@ import (
 
 // FuzzEnvelope: the envelope of an arbitrary document is refused or read. A
 // Fault read from it, written and read again, has the same code, text and
-// detail.
+// detail. The text is an xsd:string, so what is written has it with all its
+// white space; reading takes that at both ends off (see readText).
 func FuzzEnvelope(f *testing.F) {
 	for _, dir := range []string{"requests", "responses", "faults", "golden"} {
 		files, err := filepath.Glob(filepath.Join("../../testdata", dir, "*.xml"))
@@ -69,13 +70,33 @@ func FuzzEnvelope(f *testing.F) {
 					t.Fatalf("the written Fault is not read: %v\n%s", err, out)
 				}
 				got := back.Body.Fault
-				if got.Text != in.Text || got.Detail != in.Detail || !sameCode(v, in, got.Code) {
+				if wrote := writtenFaultText(t, v, out); wrote != in.Text {
+					t.Errorf("%v: the text %q is written as %q\n%s", v, in.Text, wrote, out)
+				}
+				if got.Text != strings.TrimSpace(in.Text) || got.Detail != in.Detail || !sameCode(v, in, got.Code) {
 					t.Errorf("%v: wrote code %+v, text %q, detail %q; read %+v, %q, %q\n%s",
 						v, in.Code, in.Text, in.Detail, got.Code, got.Text, got.Detail, out)
 				}
 			}
 		}
 	})
+}
+
+// writtenFaultText returns the character data of the faultstring, or in SOAP
+// 1.2 of the Reason's Text, as it is: not through the reader of this package.
+func writtenFaultText(t *testing.T, v Version, doc []byte) string {
+	t.Helper()
+	var env struct {
+		Text11 string `xml:"Body>Fault>faultstring"`
+		Text12 string `xml:"Body>Fault>Reason>Text"`
+	}
+	if err := xml.Unmarshal(doc, &env); err != nil {
+		t.Fatalf("the written Fault is not XML: %v\n%s", err, doc)
+	}
+	if v == Version12 {
+		return env.Text12
+	}
+	return env.Text11
 }
 
 // sameCode reports whether read is the code of in, written as version v.
