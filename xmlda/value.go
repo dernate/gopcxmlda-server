@@ -234,8 +234,8 @@ type Value struct {
 	// longNamespaceOK says that v was decoded with a namespace name of more
 	// than 1024 bytes (wire.DefaultMaxNamespaceLength), as its type or in its
 	// content. It is possible text then: encoding/xml refuses characters that
-	// XML does not have, also as references. Nor is it anything but a URI, if it
-	// is that of a QName value; see prefixBinding.noURI in package wire. All
+	// XML does not have, also as references. Nor is it anything but a URI; see
+	// prefixBinding.noURI in package wire. All
 	// values of a request can share one name of megabytes, and reading it for
 	// each of them took minutes.
 	longNamespaceOK bool

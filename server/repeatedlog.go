@@ -56,9 +56,9 @@ const impossibleCode = "the server's result code for the item cannot be represen
 // told otherwise would write it again, or not cancel the subscription. That is
 // logged, and replaced says so.
 //
-// A namespace with U+FFFD in it is none that a strict parser accepts, and a name
-// with a blank no xs:QName, and either costs all the other items their reply
-// too. In the name U+FFFD is possible, so there it is as in logAlteredText.
+// A strict parser does not accept a namespace that is no URI, and a name with a
+// blank is no xs:QName, and either costs all the other items their reply too.
+// That is so for a namespace with U+FFFD or a } as well. In the name U+FFFD is possible, so there it is as in logAlteredText.
 //
 // field and subject are those of logAlteredText.
 func (h *Handler) sendableCode(field, subject string, code xmlda.ErrorCode) (sendable xmlda.ErrorCode, replaced bool) {
@@ -69,10 +69,10 @@ func (h *Handler) sendableCode(field, subject string, code xmlda.ErrorCode) (sen
 		h.logAlteredText(field, subject, code.Local)
 		return code, false
 	}
-	problem := "a result code of the backend is not possible in XML; reporting E_FAIL instead"
+	problem := "a result code of the backend has a name that is not possible in XML, or a namespace that is not a URI; reporting E_FAIL instead"
 	sendable = xmlda.ErrFail
 	if code.IsSuccess() {
-		problem = "a result code of the backend is not possible in XML; reporting success without a code"
+		problem = "a result code of the backend has a name that is not possible in XML, or a namespace that is not a URI; reporting success without a code"
 		sendable = xmlda.ErrorCode{}
 	}
 	h.logItemProblem(h.log.Error, "code: "+field, subject, problem, "field", field, "of", quotedName(subject),
@@ -98,8 +98,8 @@ func isPossibleCode(code xmlda.ErrorCode) bool {
 	}, code.Local)
 	// The namespace of xml: is one that no other prefix may be bound to, as a
 	// fault does (Namespaces in XML 1.0 §3), and it defines no code.
-	return xmlda.ValidText(code.Space) && code.Space != "http://www.w3.org/2000/xmlns/" && code.Space != "http://www.w3.org/XML/1998/namespace" &&
-		xmlda.NewQNameValue(xmlda.QName{Local: sent}).CheckEncodable() == nil
+	return code.Space != "http://www.w3.org/XML/1998/namespace" &&
+		xmlda.NewQNameValue(xmlda.QName{Space: code.Space, Local: sent}).CheckEncodable() == nil
 }
 
 // logDoubtfulCharset tells the operator about a client whose Content-Type

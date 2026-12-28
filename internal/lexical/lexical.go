@@ -439,6 +439,12 @@ func IsAnyURI(s string) bool {
 	return !strings.ContainsAny(path, "[]")
 }
 
+// IsNamespaceURI reports whether s can be the name of a namespace that every
+// client can read: a URI reference (Namespaces in XML 1.0 §2.3), and neither with a
+// }, at which Python's ElementTree ends the namespace of a name, so that it
+// refuses the document, nor with U+FFFD, which stands for what was no text.
+func IsNamespaceURI(s string) bool { return !strings.ContainsAny(s, "}\uFFFD") && IsAnyURI(s) }
+
 // IsNCName reports whether s is a name without colon, which is what each
 // half of a qualified name has to be (Namespaces in XML 1.0 §4; the
 // character classes are those of XML 1.0, fifth edition, §2.3).

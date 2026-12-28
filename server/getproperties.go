@@ -225,10 +225,8 @@ func (h *Handler) hasPropertyName(p backend.Property) bool {
 		problem = "it has neither the ID of a standard property nor a Name"
 	case name.Space == "":
 		problem = "Namespace is not set, which has to be a URI of the vendor's"
-	case xmlda.NewQNameValue(xmlda.QName{Local: name.Local}).CheckEncodable() != nil,
-		!xmlda.ValidText(name.Space), name.Space == "http://www.w3.org/2000/xmlns/":
-		// A Namespace that is no URI is sent as it is.
-		problem = "Name or Namespace is not possible in XML"
+	case xmlda.NewQNameValue(name).CheckEncodable() != nil:
+		problem = "Name or Namespace is not possible in XML, or Namespace is not a URI"
 	default:
 		return true
 	}

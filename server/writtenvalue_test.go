@@ -255,9 +255,11 @@ func TestQNameValue_NamespaceIsAURI(t *testing.T) {
 		t.Errorf("a backend's value: %+v, want E_FAIL and no value", it)
 	}
 
-	// The names of properties and result codes are left as they are.
-	if p := (backend.Property{Namespace: "%zz", Name: "p"}); !h.hasPropertyName(p) {
-		t.Errorf("the property %s would be left out", p.QName())
+	for uri, ok := range map[string]bool{"%zz": false, "urn:a}b": false, "urn:\uFFFD": false, "urn:bad\x01": false, "http://www.w3.org/2000/xmlns/": false,
+		"urn:v": true, "a b": true, "urn:größe": true, "../rel": true, "{x": true} {
+		if p := (backend.Property{Namespace: uri, Name: "p"}); h.hasPropertyName(p) != ok {
+			t.Errorf("the property %s: sent %v, want %v", p.QName(), !ok, ok)
+		}
 	}
 }
 

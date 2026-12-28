@@ -823,6 +823,10 @@ func (v *ValueElement) decodeElement(d *xml.Decoder, start xml.StartElement, dep
 		return false, err
 	}
 
+	if len(tn.Space) > DefaultMaxNamespaceLength && namesNoURI(d, start.Attr, lexical.Collapse(rawType)) {
+		return false, fmt.Errorf("xmlda: the type %s: %s", tn, lexical.NoNamespaceURI)
+	}
+
 	// A nil value of the type says what values of it are.
 	empty := xmlda.NewNil(tn)
 	if isNil {
@@ -1075,10 +1079,10 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]xmlda.Value, error) {
 
 // documentPrefix resolves prefix against the declarations in scope at d's
 // position in the document registered for it, if there is one.
-func documentPrefix(d *xml.Decoder, prefix string) (string, bool) {
+func documentPrefix(d *xml.Decoder, prefix string) prefixBinding {
 	v, ok := decoderScopes.Load(d)
 	if !ok {
-		return "", false
+		return prefixBinding{}
 	}
-	return v.(*prefixScope).table.lookup(prefix, d.InputOffset())
+	return v.(*prefixScope).table.bindingAt(prefix, d.InputOffset())
 }

@@ -487,7 +487,7 @@ func isLongNoURI(uri string) bool {
 		return false
 	}
 	valuecheck.CountSteps(len(uri))
-	return !lexical.IsAnyURI(uri)
+	return !lexical.IsNamespaceURI(uri)
 }
 
 // namesNoURI reports whether the prefix of raw, which resolveQNameIn has

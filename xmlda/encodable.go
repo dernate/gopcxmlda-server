@@ -83,6 +83,10 @@ func (v Value) CheckEncodable() error {
 					return fmt.Errorf("xmlda: the value is not a possible %s", v.typeName)
 				}
 			}
+		default:
+			if !v.longNamespaceOK && !lexical.IsNamespaceURI(v.typeName.Space) {
+				return fmt.Errorf("xmlda: %s is not a possible name of a type: %s", v.typeName, lexical.NoNamespaceURI)
+			}
 		}
 	}
 	if v.isNil {
@@ -96,7 +100,7 @@ func (v Value) CheckEncodable() error {
 			switch {
 			case !lexical.IsNCName(qn.Local) || !v.possibleNamespace(qn.Space):
 				reason = "it is not a qualified name"
-			case !v.longNamespaceOK && !lexical.IsAnyURI(qn.Space):
+			case !v.longNamespaceOK && !lexical.IsNamespaceURI(qn.Space):
 				reason = lexical.NoNamespaceURI
 			}
 			break

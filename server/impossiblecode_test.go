@@ -92,6 +92,10 @@ func TestImpossibleCode_IsReplaced(t *testing.T) {
 		"namespace that is not UTF-8":        {Space: "urn:K\xF6ln", Local: "E_V"},
 		"reserved namespace":                 {Space: "http://www.w3.org/2000/xmlns/", Local: "E_V"},
 		"namespace of the prefix xml":        {Space: "http://www.w3.org/XML/1998/namespace", Local: "E_V"},
+		"namespace that is no URI":           {Space: "%zz", Local: "E_V"},
+		"brace in the namespace":             {Space: "urn:a}b", Local: "E_V"},
+		"U+FFFD in the namespace":            {Space: "urn:K\uFFFDln", Local: "E_V"},
+		"success in no URI":                  {Space: "a#b#c", Local: "S_V"},
 		"blank in the name":                  {Space: "urn:v", Local: "E_V V"},
 		"blank and control character":        {Space: "urn:v", Local: "E_V \x01"},
 		"no name":                            {Space: "urn:v"},
@@ -302,7 +306,7 @@ func TestCode_WithAReplacementCharacterInItsName(t *testing.T) {
 // TestImpossibleCode_InAFault: the same for a code that is for the whole
 // operation, from the backend or from Config.RequiresFault.
 func TestImpossibleCode_InAFault(t *testing.T) {
-	for _, space := range []string{"urn:bad\x01", "http://www.w3.org/2000/xmlns/", "http://www.w3.org/XML/1998/namespace"} {
+	for _, space := range []string{"urn:bad\x01", "http://www.w3.org/2000/xmlns/", "http://www.w3.org/XML/1998/namespace", "%zz", "urn:a}b", "urn:\uFFFD"} {
 		testImpossibleFault(t, xmlda.ErrorCode{QName: xmlda.QName{Space: space, Local: "E_V"}})
 	}
 }
