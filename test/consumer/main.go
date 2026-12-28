@@ -1,5 +1,5 @@
-// Command consumer is the program of docs/getting-started.md. See go.mod for
-// why it is here.
+// Command consumer is a minimal server like the one in
+// docs/getting-started.md. See go.mod for why it is here.
 package main
 
 import (
@@ -42,10 +42,8 @@ func (b *myBackend) Read(ctx context.Context, items []backend.ReadRequestItem) (
 }
 
 func main() {
-	be := backend.Backend{
-		Status: &myBackend{start: time.Now()},
-		Reader: &myBackend{start: time.Now()}, // same value in practice; split here only for illustration
-	}
+	b := &myBackend{start: time.Now()}
+	be := backend.Backend{Status: b, Reader: b}
 
 	srv, err := server.NewServer(":8080", server.Deps{Backend: be}, server.Config{})
 	if err != nil {

@@ -234,6 +234,11 @@ type Reader interface {
 // xmlda.ErrNotSupported (REQ-WRITE-003). Partial application (e.g. value
 // written, quality silently dropped) is a specification violation.
 //
+// The server passes Value on as the client sent it, whatever Quality says.
+// With a quality other than Good the specification expects the value to be a
+// default of the client's, such as 0 or an empty string, that "will be ignored
+// by the server" (§3.4.1, p.52): ignoring it is the backend's part.
+//
 // The backend may keep or change it, and what Quality and Timestamp point to.
 type WriteRequestItem struct {
 	Ref ItemRef
@@ -429,7 +434,14 @@ type WatchRequest struct {
 	// SamplingRateReviser had its say: no more than one change per interval
 	// is of interest, and "the client should only expect values at the
 	// negotiated SamplingRate" (§2.5.3, p.16). It is never zero. Keeping to
-	// it is up to the backend: the server passes on every event it gets.
+	// it is up to the backend: the server does not thin events to the rate.
+	// It treats what an event says as it does what a poll read: it reports
+	// nothing that changes neither the result code, the quality nor, beyond
+	// the Deadband, the value; of an item without EnableBuffering the client
+	// gets the latest change at its next refresh, of one with it every
+	// change that the server's buffer limits leave room for. An event whose
+	// sample is older than a read the server has made of the item is dropped
+	// until the events have caught up.
 	RequestedSamplingRate time.Duration
 	// Deadband is 0-100, in percent of the item's engineering unit range,
 	// and meaningful only for numbers and arrays of them. The server applies
