@@ -11,7 +11,7 @@
 // succeeds and the item does not get it. Only a NOTE says that the item was
 // not restored, if it refuses the value, could not be read or had none. It
 // cannot be verified for an item whose value changes by itself, nor for a
-// device that applies a write more than a second after it accepted it, and
+// device that applies a write more than four seconds after it accepted it, and
 // nothing is restored if the test process is killed. Run it against a test
 // instance, or against items reserved for it, NEVER against the setpoints of a
 // live plant. Give WritableItem a value that can be written before the suite
