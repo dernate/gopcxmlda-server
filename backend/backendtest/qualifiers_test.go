@@ -100,6 +100,9 @@ func TestSuite_QualifiersOfAWrite(t *testing.T) {
 	for _, how := range []string{
 		"clamps the placeholder and stores it",
 		"drops a quality that is not good",
+		"refuses a timestamp alone",
+		"refuses a quality alone",
+		"refuses the two together",
 	} {
 		if !runSuite(t, func() Fixture { return qualifiedFixture(how, nil) }) {
 			t.Errorf("the suite accepted a backend that %s", how)

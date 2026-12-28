@@ -24,7 +24,7 @@
 // type that the property dataType names, and a bad quality for a value that is
 // missing; property values only next to no code or an S_ code, and a value
 // next to every S_ code; Value, Quality and Timestamp written all or not at
-// all; the value left as it is by a write
+// all, by an item that takes any of them; the value left as it is by a write
 // whose quality is not good; an item's type unchanged by a write, and nothing
 // changed by a write that is refused; Browse elements as the filter asks for them, no more than
 // asked for, and a continuation cursor treated as untrusted input;
@@ -69,7 +69,7 @@
 // event, or twice the rate that a SamplingRateReviser gives, up to 30 seconds.
 // A backend that looks for changes less often says so with that interface.
 //
-// A run takes a while, which is no sign that it hangs. About ten checks write
+// A run takes a while, which is no sign that it hangs. About eleven checks write
 // to WritableItem, and each then takes about a second to see that the item
 // keeps the value it is given back; 5 to 6 seconds if its value changes by
 // itself. With many calls of Run, one for each writable item, or a slow device,
@@ -190,6 +190,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"WriteResultShape", testWriteResultShape, false},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity, false},
 		{"WriteBadQualityKeepsTheValue", testWriteBadQuality, false},
+		{"WriteQualityAndTimestampAlike", testWriteQualifiers, false},
 		{"WriteInAnyLocale", testWriteInAnyLocale, false},
 		{"WriteUnknownItemIsPerItem", testWriteUnknownItem, false},
 		{"WriteKeepsTheItemsType", testWriteKeepsType, false},

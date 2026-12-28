@@ -2,6 +2,7 @@ package backendtest
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,4 +109,48 @@ func placeholder(write, had xmlda.Value) (xmlda.Value, bool) {
 		}
 	}
 	return xmlda.Value{}, false
+}
+
+// testWriteQualifiers checks that an item takes a quality, a timestamp and
+// both, or none of them: "The servers must either support writing none of
+// these qualifying attributes, or they must support writing all on a per item
+// basis" (§3.4.1, p.52). Only E_NOTSUPPORTED says that it does not.
+func testWriteQualifiers(t *testing.T, f Fixture) {
+	if f.Backend.Writer == nil {
+		t.Skip("Backend has no Writer")
+	}
+	if f.WritableItem == (backend.ItemRef{}) || !f.WriteValue.IsValid() {
+		t.Skip("Fixture.WritableItem/WriteValue not set")
+	}
+	q := xmlda.NewGoodQuality()
+	ts := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	restore := restoreAfter(t, f)
+	var written []backend.WriteRequestItem
+	defer func() { restore(written) }()
+	var taken, refused []string
+	for _, w := range []struct {
+		name string
+		item backend.WriteRequestItem
+	}{
+		{"a quality", backend.WriteRequestItem{Ref: f.WritableItem, Value: f.WriteValue, Quality: &q}},
+		{"a timestamp", backend.WriteRequestItem{Ref: f.WritableItem, Value: f.WriteValue, Timestamp: &ts}},
+		{"both", backend.WriteRequestItem{Ref: f.WritableItem, Value: f.WriteValue, Quality: &q, Timestamp: &ts}},
+	} {
+		got, err := f.Backend.Writer.Write(context.Background(), []backend.WriteRequestItem{w.item})
+		switch {
+		case err != nil:
+			t.Fatalf("Write with %s returned a whole-operation error: %v", w.name, err)
+		case len(got) != 1:
+			t.Fatalf("Write returned %d results for 1 item", len(got))
+		case got[0].ResultID == xmlda.ErrNotSupported:
+			refused = append(refused, w.name)
+		case usable(got[0].ResultID):
+			taken = append(taken, w.name)
+			written = append(written, w.item)
+		}
+	}
+	if len(taken) > 0 && len(refused) > 0 {
+		t.Errorf("a Write with %s is accepted, one with %s is E_NOTSUPPORTED. An item takes a quality, a timestamp "+
+			"and both, or none of them (§3.4.1, p.52).", strings.Join(taken, " or "), strings.Join(refused, " or "))
+	}
 }

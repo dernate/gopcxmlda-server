@@ -235,7 +235,8 @@ type Reader interface {
 // Timestamp are non-nil, apply all that are given together with the value, or
 // reject the whole item with xmlda.ErrNotSupported (REQ-WRITE-003). Partial
 // application (e.g. value written, quality silently dropped) is a
-// specification violation.
+// specification violation. Support both of them for an item or neither: an item
+// that takes a quality takes a timestamp, and both at once.
 //
 // Ignore Value if Quality is not good (Quality != nil && !Quality.IsGood()).
 // Set the quality, and the timestamp if one is given, and leave the item's value
