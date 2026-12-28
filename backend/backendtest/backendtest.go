@@ -5,12 +5,17 @@
 //
 // WARNING: the suite WRITES to the item that Fixture.WritableItem names: the
 // value of Fixture.WriteValue, also with a quality and a timestamp, and a
-// value of the WRONG TYPE. After each check it writes back the value that the
-// item had before, and the quality as far as the backend lets it, reads the
-// item, and fails if it does not have that value again. Nothing is restored of
-// an item that cannot be read or had no value, or if the test process is
-// killed, and an item whose value moves by itself cannot be verified. Run it against a test instance, or against items
-// reserved for it, NEVER against the setpoints of a live plant.
+// value of the WRONG TYPE. After a check that wrote, it writes back the value
+// that the item had before, and the quality as far as the backend lets it, and
+// reads the item until the value stays. It fails if the Write of that value
+// succeeds and the item does not get it. Only a NOTE says that the item was
+// not restored, if it refuses the value, could not be read or had none. It
+// cannot be verified for an item whose value changes by itself, nor for a
+// device that applies a write more than a second after it accepted it, and
+// nothing is restored if the test process is killed. Run it against a test
+// instance, or against items reserved for it, NEVER against the setpoints of a
+// live plant. Give WritableItem a value that can be written before the suite
+// runs.
 //
 // A backend has to keep rules that the interfaces cannot express: results of
 // the same length and order as the request; a whole-operation error only for
@@ -20,8 +25,8 @@
 // missing; property values only next to no code or an S_ code, and a value
 // next to every S_ code; Value, Quality and Timestamp written all or not at
 // all, an item's type unchanged by a write, and nothing changed by a write
-// that is refused; Browse elements with a name, as the filter asks for them, no
-// more than asked for, and a continuation cursor treated as untrusted input;
+// that is refused; Browse elements as the filter asks for them, no more than
+// asked for, and a continuation cursor treated as untrusted input;
 // every call returning, also once its context is done; changes of watched
 // items sent with the new value, and the channel closed when the context is
 // done; and nothing that was returned modified afterwards. This package checks
@@ -54,6 +59,12 @@
 // Writer, or one that cannot name an unknown item, simply has those checks
 // reported as skipped rather than failed.
 //
+// # How long it waits
+//
+// A change of a watched item that a Write made has 5 seconds to come as an
+// event, or twice the rate that a SamplingRateReviser gives, up to 30 seconds.
+// A backend that looks for changes less often says so with that interface.
+//
 // # What the suite cannot detect
 //
 // A passing result says that none of the above was seen to be broken, for the
@@ -71,16 +82,20 @@
 //     quality for a missing value;
 //   - the order of results beyond two items, ReadableItem and WritableItem, and
 //     not at all if they are the same, or cannot be told apart;
-//   - requests of many items: a Read that answers no more than a few of them;
+//   - requests of more than 50 items in a Read, or more than a few in the
+//     other methods;
+//   - an item that takes a value of any type although it should not, if its
+//     property dataType follows the value, or it has no PropertyReader;
 //   - which E_ code an unknown item gets in Read, Write and GetProperties;
 //   - Browse: a Ref that cannot be read, elements lost only between pages of
-//     other sizes than one, a level of more than 1000 pages, anything beyond
+//     other sizes than one and two, a level of more than 1000 pages, anything beyond
 //     the first page of a level where an item is looked for, and MoreElements
 //     without a continuation point, which a backend that does not page may
 //     report;
 //   - push: a second watch of the same items, and changes the suite does not
 //     cause; no change is looked for if WriteValue is the value the item has,
-//     or the item's value moves by itself;
+//     or the item's value moves by itself or is gone again, as that of a
+//     command that resets itself;
 //   - a context that is cancelled while a call is running;
 //   - what the backend's own goroutines change later in what they returned,
 //     and data races: run the tests with -race.
