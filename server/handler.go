@@ -747,6 +747,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.logDoubtfulCharset(doc)
+	if reason := envelopeStructureError(doc, version); reason != "" {
+		h.metrics.IncParseError()
+		writeFault(w, version, soapClientFault("malformed request: "+reason))
+		return
+	}
 	op, ok, err := doc.IdentifyOperation()
 	if err != nil {
 		h.metrics.IncParseError()
@@ -1182,6 +1187,25 @@ func sendResponse(w http.ResponseWriter, version soap.Version, out *limitedBuffe
 	setBodyHeader(w, version, out.buf.Len())
 	w.WriteHeader(http.StatusOK)
 	return out.buf.sendTo(w)
+}
+
+// envelopeStructureError says what is wrong with what stands in the Envelope,
+// or "" if nothing is. A SOAP 1.2 Envelope holds its Header and Body and
+// nothing else (Part 1, §5.1). SOAP 1.1 allows further elements behind the Body
+// (§4), which are not read. A document that is no Envelope is left to the
+// decoding of the request.
+func envelopeStructureError(doc *wire.Document, version soap.Version) string {
+	if !doc.IsEnvelope() {
+		return ""
+	}
+	c := doc.EnvelopeChildren()
+	switch {
+	case !c.HasBody:
+		return "the Envelope has no Body in its namespace"
+	case c.OtherBeforeBody || c.OtherAfterBody && version == soap.Version12:
+		return "the Envelope holds an element that is neither its Header nor its Body"
+	}
+	return ""
 }
 
 // setBodyHeader describes a body of n bytes. net/http adds a Content-Length

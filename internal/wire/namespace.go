@@ -123,6 +123,7 @@ type documentHead struct {
 	envNS string   // the namespace of the root element
 	// rootLocal is the local name of the root element.
 	rootLocal string
+	envelope  EnvelopeChildren
 	// localeID is that of the operation or of its Options.
 	localeID    string
 	localeIDSet bool
@@ -184,6 +185,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 	depth := 0
 	type openElement struct {
 		local    string
+		own      bool     // in the namespace of the root element
 		declared []string // prefixes
 	}
 	// path records the currently-open elements, so this
@@ -277,14 +279,20 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 				return nil, head, errDocumentType
 			}
 		}
-		// Envelope / Body / operation: the first grandchild of a Body that
-		// is itself a child of the root. Matching on the local name alone
-		// keeps this prefix-independent, exactly as the typed decode is.
-		if head.op.Local == "" && len(path) == 2 && path[1].local == "Body" {
+		// A Header and a Body are those in the namespace of the Envelope
+		// (SOAP 1.1 §4, SOAP 1.2 Part 1 §5); the typed decode matches them
+		// in the same way.
+		own := se.Name.Space == head.envNS
+		if len(path) == 1 {
+			head.envelope.child(se.Name.Local, own)
+		}
+		// Envelope / Body / operation: the first element in the Body.
+		inBody := len(path) >= 2 && path[1].own && path[1].local == "Body"
+		if head.op.Local == "" && len(path) == 2 && inBody {
 			head.op = se.Name
 			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
 		}
-		if len(path) == 3 && path[1].local == "Body" && isElement(se.Name, "Options") && !head.localeIDSet {
+		if len(path) == 3 && inBody && isElement(se.Name, "Options") && !head.localeIDSet {
 			head.localeID, head.localeIDSet = attrValue(se.Attr, xml.Name{Local: "LocaleID"})
 		}
 		// The depth check rides along on this pass because it is the first
@@ -299,7 +307,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 		if limits.MaxElementDepth > 0 && depth > limits.MaxElementDepth {
 			return nil, head, fmt.Errorf("xmlda: element nesting exceeds the maximum depth of %d", limits.MaxElementDepth)
 		}
-		if limits.MaxItems > 0 && len(path) >= 3 && path[1].local == "Body" {
+		if limits.MaxItems > 0 && len(path) >= 3 && inBody {
 			name := se.Name.Local
 			isItem := false
 			switch name {
@@ -318,7 +326,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			tooLong = limits.checkNamespaces(se)
 		}
 		if tooLong != nil {
-			path = append(path, openElement{local: se.Name.Local})
+			path = append(path, openElement{local: se.Name.Local, own: own})
 			continue
 		}
 		if err := checkUniqueAttrs(se); err != nil {
@@ -338,7 +346,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			table.bindings[prefix] = append(table.bindings[prefix], b)
 			declared = append(declared, prefix)
 		}
-		path = append(path, openElement{local: se.Name.Local, declared: declared})
+		path = append(path, openElement{local: se.Name.Local, own: own, declared: declared})
 	}
 	if tooLong != nil {
 		return nil, head, tooLong
@@ -628,6 +636,7 @@ type Document struct {
 	// peer spoke; this package does not interpret it.
 	envelopeNS string
 	rootLocal  string
+	envelope   EnvelopeChildren
 	// charset is what the encoding named by the transport meant for raw.
 	charset charsetUse
 }
@@ -636,6 +645,31 @@ type Document struct {
 // element — for a SOAP envelope, the one that says which SOAP version the
 // peer spoke. Empty when the root carries no namespace.
 func (doc *Document) EnvelopeNamespace() string { return doc.envelopeNS }
+
+// EnvelopeChildren says what stands in the root element of a document, as far
+// as a SOAP envelope is concerned. Header and Body are the elements of these
+// names in the root's own namespace.
+type EnvelopeChildren struct {
+	HasBody bool
+	// OtherBeforeBody and OtherAfterBody report an element that is neither,
+	// by where it stands: before the first Body, or behind it.
+	OtherBeforeBody, OtherAfterBody bool
+}
+
+func (c *EnvelopeChildren) child(local string, own bool) {
+	switch {
+	case own && local == "Body":
+		c.HasBody = true
+	case own && local == "Header":
+	case c.HasBody:
+		c.OtherAfterBody = true
+	default:
+		c.OtherBeforeBody = true
+	}
+}
+
+// EnvelopeChildren returns what stands in the document's root element.
+func (doc *Document) EnvelopeChildren() EnvelopeChildren { return doc.envelope }
 
 // IsEnvelope reports whether the document's root element is called Envelope,
 // in whatever namespace.
@@ -789,7 +823,7 @@ func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (
 			localeIDSet:       head.localeIDSet,
 		}
 	}
-	return &Document{raw: raw, table: table, operation: head.op, envelopeNS: head.envNS, rootLocal: head.rootLocal, charset: use}, nil
+	return &Document{raw: raw, table: table, operation: head.op, envelopeNS: head.envNS, rootLocal: head.rootLocal, envelope: head.envelope, charset: use}, nil
 }
 
 // DoubtfulCharset reports whether the charset given to

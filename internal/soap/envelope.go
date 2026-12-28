@@ -207,12 +207,40 @@ func (e *Envelope[T]) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 	if start.Name.Local != "Envelope" {
 		return fmt.Errorf("soap: root element %q is not a SOAP Envelope", start.Name.Local)
 	}
+	// Header and Body are the elements of these names in the namespace of the
+	// Envelope (SOAP 1.1 §4, SOAP 1.2 Part 1 §5). Another one is not read,
+	// whatever it is called.
 	var shadow struct {
-		Headers []Header  `xml:"Header"`
-		Bodies  []Body[T] `xml:"Body"`
+		Headers []Header
+		Bodies  []Body[T]
 	}
-	if err := d.DecodeElement(&shadow, &start); err != nil {
-		return fmt.Errorf("soap: decoding envelope: %w", err)
+children:
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return fmt.Errorf("soap: decoding envelope: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			break children
+		case xml.StartElement:
+			own := t.Name.Space == start.Name.Space
+			switch {
+			case own && t.Name.Local == "Header":
+				var header Header
+				err = d.DecodeElement(&header, &t)
+				shadow.Headers = append(shadow.Headers, header)
+			case own && t.Name.Local == "Body":
+				var body Body[T]
+				err = d.DecodeElement(&body, &t)
+				shadow.Bodies = append(shadow.Bodies, body)
+			default:
+				err = d.Skip()
+			}
+			if err != nil {
+				return fmt.Errorf("soap: decoding envelope: %w", err)
+			}
+		}
 	}
 	// SOAP 1.1 §4 allows exactly one Body. Accepting more and using one of
 	// them — encoding/xml keeps the LAST for a non-slice field — is a
