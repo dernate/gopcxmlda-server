@@ -1,0 +1,129 @@
+package xmlda
+
+import (
+	"encoding/xml"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
+)
+
+const valueTag = `<Value xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:opc="` + Namespace + `" xsi:type="%s">%s</Value>`
+
+// TestCheckedValue_ChangedBytesAreCheckedAgain: the bytes that Raw hands out
+// are the only part of a value that somebody else can change. If that happens
+// after the check, the encoder must not rely on it.
+func TestCheckedValue_ChangedBytesAreCheckedAgain(t *testing.T) {
+	const year = `<opc:anyType xsi:type="xsd:gYear">2026</opc:anyType>`
+	for name, tc := range map[string]struct {
+		xsiType, content string
+		raw              func(Value) (RawValue, error)
+	}{
+		"value": {"xsd:gYear", "2026", Value.Raw},
+		"element": {"opc:ArrayOfAnyType", year + year, func(v Value) (RawValue, error) {
+			elems := v.array.data.([]Value)
+			return elems[1].Raw()
+		}},
+		"nested element": {"opc:ArrayOfAnyType", `<opc:anyType xsi:type="opc:ArrayOfAnyType">` + year + `</opc:anyType>`, func(v Value) (RawValue, error) {
+			return v.array.data.([]Value)[0].array.data.([]Value)[0].Raw()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var v Value
+			if err := Decode(fmt.Appendf(nil, valueTag, tc.xsiType, tc.content), &v); err != nil {
+				t.Fatal(err)
+			}
+			if err := valuecheck.Check(&v); err != nil {
+				t.Fatal(err)
+			}
+			encode := func() (checked int, err error) {
+				count := func(n int) { checked += n }
+				valuecheck.Counter.Store(&count)
+				defer valuecheck.Counter.Store(nil)
+				enc := xml.NewEncoder(io.Discard)
+				err = enc.EncodeElement(ItemValue{Value: &v}, xml.StartElement{Name: xml.Name{Local: "Items"}})
+				return checked, err
+			}
+			if n, err := encode(); n != 0 || err != nil {
+				t.Errorf("%d bytes of a checked value were checked again, %v", n, err)
+			}
+			raw, err := tc.raw(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw.InnerXML[0] = 'x'
+			if _, err := encode(); err == nil {
+				t.Error("a value that was changed after the check was encoded")
+			}
+			raw.InnerXML[0] = '1'
+			if _, err := encode(); err != nil {
+				t.Errorf("a value that was changed to another possible one: %v", err)
+			}
+		})
+	}
+}
+
+// TestCheckedValue_OtherContentIsCheckedAgain: what is made of a checked value
+// does not count as checked.
+func TestCheckedValue_OtherContentIsCheckedAgain(t *testing.T) {
+	v := NewString("no duration")
+	if err := valuecheck.Check(&v); err != nil {
+		t.Fatal(err)
+	}
+	v.isNil = true // to get past the check of the literal
+	if err := applyValueTypeQualifier(&v, QName{XSDNamespace, "duration"}); err != nil {
+		t.Fatal(err)
+	}
+	v.isNil = false
+	if v.isChecked() || valuecheck.Check(&v) == nil {
+		t.Error("a string that became a duration still counts as checked")
+	}
+	if v.isChecked() {
+		t.Error("a value that did not pass counts as checked")
+	}
+	if err := Decode(fmt.Appendf(nil, valueTag, "xsd:string", "x"), &v); err != nil || v.isChecked() {
+		t.Errorf("a decoded value counts as checked, or %v", err)
+	}
+}
+
+// TestLongLiteralsAreReadOnce: whatever the type, a check reads the content
+// once, and the encoder writes at least what valuecheck.Size says.
+func TestLongLiteralsAreReadOnce(t *testing.T) {
+	digits := strings.Repeat("1", 1<<16)
+	for _, v := range []Value{
+		NewString(digits), NewDecimalValue(Decimal(digits)), NewDuration("P" + digits + "D"), NewQNameValue(QName{"urn:a", "a" + digits}),
+		NewBytes([]byte(digits)), NewArrayValue(NewStringArray([]string{digits, ""})), NewArrayValue(NewInt32Array(make([]int32, 1000))),
+		NewArrayValue(NewAnyArray([]Value{NewInt8(1), NewString(digits)})), NewBool(true), NewInt32(1),
+		decoded(t, "xsd:gYear", digits), decoded(t, "xsd:token", digits+"&amp;<!-- -->"), decoded(t, "opc:ArrayOfString", "<opc:string/>"),
+	} {
+		var read int64
+		count := func(n int) { read += int64(n) }
+		valuecheck.Counter.Store(&count)
+		err := valuecheck.Check(&v)
+		valuecheck.Counter.Store(nil)
+		sent, content := valuecheck.Size(&v)
+		if err != nil || read > content {
+			t.Errorf("%s: %d bytes read of %d, %v", v.TypeName(), read, content, err)
+		}
+		var out strings.Builder
+		start := xml.StartElement{Name: xml.Name{Local: "Value"}}
+		if err := xml.NewEncoder(&out).EncodeElement(v, start); err != nil {
+			t.Errorf("%s: %v", v.TypeName(), err)
+		}
+		inner := out.String()[strings.Index(out.String(), ">")+1:]
+		if n := int64(len(inner)) - int64(len("</Value>")); n < sent {
+			t.Errorf("%s: %d bytes written, less than the %d that were certain", v.TypeName(), n, sent)
+		}
+	}
+}
+
+func decoded(t *testing.T, xsiType, content string) Value {
+	t.Helper()
+	var v Value
+	if err := Decode(fmt.Appendf(nil, valueTag, xsiType, content), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}

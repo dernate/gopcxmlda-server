@@ -57,7 +57,13 @@ func undefinedType(reqType *xmlda.QName) bool {
 // of range", §3.1.9 p.38) if the types convert but this value does not fit,
 // and otherwise E_BADTYPE. §3.3.2 p.50 lists both for a Read.
 func coercionError(v xmlda.Value, reqType xmlda.QName) xmlda.ErrorCode {
-	if _, err := convertToType(v, reqType); errors.Is(err, xmlda.ErrValueOutOfRange) {
+	_, err := convertToType(v, reqType)
+	return conversionCode(err)
+}
+
+// conversionCode is the result code for an error of convertToType.
+func conversionCode(err error) xmlda.ErrorCode {
+	if errors.Is(err, xmlda.ErrValueOutOfRange) {
 		return xmlda.ErrRange
 	}
 	return xmlda.ErrBadType
@@ -92,9 +98,12 @@ func applyReqType(sample backend.ItemSample, haveSample bool, resultID xmlda.Err
 	if !valueIsSent(sample) {
 		return sample, haveSample, resultID
 	}
-	coerced, ok := coerceToReqType(sample.Value, reqType)
-	if !ok {
-		return backend.ItemSample{}, false, coercionError(sample.Value, *reqType)
+	if reqType.IsZero() || reqType.Local == "anyType" {
+		return sample, true, resultID // as in coerceToReqType
+	}
+	coerced, err := convertToType(sample.Value, *reqType)
+	if err != nil {
+		return backend.ItemSample{}, false, conversionCode(err)
 	}
 	sample.Value = coerced
 	return sample, true, resultID

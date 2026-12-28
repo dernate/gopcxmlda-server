@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -129,7 +128,15 @@ func (v Value) ConvertTo(t ScalarType) (Value, error) {
 // convertScalar is ConvertTo for a t that is not v's own type. Its error is
 // ErrNotConvertible or ErrValueOutOfRange.
 func (v Value) convertScalar(t ScalarType) (Value, error) {
-	if v.kind != KindScalar || v.isNil || !v.IsValid() || unencodableScalar(v.scalar, v.typ) != "" {
+	if v.kind != KindScalar || v.isNil || !v.IsValid() {
+		return Value{}, ErrNotConvertible
+	}
+	if !convertsTo(t) {
+		return Value{}, ErrNotConvertible // without a look at the value
+	}
+	// A string is only looked at as what it is to become: all literals of the
+	// other types are valid text.
+	if v.typ != TypeString && unencodableScalar(v.scalar, v.typ) != "" {
 		return Value{}, ErrNotConvertible
 	}
 	switch val := v.scalar.(type) {
@@ -181,6 +188,15 @@ func (v Value) convertScalar(t ScalarType) (Value, error) {
 		return integerTo(false, val, t)
 	}
 	return Value{}, ErrNotConvertible
+}
+
+// convertsTo reports whether there is a conversion to t from any other type.
+func convertsTo(t ScalarType) bool {
+	switch t {
+	case TypeString, TypeBoolean, TypeFloat, TypeDouble, TypeDecimal, TypeDateTime, TypeTime, TypeDate, TypeDuration:
+		return true
+	}
+	return isInteger(t)
 }
 
 func signedTo(i int64, t ScalarType) (Value, error) {
@@ -349,30 +365,12 @@ func decimalTo(d Decimal, t ScalarType) (Value, error) {
 	return integerTo(negative, magnitude, t)
 }
 
-// The lexical forms that strconv does not check the way XML Schema Part 2
-// defines them: it also accepts hexadecimal numbers, underscores and other
-// spellings of infinity.
-var (
-	integerPattern  = regexp.MustCompile(`^[+-]?[0-9]+$`)
-	floatPattern    = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
-	dateTimePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?` + timezonePattern + `$`)
-	timePattern     = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?` + timezonePattern + `$`)
-	datePattern     = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}` + timezonePattern + `$`)
-)
-
-// timezonePattern is the optional timezone at the end of such a literal: at
-// most 14 hours, and minutes below 60 (XML Schema Part 2 §3.2.7.3). The
-// time package accepts more.
-const timezonePattern = `(Z|[+-](0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)?`
-
-// xmlWhiteSpace is what XML calls white space, which is less than Unicode.
-const xmlWhiteSpace = " \t\r\n"
-
 // stringTo converts a string, which has to be a literal of type t.
 func stringTo(s string, t ScalarType) (Value, error) {
-	s = strings.Trim(s, xmlWhiteSpace)
+	s = collapse(s)
+	checkedBytes(len(s))
 	var out Value
-	var pattern *regexp.Regexp
+	form := "" // of a date or time, see isCalendar
 	switch t {
 	case TypeBoolean:
 		switch s {
@@ -391,7 +389,7 @@ func stringTo(s string, t ScalarType) (Value, error) {
 		case "NaN":
 			return floatTo(math.NaN(), 64, t)
 		}
-		if !floatPattern.MatchString(s) {
+		if !isFloatNumber(s) {
 			return Value{}, ErrNotConvertible
 		}
 		return parseFloatTo(s, t)
@@ -404,13 +402,13 @@ func stringTo(s string, t ScalarType) (Value, error) {
 	case TypeDuration:
 		out = NewDuration(s)
 	case TypeDateTime:
-		out, pattern = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, dateTimePattern
+		out, form = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, dateTimeForm
 	case TypeTime:
-		out, pattern = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, timePattern
+		out, form = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, timeForm
 	case TypeDate:
-		out, pattern = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, datePattern
+		out, form = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, dateForm
 	default:
-		if !isInteger(t) || !integerPattern.MatchString(s) {
+		if !isIntegerLiteral(s) {
 			return Value{}, ErrNotConvertible
 		}
 		magnitude, err := strconv.ParseUint(strings.TrimLeft(s, "+-"), 10, 64)
@@ -419,9 +417,12 @@ func stringTo(s string, t ScalarType) (Value, error) {
 		}
 		return integerTo(s[0] == '-', magnitude, t)
 	}
-	if pattern != nil {
+	if form != "" {
+		if !isCalendar(form, s) {
+			return Value{}, ErrNotConvertible
+		}
 		parsed, err := parseScalar(t, s)
-		if err != nil || !pattern.MatchString(s) {
+		if err != nil {
 			return Value{}, ErrNotConvertible
 		}
 		out.scalar = parsed

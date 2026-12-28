@@ -81,7 +81,7 @@ func TestHandleRead_ValuelessBackendSampleDoesNotFailWholeResponse(t *testing.T)
 // check is switched off here.
 func TestHandleSubscribe_EncodeFailureLeavesNoOrphan(t *testing.T) {
 	check := checkEncodable
-	checkEncodable = func(xmlda.Value) error { return nil }
+	checkEncodable = func(*xmlda.Value) error { return nil }
 	t.Cleanup(func() { checkEncodable = check })
 
 	be := backend.Backend{Status: newTestStatus(), Reader: unencodableReader{}}

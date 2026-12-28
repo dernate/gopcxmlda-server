@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -234,9 +235,14 @@ type limitedBuffer struct {
 	buf      responseBuffer
 	limit    int64
 	exceeded bool
+	// by, if set, ends the encoding when its deadline passes.
+	by context.Context
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.by != nil && timedOut(b.by) {
+		return 0, errReplyTimedOut
+	}
 	if b.limit > 0 && int64(b.buf.Len())+int64(len(p)) > b.limit {
 		b.exceeded = true
 		return 0, errResponseTooLarge

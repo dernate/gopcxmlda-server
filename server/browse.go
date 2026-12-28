@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -130,6 +131,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 	}
 
 	includeValues := req.ReturnPropertyValues
+	values := h.newReplyValues(ctx, w)
 	elements := make([]xmlda.BrowseElement, len(bres.Elements))
 	// Every per-property condition a returned element carries needs an
 	// Errors entry, exactly as Read/Write/GetProperties produce for their
@@ -153,7 +155,11 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		if !el.IsItem {
 			asked = nil // a mere branch need not have any
 		}
-		be.Properties = h.itemProperties(el.Properties, asked, includeValues)
+		var err error
+		if be.Properties, err = h.itemProperties(values, el.Properties, asked, includeValues); err != nil {
+			refuseResponse(h, w, "Browse", soapVersion(doc), xmlda.BrowseResponse{}, err, "")
+			return
+		}
 		for _, p := range be.Properties {
 			codes = append(codes, p.ResultID)
 		}
@@ -186,7 +192,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 // shape, including its Value only when the request asked for property
 // values, the backend actually supplied one, and the property's result code
 // allows it (hasUsableValue).
-func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.ItemProperty {
+func (h *Handler) toItemProperty(values *replyValues, p backend.Property, includeValues bool) xmlda.ItemProperty {
 	h.noteCode(p.ResultID)
 	name := p.QName()
 	ip := xmlda.ItemProperty{
@@ -214,7 +220,10 @@ func (h *Handler) toItemProperty(p backend.Property, includeValues bool) xmlda.I
 	if includeValues && hasUsableValue(p.ResultID) && p.Value.IsValid() && !p.Value.IsNil() {
 		// The same treatment an item's value gets; see
 		// Handler.buildItemValue.
-		if err := checkEncodable(p.Value); err != nil {
+		if err := values.check(&p.Value); errors.Is(err, errNotLookedAt) {
+			ip.ResultID = xmlda.ErrOutOfMemory
+			return ip
+		} else if err != nil {
 			h.logItemProblem(h.log.Error, "property value", name.String(), "the backend's value for a property cannot be encoded; reporting E_FAIL for the property",
 				"property", name.String(), "error", err.Error())
 			ip.ResultID = xmlda.ErrFail

@@ -302,6 +302,9 @@ func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
 // it is not allowed or not expected, with no error to signal it. Comments
 // are dropped because they carry no value.
 func writeRawInnerXML(e *xml.Encoder, raw []byte) error {
+	if !hasMarkup(raw) && ValidText(string(raw)) {
+		return e.EncodeToken(xml.CharData(raw)) // what the loop does, ten times as fast
+	}
 	// RawToken, not Token: the names are to be written as they were read.
 	// Token would replace each prefix by the namespace it is bound to, and
 	// for one bound outside of raw there is no way back.

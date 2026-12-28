@@ -407,7 +407,7 @@ func (v Value) withQualifier() (Value, QName, error) {
 	if v.isNil {
 		return NewNil(typeName), v.typeName, nil
 	}
-	if err := v.CheckEncodable(); err != nil {
+	if err := v.checkOnce(); err != nil {
 		return Value{}, QName{}, err
 	}
 	text, err := formatScalar(v.typ, v.scalar)
@@ -422,7 +422,8 @@ func (v Value) withQualifier() (Value, QName, error) {
 		text = t.Format("2006-01-02") + "T00:00:00" + formatTimezone(t)
 	}
 	// Held as text, because a dateTime would be written in UTC.
-	return Value{kind: KindScalar, typ: TypeString, typeName: typeName, scalar: text}, v.typeName, nil
+	// What it consists of has just been checked.
+	return Value{kind: KindScalar, typ: TypeString, typeName: typeName, scalar: text, checked: checkMark{set: true}}, v.typeName, nil
 }
 
 // valueTypeFromQualifier supplies a missing xsi:type on a <Value> from the
@@ -484,6 +485,7 @@ func applyValueTypeQualifier(v *Value, qn QName) error {
 	if qn.Space != XSDNamespace {
 		return nil
 	}
+	v.checked = checkMark{}
 	switch qn.Local {
 	case "time", "date":
 		if v.typ != TypeDateTime {

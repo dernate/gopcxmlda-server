@@ -101,6 +101,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		}
 	}
 
+	values := h.newReplyValues(ctx, w)
 	lists := make([]xmlda.PropertyReplyList, len(req.ItemIDs))
 	var codes []xmlda.ErrorCode
 	for i, id := range req.ItemIDs {
@@ -127,7 +128,11 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		if !hasUsableValue(res.ResultID) {
 			asked = nil
 		}
-		list.Properties = h.itemProperties(res.Value, asked, req.ReturnPropertyValues)
+		var err error
+		if list.Properties, err = h.itemProperties(values, res.Value, asked, req.ReturnPropertyValues); err != nil {
+			refuseResponse(h, w, "GetProperties", soapVersion(doc), xmlda.GetPropertiesResponse{}, err, "")
+			return
+		}
 		for _, p := range list.Properties {
 			codes = append(codes, p.ResultID)
 		}
@@ -178,10 +183,10 @@ func requestedProperties(all bool, names []xmlda.QName) []xmlda.QName {
 // itemProperties are the properties of one item for the reply: those the
 // backend returned, and E_INVALIDPID for each of the names asked for that it
 // left out. Without that the client could not tell a property that does not
-// exist from one that has no value.
-func (h *Handler) itemProperties(props []backend.Property, names []xmlda.QName, includeValues bool) []xmlda.ItemProperty {
+// exist from one that has no value. The error is that of values.next.
+func (h *Handler) itemProperties(values *replyValues, props []backend.Property, names []xmlda.QName, includeValues bool) ([]xmlda.ItemProperty, error) {
 	if len(props) == 0 && len(names) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]xmlda.ItemProperty, 0, max(len(props), len(names)))
 	returned := make(map[xmlda.QName]bool, len(names))
@@ -189,7 +194,10 @@ func (h *Handler) itemProperties(props []backend.Property, names []xmlda.QName, 
 		if !h.hasPropertyName(p) {
 			continue
 		}
-		ip := h.toItemProperty(p, includeValues)
+		if err := values.next(); err != nil {
+			return nil, err
+		}
+		ip := h.toItemProperty(values, p, includeValues)
 		out = append(out, ip)
 		returned[ip.Name] = true
 	}
@@ -199,7 +207,7 @@ func (h *Handler) itemProperties(props []backend.Property, names []xmlda.QName, 
 			returned[n] = true
 		}
 	}
-	return out
+	return out, nil
 }
 
 // hasPropertyName reports whether p can be named in a reply, where Name is a

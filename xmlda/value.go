@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,33 +80,42 @@ func (k Kind) String() string {
 	}
 }
 
-// decimalPattern validates the lexical form of xsd:decimal per the XSD
-// Part 2 grammar: an optional sign, and digits on at least one side of an
-// optional decimal point — a digit is required on only one side, not
-// both, so "210." and ".5" are both legal (the specification's own
-// worked examples).
-var decimalPattern = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
-
-// durationPattern validates the lexical form of xsd:duration per the XSD
-// Part 2 grammar: an optional sign, a mandatory "P", at least one
-// component, and a "T" separator required if and only if a time component
-// follows. Without it any string at all was accepted as a duration and
-// echoed straight back onto the wire — the one scalar type with no
-// validation, while xsd:decimal right below has had it all along.
-var durationPattern = regexp.MustCompile(
-	`^-?P(?:\d+Y)?(?:\d+M)?(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?)?$`)
-
-// ValidDuration reports whether s is a well-formed xsd:duration literal.
-// The regexp alone would accept the degenerate "P" and "PT", which the
-// grammar forbids: at least one component is required.
+// ValidDuration reports whether s is a well-formed xsd:duration literal per
+// the grammar of XSD Part 2 (§3.2.6.1): an optional sign, a mandatory "P", at
+// least one component, in their order, and a "T" if and only if a time
+// component follows.
 func ValidDuration(s string) bool {
-	if s == "P" || s == "PT" || s == "-P" || s == "-PT" {
+	checkedBytes(len(s))
+	s, ok := strings.CutPrefix(strings.TrimPrefix(s, "-"), "P")
+	if !ok {
 		return false
 	}
-	if strings.HasSuffix(s, "T") {
-		return false
+	units, inTime, found := "YMD", false, false // the units that can still come
+	for s != "" {
+		if s[0] == 'T' && !inTime {
+			units, inTime, found = "HMS", true, false
+			s = s[1:]
+			continue
+		}
+		n := digits(s)
+		if n == 0 || n == len(s) {
+			return false
+		}
+		if s[n] == '.' { // only seconds have a fraction
+			fraction := digits(s[n+1:])
+			n += 1 + fraction
+			if fraction == 0 || !inTime || n == len(s) || s[n] != 'S' {
+				return false
+			}
+		}
+		i := strings.IndexByte(units, s[n])
+		if i < 0 {
+			return false
+		}
+		units, found = units[i+1:], true
+		s = s[n+1:]
 	}
-	return durationPattern.MatchString(s)
+	return found
 }
 
 // Decimal preserves the exact lexical xsd:decimal wire text. VT_CY (the
@@ -119,7 +127,8 @@ type Decimal string
 // NewDecimal validates s as an xsd:decimal literal and returns it as a
 // Decimal. It returns an error if s is not a valid decimal lexical form.
 func NewDecimal(s string) (Decimal, error) {
-	if !decimalPattern.MatchString(s) {
+	checkedBytes(len(s))
+	if !isDecimalLiteral(s) {
 		return "", fmt.Errorf("xmlda: %q is not a valid xsd:decimal literal", s)
 	}
 	return Decimal(s), nil
@@ -254,6 +263,9 @@ type Value struct {
 	// have, also as references. All values of a request can share one name of
 	// megabytes, and reading it for each of them took minutes.
 	longNamespaceOK bool
+	// checked is set once the value has passed CheckEncodable on its way into a
+	// reply; see checkOnce.
+	checked checkMark
 }
 
 // Kind reports which shape v holds.
@@ -1375,10 +1387,6 @@ var dateTimeLayouts = []string{
 	"2006-01-02",
 }
 
-// endOfDayPattern matches xsd:dateTime's end-of-day time component, which
-// the grammar admits only with zero minutes and seconds.
-var endOfDayPattern = regexp.MustCompile(`T24:00:00(\.0+)?`)
-
 // normalizeEndOfDay rewrites the xsd:dateTime end-of-day form
 // "<date>T24:00:00" into the equivalent "<date+1>T00:00:00", reporting
 // whether it did. XSD Part 2 defines 24:00:00 as a synonym for midnight
@@ -1390,15 +1398,19 @@ var endOfDayPattern = regexp.MustCompile(`T24:00:00(\.0+)?`)
 // designator — so a value that merely contains those digits elsewhere is
 // left alone.
 func normalizeEndOfDay(s string) (string, bool) {
-	loc := endOfDayPattern.FindStringIndex(s)
-	if loc == nil {
+	const endOfDay = "T24:00:00"
+	i := strings.Index(s, endOfDay)
+	if i < 0 {
 		return s, false
 	}
-	rest := s[loc[1]:]
+	rest := s[i+len(endOfDay):]
+	if fraction, ok := strings.CutPrefix(rest, ".0"); ok {
+		rest = strings.TrimLeft(fraction, "0")
+	}
 	if rest != "" && rest != "Z" && !strings.HasPrefix(rest, "+") && !strings.HasPrefix(rest, "-") {
 		return s, false
 	}
-	return s[:loc[0]] + "T00:00:00" + rest, true
+	return s[:i] + "T00:00:00" + rest, true
 }
 
 // parseXSDDateTime parses an xsd:dateTime literal. One without a timezone
@@ -1900,7 +1912,8 @@ func prefixIn(existing []xml.Attr, space string) string {
 // specification's real-world wire format: scalars as element text, arrays
 // as repeated scalar-typed child elements, and unknown types verbatim.
 func (v Value) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
-	if err := v.CheckEncodable(); err != nil {
+	// See checkMark for why the mark can be trusted.
+	if err := v.checkOnce(); err != nil {
 		return err
 	}
 	return v.marshalXML(e, start)

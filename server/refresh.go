@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"time"
 
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/soap"
 	"github.com/dernate/gopcxmlda-server/subscription"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -123,8 +125,15 @@ func (h *Handler) handlePolledRefresh(ctx context.Context, w http.ResponseWriter
 func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, version soap.Version,
 	res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (finish func(), err error) {
 	const opName = "SubscriptionPolledRefresh"
-	resp := h.refreshResponse(res, opts, oc)
-	out, err := encodeResponse(h, w, version, resp)
+	// Each attempt has a limit of its own for the work on the values.
+	var resp xmlda.SubscriptionPolledRefreshResponse
+	encode := func() (out *limitedBuffer, err error) {
+		if resp, err = h.refreshResponse(h.newReplyValues(ctx, w), res, opts, oc); err != nil {
+			return nil, err
+		}
+		return encodeResponse(h, w, version, resp)
+	}
+	out, err := encode()
 	tooLarge := func() bool { return errors.Is(err, errResponseTooLarge) || errors.Is(err, errBudgetTooSmall) }
 	if tooLarge() {
 		limit, value := "Config.MaxResponseBytes", h.cfg.MaxResponseBytes
@@ -134,11 +143,10 @@ func (h *Handler) deliverRefresh(ctx context.Context, w http.ResponseWriter, ver
 		// The second attempt, with only the latest value of each item, is for
 		// the case that the estimate of the first was too low.
 		for _, room := range []int64{h.roomForItems(w, version, resp, h.errorTextFunc(opts, oc)), 0} {
-			if !tooLarge() || !res.Reduce(room, h.refreshItemSize(opts)) {
+			if !tooLarge() || !res.Reduce(room, h.refreshItemSize(h.newReplyValues(ctx, w), room, opts)) {
 				continue
 			}
-			resp = h.refreshResponse(res, opts, oc)
-			if out, err = encodeResponse(h, w, version, resp); err == nil {
+			if out, err = encode(); err == nil {
 				h.log.Warn("reply reduced by a configured limit; the oldest changes are left out, "+
 					"but values the client has not had since it subscribed, and what these leave no room for, wait for the next refresh", "operation", opName,
 					"limit", limit, "value", value)
@@ -178,14 +186,42 @@ func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp
 	return room - size - 16
 }
 
-// refreshItemSize returns a function that measures an item in a reply.
-func (h *Handler) refreshItemSize(opts xmlda.RequestOptions) func(subscription.RefreshItemResult) int64 {
+// refreshItemSize returns a function that measures an item in a reply, for a
+// Reduce to room.
+//
+// Reduce asks for more than fits: at least once for each item. To keep that
+// from costing more the more items there are, it is told that an item does
+// not fit into what is left, by a size of all of the room, once those it asked
+// about are several times that. It is never told that an item does not fit into
+// the room at all, for which Reduce would leave it out for good, unless that is
+// so.
+func (h *Handler) refreshItemSize(values *replyValues, room int64, opts xmlda.RequestOptions) func(subscription.RefreshItemResult) int64 {
+	noRoomLeft := max(room, 1)
+	values.limit = 4 * min(noRoomLeft, math.MaxInt64/4)
+	tooLarge := int64(0)
 	return func(it subscription.RefreshItemResult) int64 {
+		if room <= 0 || values.next() != nil {
+			return noRoomLeft
+		}
+		if tooLarge > values.limit {
+			// Not even a look at whether it can be encoded, for which it would
+			// be an item without a value.
+			if sent, _ := valuecheck.Size(&it.Sample.Value); it.ReqType == nil && it.HaveSample && valueIsSent(it.Sample) && sent > room {
+				return sent
+			}
+		}
+		before := values.sent
+		iv := h.refreshItem(values, &it, opts)
+		if sent := values.sent - before; sent > room {
+			tooLarge += sent
+			values.sent = before // it takes nothing away from the others
+			return sent          // that is less than it is, but too much already
+		}
 		var n byteCounter
 		enc := xml.NewEncoder(&n)
 		defer xmlda.DeclareAncestorNamespaces(enc, xmlda.ResponseNamespaces())()
 		// An item that cannot be encoded makes the whole reply fail.
-		_ = enc.EncodeElement(h.refreshItem(it, opts), xml.StartElement{Name: xml.Name{Local: "Items"}})
+		_ = enc.EncodeElement(iv, xml.StartElement{Name: xml.Name{Local: "Items"}})
 		return int64(n)
 	}
 }
@@ -198,19 +234,26 @@ func (n *byteCounter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// refreshItem converts one changed item to its wire form.
-func (h *Handler) refreshItem(it subscription.RefreshItemResult, opts xmlda.RequestOptions) xmlda.ItemValue {
+// refreshItem converts one changed item to its wire form. If there is a value
+// for the reply, it is left in it as converted and checked, so that a further
+// attempt need not do that again.
+func (h *Handler) refreshItem(values *replyValues, it *subscription.RefreshItemResult, opts xmlda.RequestOptions) xmlda.ItemValue {
 	// HaveSample, not a hardcoded true: an entry reporting an abnormal
 	// condition (ResultID set) carries no sample, and building a wire Value
 	// from its blank one produced a Good-quality, typeless value that then
 	// failed to encode — turning one failing item into a whole-operation
 	// E_FAIL for the entire subscription.
-	sample, haveSample, resultID := applyReqType(it.Sample, it.HaveSample, it.ResultID, it.ReqType)
-	return h.buildItemValue(it.Ref, it.ClientItemHandle, sample, haveSample, resultID, it.DiagnosticInfo, opts)
+	sample, haveSample, resultID := values.convert(it.Sample, it.HaveSample, it.ResultID, it.ReqType)
+	iv := values.buildItemValue(it.Ref, it.ClientItemHandle, sample, haveSample, resultID, it.DiagnosticInfo, opts)
+	if iv.Value != nil {
+		it.Sample.Value, it.ReqType = *iv.Value, nil
+	}
+	return iv
 }
 
-// refreshResponse converts res to its wire form.
-func (h *Handler) refreshResponse(res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) xmlda.SubscriptionPolledRefreshResponse {
+// refreshResponse converts res to its wire form. With the error of values.next
+// it is without the items from then on, except for their codes.
+func (h *Handler) refreshResponse(values *replyValues, res *subscription.RefreshResult, opts xmlda.RequestOptions, oc opContext) (xmlda.SubscriptionPolledRefreshResponse, error) {
 	invalidHandles := make([]string, len(res.InvalidHandles))
 	for i, hd := range res.InvalidHandles {
 		invalidHandles[i] = string(hd)
@@ -218,6 +261,7 @@ func (h *Handler) refreshResponse(res *subscription.RefreshResult, opts xmlda.Re
 
 	var rItemLists []xmlda.SubscriptionPolledRefreshReplyItemList
 	var codes []xmlda.ErrorCode
+	var stopped error
 	if len(invalidHandles) > 0 {
 		// §3.6.2: Errors are present "if Item Elements contain result codes
 		// or if 1 or more ServerSubHandles were invalid".
@@ -225,8 +269,16 @@ func (h *Handler) refreshResponse(res *subscription.RefreshResult, opts xmlda.Re
 	}
 	for _, subRes := range res.Subscriptions {
 		items := make([]xmlda.ItemValue, len(subRes.Items))
-		for i, it := range subRes.Items {
-			items[i] = h.refreshItem(it, opts)
+		for i := range subRes.Items {
+			it := &subRes.Items[i]
+			if stopped == nil {
+				stopped = values.next()
+			}
+			if stopped != nil {
+				codes = append(codes, it.ResultID)
+				continue
+			}
+			items[i] = h.refreshItem(values, it, opts)
 			codes = append(codes, items[i].ResultID)
 		}
 		rItemLists = append(rItemLists, xmlda.SubscriptionPolledRefreshReplyItemList{
@@ -241,7 +293,7 @@ func (h *Handler) refreshResponse(res *subscription.RefreshResult, opts xmlda.Re
 		InvalidServerSubHandles: invalidHandles,
 		RItemList:               rItemLists,
 		Errors:                  buildErrors(codes, h.errorTextFunc(opts, oc)),
-	}
+	}, stopped
 }
 
 // currentStateWait bounds how long a finished refresh waits to learn the

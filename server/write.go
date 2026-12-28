@@ -109,6 +109,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 		return
 	}
 
+	requestCtx := ctx // which the RequestDeadline does not end
 	ctx, cancel := h.withRequestDeadline(ctx, req.Options)
 	defer cancel()
 	results := make([]backend.Result[backend.WriteOutcome], len(req.ItemList.Items))
@@ -239,7 +240,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *x
 
 	reply.results = results
 	if req.ReturnValuesOnReply {
-		reply.values = h.valuesAfterWrite(ctx, refs, req.ItemList.Items, results)
+		reply.values, reply.valuesErr = h.valuesAfterWrite(ctx, h.newReplyValues(requestCtx, w), refs, req.ItemList.Items, results)
 	}
 	reply.send(w, soapVersion(doc))
 }
@@ -268,6 +269,8 @@ type writeReply struct {
 	// is nil if none were asked for.
 	results []backend.Result[backend.WriteOutcome]
 	values  []writtenValue
+	// valuesErr is why there can be no reply with the values.
+	valuesErr error
 	// hint is what to add to the text of hintCode, if anything.
 	hintCode xmlda.ErrorCode
 	hint     string
@@ -350,9 +353,17 @@ func (r writeReply) response() xmlda.WriteResponse {
 // client would write them again.
 func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 	h := r.h
-	resp := r.response()
-	out, err := encodeResponse(h, w, version, resp)
+	var resp xmlda.WriteResponse
+	var out *limitedBuffer
+	err := r.valuesErr
+	if err == nil {
+		resp = r.response()
+		out, err = encodeResponse(h, w, version, resp)
+	}
 	if err != nil {
+		if dw := deadlineWriterOf(w); dw != nil {
+			dw.encodeBy = nil // what follows has to be sent in any case, and is short
+		}
 		tooLarge := errors.Is(err, errResponseTooLarge) || isBudgetError(err)
 		switch {
 		case isBudgetError(err):
@@ -361,6 +372,9 @@ func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 		case tooLarge:
 			h.log.Warn("Write response reduced by a configured limit; the items were written",
 				"operation", "Write", "limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
+		case errors.Is(err, errReplyTimedOut):
+			h.log.Warn("Write response without the values, because the time for the request is over; the items were written",
+				"operation", "Write", "limit", "Config.RequestTimeout")
 		default:
 			h.log.Error("encoding the Write response failed; replying with the results only", "error", err.Error())
 		}
@@ -368,7 +382,10 @@ func (r writeReply) send(w http.ResponseWriter, version soap.Version) {
 			for i := range r.values {
 				if v := &r.values[i]; v.have {
 					*v = writtenValue{problem: "the item was written, but its value is not returned: the response would be too large"}
-					if !tooLarge {
+					switch {
+					case errors.Is(err, errReplyTimedOut):
+						v.problem = "the item was written, but its value is not returned: the time for the request was over"
+					case !tooLarge:
 						v.problem = "the item was written, but its value is not returned: the response could not be encoded"
 					}
 				}

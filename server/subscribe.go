@@ -226,6 +226,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	// whose every item the backend rejected.
 	var res subscription.CreateResult
 	var badValues []xmlda.ErrorCode // of items, if no values are to be returned
+	values := h.newReplyValues(ctx, w)
 	createCtx, cancel := h.withRequestDeadline(ctx, req.Options)
 	defer cancel()
 	switch {
@@ -247,8 +248,8 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 				if !convertible(sample.Value, items[i].ReqType) {
 					return xmlda.ErrBadType
 				}
-				if badValues != nil {
-					_, _, badValues[i] = applyReqType(sample, true, xmlda.ErrorCode{}, items[i].ReqType)
+				if badValues != nil && values.next() == nil {
+					_, _, badValues[i] = values.convert(sample, true, xmlda.ErrorCode{}, items[i].ReqType)
 				}
 				return xmlda.ErrorCode{}
 			},
@@ -340,6 +341,11 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		listRate = max(listRate, msToDuration(*r))
 	}
 	for i := range req.ItemList.Items {
+		if err := values.next(); err != nil {
+			undelivered = err
+			refuseResponse(h, w, "Subscribe", soapVersion(doc), xmlda.SubscribeResponse{}, err, "")
+			return
+		}
 		if decodeErrs[i] != nil {
 			iv, code := buildItemDecodeFailure(refs[i], clientHandles[i], decodeErrs[i], req.Options)
 			listItems = append(listItems, xmlda.SubscribeItemValue{ItemValue: iv})
@@ -347,13 +353,13 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			continue
 		}
 		itemRes := engineResults[i]
-		sample, haveSample, resultID := applyReqType(itemRes.Sample, itemRes.HaveSample, itemRes.ResultID, itemRes.ReqType)
+		sample, haveSample, resultID := values.convert(itemRes.Sample, itemRes.HaveSample, itemRes.ResultID, itemRes.ReqType)
 		if !keepValueless && resultID.IsZero() {
 			// Nothing to report for this item and no values were asked
 			// for: it stays out of RItemList entirely.
 			continue
 		}
-		iv := h.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
+		iv := values.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
 			itemRes.DiagnosticInfo, req.Options)
 		if !haveSample && resultID.IsSuccess() {
 			// The entry has no value because none was asked for, not

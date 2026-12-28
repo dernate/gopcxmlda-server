@@ -900,6 +900,9 @@ type deadlineWriter struct {
 	expected int
 	// mem is the account of the request being answered.
 	mem *requestMemory
+	// encodeBy ends the encoding of the reply when its deadline passes. It is
+	// nil until there are values to encode (newReplyValues).
+	encodeBy context.Context
 }
 
 // arm sets the deadline for writing the next n bytes.
@@ -1081,7 +1084,8 @@ func writeResponse[T any](h *Handler, w http.ResponseWriter, opName string, vers
 // The buffer is bounded by Config.MaxResponseBytes (<= 0 means no limit),
 // which gives errResponseTooLarge, and by what Config.MaxBufferedBytes has
 // left for the request w answers, which gives errBudgetExhausted or
-// errBudgetTooSmall.
+// errBudgetTooSmall. If the reply has values, it also has to be complete before
+// the time for the request is over (errReplyTimedOut).
 // No limit on the request alone can do that job: list-level parameters are
 // repeated per item, and properties multiply with elements.
 func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Version, resp T) (*limitedBuffer, error) {
@@ -1098,6 +1102,9 @@ func encodeResponse[T any](h *Handler, w http.ResponseWriter, version soap.Versi
 	}
 	env := soap.Envelope[T]{Version: version, Body: soap.Body[T]{Content: &resp}, ExtraNamespaces: byPrefix}
 	out := &limitedBuffer{limit: h.cfg.MaxResponseBytes, buf: responseBuffer{mem: memoryOf(w)}}
+	if dw := deadlineWriterOf(w); dw != nil {
+		out.by = dw.encodeBy
+	}
 	_, err := io.WriteString(out, xml.Header)
 	enc := xml.NewEncoder(out)
 	defer xmlda.DeclareAncestorNamespaces(enc, ns)()
@@ -1146,6 +1153,12 @@ func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version so
 			"limit", "Config.MaxResponseBytes", "value", h.cfg.MaxResponseBytes)
 		writeFault(w, version, limitExceededFault(fmt.Sprintf(
 			"the response would be larger than the %d bytes this server is configured to send", h.cfg.MaxResponseBytes)+advice))
+		return
+	}
+	if errors.Is(err, errReplyTimedOut) {
+		h.metrics.IncRequestError(opName, "deadline_exceeded")
+		h.log.Warn("request refused by a configured limit", "operation", opName, "reason", err.Error())
+		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
 		return
 	}
 	h.log.Error("encoding the response failed; replying with a fault instead",

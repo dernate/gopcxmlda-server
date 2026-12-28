@@ -30,7 +30,7 @@ import (
 var otherBuiltInTypes = map[string]func(literal string) bool{
 	"anyType": nil, "anySimpleType": isAnyText,
 
-	"gYearMonth": isGYearMonth, "gYear": isGYear, "gMonthDay": isGMonthDay, "gDay": isGDay, "gMonth": isGMonth,
+	"gYearMonth": calendar("Y-M"), "gYear": calendar("Y"), "gMonthDay": calendar("--M-D"), "gDay": calendar("---D"), "gMonth": calendar("--M"),
 	"hexBinary": isHexBinary, "anyURI": isAnyURI,
 
 	"normalizedString": isAnyText, "token": isAnyText, "language": isLanguage,
@@ -90,6 +90,7 @@ func (v Value) CheckEncodable() error {
 	switch v.kind {
 	case KindScalar:
 		if qn, ok := v.scalar.(QName); ok {
+			checkedBytes(len(qn.Local))
 			if !isNCName(qn.Local) || !v.possibleNamespace(qn.Space) {
 				reason = "it is not a qualified name"
 			}
@@ -194,15 +195,20 @@ func ValidText(s string) bool {
 func unencodableScalar(val any, t ScalarType) string {
 	switch val := val.(type) {
 	case Decimal:
-		if !decimalPattern.MatchString(string(val)) {
+		checkedBytes(len(val))
+		if !isDecimalLiteral(string(val)) {
 			return "it is not a decimal literal"
 		}
 	case string:
+		if t == TypeDuration {
+			if !ValidDuration(val) {
+				return "it is not a duration literal"
+			}
+			break
+		}
+		checkedBytes(len(val))
 		if !ValidText(val) {
 			return "it contains bytes that are not UTF-8, or characters that XML does not have"
-		}
-		if t == TypeDuration && !ValidDuration(val) {
-			return "it is not a duration literal"
 		}
 	case time.Time:
 		// XSD Part 2 §3.2.7: "0000" is not a year. Later years may have

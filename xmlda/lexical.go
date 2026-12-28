@@ -5,8 +5,10 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
-	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // This file says which literals the built-in types of XML Schema have that
@@ -17,10 +19,31 @@ import (
 // client that validates also the other items in it. The value is only looked
 // at here: what is passed on is what was received.
 
+// The checks are written by hand, not as regular expressions, because a client
+// chooses how long a literal is and how often a backend has to return it. They
+// look at each byte once or twice, at about a nanosecond each. Package regexp
+// takes 20 to 40. For a text of more than a few thousand bytes it also has to
+// follow all the ways in which a pattern can go on side by side, instead of one
+// after the other. A year or a duration has several at every digit, which made
+// that 130 to 170 nanoseconds.
+
+// checkedBytes tells a test how many bytes of a value are looked at.
+func checkedBytes(n int) {
+	if f := valuecheck.Counter.Load(); f != nil {
+		(*f)(n)
+	}
+}
+
 // simpleContent returns the text of raw, the content of a value of a simple
 // type; ok is false if there is an element in it, which no simple type allows
 // (XML Schema Part 1, §3.3.4, cvc-type 3.1.2).
 func simpleContent(raw []byte) (text string, ok bool) {
+	checkedBytes(len(raw))
+	if !hasMarkup(raw) {
+		// Without markup it is the text itself, if it is one at all.
+		text = string(raw)
+		return text, ValidText(text)
+	}
 	var sb strings.Builder
 	d := xml.NewDecoder(bytes.NewReader(raw))
 	for {
@@ -37,101 +60,308 @@ func simpleContent(raw []byte) (text string, ok bool) {
 	}
 }
 
+// hasMarkup reports whether raw, the content of an element, may be something
+// else than the text it stands for.
+func hasMarkup(raw []byte) bool {
+	return bytes.IndexByte(raw, '<') >= 0 || bytes.IndexByte(raw, '&') >= 0 ||
+		bytes.IndexByte(raw, '>') >= 0 || bytes.IndexByte(raw, '\r') >= 0
+}
+
 // collapse removes the whitespace around s that does not count for any type
 // but xsd:string and xsd:normalizedString (§4.3.6). Whitespace within s, which
-// becomes one space each, is allowed in none of the literals below that are
-// matched against a pattern.
+// becomes one space each, is allowed in the literals of NMTOKENS and
+// base64Binary only.
 func collapse(s string) string { return strings.Trim(s, xmlSpace) }
 
 // xmlSpace is what XML 1.0 calls whitespace (§2.3), which is less than what
 // strings.TrimSpace removes.
 const xmlSpace = " \t\r\n"
 
-// matches returns a check for literals of the form of pattern.
-func matches(pattern string) func(string) bool {
-	re := regexp.MustCompile(`^(?:` + pattern + `)$`)
-	return func(s string) bool { return re.MatchString(collapse(s)) }
-}
-
 // isAnyText is for the types for which every text is a literal, once its
 // whitespace has been replaced or collapsed: normalizedString (§3.3.1) and
 // token (§3.3.2), and anySimpleType, which has the literals of all types.
 func isAnyText(string) bool { return true }
 
-// The integers (§3.3.13 to 3.3.15, 3.3.20 and 3.3.25) have any number of
-// digits. Zero may have either sign, so -0 is a nonNegativeInteger.
-var (
-	isIntegerLiteral     = matches(`[+-]?[0-9]+`)
-	isNonPositiveInteger = matches(`-[0-9]+|\+?0+`)
-	isNegativeInteger    = matches(`-0*[1-9][0-9]*`)
-	isNonNegativeInteger = matches(`\+?[0-9]+|-0+`)
-	isPositiveInteger    = matches(`\+?0*[1-9][0-9]*`)
-)
+// digits returns how many digits s begins with.
+func digits(s string) int {
+	n := 0
+	for n < len(s) && '0' <= s[n] && s[n] <= '9' {
+		n++
+	}
+	return n
+}
 
-// The parts of a date (§3.2.10 to 3.2.14), each with an optional timezone of
-// up to 14 hours (§3.2.7.3). A year has at least four digits, more only
-// without leading zeros, and there is no year 0 (§3.2.7.1). February has 29
-// days if no year is named.
+// cutSign removes the sign that a number may have.
+func cutSign(s string) (rest string, negative bool) {
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		return s[1:], s[0] == '-'
+	}
+	return s, false
+}
+
+// integerLiteral reports whether s is an integer (§3.3.13), which has any
+// number of digits, and on which side of zero it is. Zero may have either
+// sign, so -0 is a nonNegativeInteger.
+func integerLiteral(s string) (negative, zero, ok bool) {
+	s, negative = cutSign(collapse(s))
+	zero = strings.Trim(s, "0") == ""
+	return negative && !zero, zero, s != "" && digits(s) == len(s)
+}
+
+func isIntegerLiteral(s string) bool {
+	_, _, ok := integerLiteral(s)
+	return ok
+}
+
+// isNonPositiveInteger and the next three: §3.3.14, 3.3.15, 3.3.20 and 3.3.25.
+func isNonPositiveInteger(s string) bool {
+	negative, zero, ok := integerLiteral(s)
+	return ok && (negative || zero)
+}
+
+func isNegativeInteger(s string) bool {
+	negative, _, ok := integerLiteral(s)
+	return ok && negative
+}
+
+func isNonNegativeInteger(s string) bool {
+	negative, _, ok := integerLiteral(s)
+	return ok && !negative
+}
+
+func isPositiveInteger(s string) bool {
+	negative, zero, ok := integerLiteral(s)
+	return ok && !negative && !zero
+}
+
+// cutDecimal removes the decimal number that s begins with (§3.2.3.1): digits
+// with an optional point, on one side of which there may be none.
+func cutDecimal(s string) (rest string, ok bool) {
+	s, _ = cutSign(s)
+	before, after := digits(s), 0
+	s = s[before:]
+	if s != "" && s[0] == '.' {
+		after = digits(s[1:])
+		s = s[1+after:]
+	}
+	return s, before+after > 0
+}
+
+// isDecimalLiteral is for text without whitespace around it.
+func isDecimalLiteral(s string) bool {
+	rest, ok := cutDecimal(s)
+	return ok && rest == ""
+}
+
+// isFloatNumber: a literal of float or double (§3.2.4.1), without whitespace
+// around it, which is not one of INF, -INF and NaN.
+func isFloatNumber(s string) bool {
+	rest, ok := cutDecimal(s)
+	if !ok || rest == "" {
+		return ok
+	}
+	if rest[0] != 'e' && rest[0] != 'E' {
+		return false
+	}
+	exponent, _ := cutSign(rest[1:])
+	return exponent != "" && digits(exponent) == len(exponent)
+}
+
+// The forms of isCalendar.
 const (
-	xsdTimezone = `(?:Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)?`
-	xsdYear     = `-?(?:[1-9][0-9]{3,}|0[1-9][0-9]{2}|00[1-9][0-9]|000[1-9])`
-	xsdMonth    = `(?:0[1-9]|1[0-2])`
-	xsdDay      = `(?:0[1-9]|[12][0-9]|3[01])`
-	xsdMonthDay = `(?:` + xsdMonth + `-(?:0[1-9]|[12][0-9])|(?:0[13-9]|1[0-2])-30|(?:0[13578]|1[02])-31)`
+	dateForm     = "Y-M-D"
+	timeForm     = "h:m:s"
+	dateTimeForm = dateForm + "T" + timeForm
 )
 
-var (
-	isGYearMonth = matches(xsdYear + `-` + xsdMonth + xsdTimezone)
-	isGYear      = matches(xsdYear + xsdTimezone)
-	isGMonthDay  = matches(`--` + xsdMonthDay + xsdTimezone)
-	isGDay       = matches(`---` + xsdDay + xsdTimezone)
-	isGMonth     = matches(`--` + xsdMonth + xsdTimezone)
-)
+// calendar returns a check for the literals that consist of parts of a date
+// and time (§3.2.7 to 3.2.14), each part with a letter in form, and of an
+// optional timezone.
+func calendar(form string) func(string) bool {
+	return func(s string) bool { return isCalendar(form, collapse(s)) }
+}
+
+func isCalendar(form, s string) bool {
+	month, day, hour, late := 0, 0, 0, false
+	leap := true // February has 29 days if no year is named
+	for i := range len(form) {
+		ok := true
+		switch form[i] {
+		case 'Y':
+			// At least four digits, more only without leading zeros, and there
+			// is no year 0 (§3.2.7.1).
+			s = strings.TrimPrefix(s, "-")
+			n := digits(s)
+			if n < 4 || n > 4 && s[0] == '0' || s[:n] == "0000" {
+				return false
+			}
+			y, _ := strconv.Atoi(s[n-4 : n])
+			leap = y%4 == 0 && (y%100 != 0 || y%400 == 0)
+			s = s[n:]
+		case 'M':
+			month, s, ok = cutTwoDigits(s, 1, 12)
+		case 'D':
+			day, s, ok = cutTwoDigits(s, 1, 31)
+		case 'h':
+			hour, s, ok = cutTwoDigits(s, 0, 24)
+		case 'm':
+			var minute int
+			minute, s, ok = cutTwoDigits(s, 0, 59)
+			late = late || minute > 0
+		case 's':
+			var second int
+			second, s, ok = cutTwoDigits(s, 0, 59)
+			late = late || second > 0
+			if fraction, found := strings.CutPrefix(s, "."); found {
+				n := digits(fraction)
+				late = late || strings.Trim(fraction[:n], "0") != ""
+				s, ok = fraction[n:], ok && n > 0
+			}
+		default:
+			if s == "" || s[0] != form[i] {
+				return false
+			}
+			s = s[1:]
+		}
+		if !ok {
+			return false
+		}
+	}
+	switch {
+	case hour == 24 && late: // 24:00:00 is the end of the day
+		return false
+	case day == 31 && (month == 4 || month == 6 || month == 9 || month == 11),
+		month == 2 && (day > 29 || day == 29 && !leap):
+		return false
+	}
+	return isTimezone(s)
+}
+
+// cutTwoDigits removes a number of two digits, which must be in the given
+// range.
+func cutTwoDigits(s string, least, most int) (n int, rest string, ok bool) {
+	if len(s) < 2 || digits(s[:2]) < 2 {
+		return 0, s, false
+	}
+	n = int(s[0]-'0')*10 + int(s[1]-'0')
+	return n, s[2:], least <= n && n <= most
+}
+
+// isTimezone: there may be none, and at most 14 hours (§3.2.7.3).
+func isTimezone(s string) bool {
+	if s == "" || s == "Z" {
+		return true
+	}
+	if len(s) != len("+hh:mm") || s[0] != '+' && s[0] != '-' || s[3] != ':' {
+		return false
+	}
+	hours, _, okHours := cutTwoDigits(s[1:3], 0, 14)
+	minutes, _, okMinutes := cutTwoDigits(s[4:], 0, 59)
+	return okHours && okMinutes && (hours < 14 || minutes == 0)
+}
 
 // isHexBinary: two digits for each byte, of which there may be none (§3.2.15).
-var isHexBinary = matches(`(?:[0-9a-fA-F]{2})*`)
+func isHexBinary(s string) bool {
+	s = collapse(s)
+	for i := range len(s) {
+		if !isHexDigit(s[i]) {
+			return false
+		}
+	}
+	return len(s)%2 == 0
+}
 
-// isLanguage: the pattern is that of the type (§3.3.3).
-var isLanguage = matches(`[a-zA-Z]{1,8}(?:-[a-zA-Z0-9]{1,8})*`)
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func isLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+
+// isLanguage: the pattern of the type is [a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*
+// (§3.3.3).
+func isLanguage(s string) bool {
+	s = collapse(s)
+	first, length := true, 0
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c == '-' && length > 0:
+			first, length = false, 0
+		case length < 8 && (isLetter(c) || !first && '0' <= c && c <= '9'):
+			length++
+		default:
+			return false
+		}
+	}
+	return length > 0
+}
 
 // isNMTOKENLiteral: one or more characters that a name can have, in any order
 // (§3.3.4; XML 1.0 §2.3).
 func isNMTOKENLiteral(s string) bool {
 	s = collapse(s)
 	for _, r := range s {
-		if r != ':' && !isNameStartChar(r) && !isLaterNameChar(r) {
+		if !isNameChar(r) {
 			return false
 		}
 	}
 	return s != ""
 }
 
+func isNameChar(r rune) bool { return r == ':' || isNameStartChar(r) || isLaterNameChar(r) }
+
 // isNMTOKENSLiteral: at least one NMTOKEN, with whitespace between them
 // (§3.3.5).
 func isNMTOKENSLiteral(s string) bool {
-	tokens := strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(xmlSpace, r) })
-	for _, token := range tokens {
-		if !isNMTOKENLiteral(token) {
+	s = collapse(s)
+	for _, r := range s {
+		if !isNameChar(r) && !strings.ContainsRune(xmlSpace, r) {
 			return false
 		}
 	}
-	return len(tokens) > 0
+	return s != ""
 }
 
 // isNameLiteral: an NCName that may have colons, also as its first character
 // (§3.3.6; XML 1.0 §2.3).
 func isNameLiteral(s string) bool {
-	return isNCName(strings.ReplaceAll(collapse(s), ":", "_"))
+	s = collapse(s)
+	for i, r := range s {
+		if !isNameChar(r) || i == 0 && r != ':' && !isNameStartChar(r) {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // isNCNameLiteral: a name without a colon (§3.3.7).
 func isNCNameLiteral(s string) bool { return isNCName(collapse(s)) }
 
-var (
-	uriScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
-	// uriIPv6 is an authority with an IPv6 address, which is not looked at.
-	uriIPv6 = regexp.MustCompile(`^(?:[^@\[\]]*@)?\[[^\[\]]*\](?::[0-9]*)?$`)
-)
+// isScheme: the name of a URI scheme (RFC 2396, §3.1).
+func isScheme(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if !isLetter(c) && (i == 0 || c != '+' && c != '.' && c != '-' && (c < '0' || c > '9')) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// isIPv6Authority: an authority with an IPv6 address in brackets, which is not
+// looked at, after an optional user and before an optional port (RFC 2732, §3).
+func isIPv6Authority(s string) bool {
+	user, address, ok := strings.Cut(s, "[")
+	if !ok || user != "" && (strings.IndexByte(user, '@') != len(user)-1 || strings.Contains(user, "]")) {
+		return false
+	}
+	address, port, ok := strings.Cut(address, "]")
+	if !ok || strings.Contains(address, "[") {
+		return false
+	}
+	port, ok = strings.CutPrefix(port, ":")
+	return (ok || port == "") && digits(port) == len(port)
+}
 
 // isAnyURI: what is a URI reference (RFC 2396, amended by RFC 2732) once the
 // characters that a URI cannot have are escaped (§3.2.17). These are blanks,
@@ -145,7 +375,7 @@ func isAnyURI(s string) bool {
 		if _, rest, found = strings.Cut(rest, "%"); !found {
 			break
 		}
-		if len(rest) < 2 || !isHexBinary(rest[:2]) {
+		if len(rest) < 2 || !isHexDigit(rest[0]) || !isHexDigit(rest[1]) {
 			return false
 		}
 	}
@@ -155,7 +385,7 @@ func isAnyURI(s string) bool {
 	}
 	// A colon in the first segment is the end of a scheme.
 	if i := strings.IndexAny(s, ":/?"); i >= 0 && s[i] == ':' {
-		if !uriScheme.MatchString(s[:i]) {
+		if !isScheme(s[:i]) {
 			return false
 		}
 		s = s[i+1:]
@@ -166,7 +396,7 @@ func isAnyURI(s string) bool {
 			end = i
 		}
 		authority := rest[:end]
-		if strings.ContainsAny(authority, "[]") && !uriIPv6.MatchString(authority) {
+		if strings.ContainsAny(authority, "[]") && !isIPv6Authority(authority) {
 			return false
 		}
 		s = rest[end:]

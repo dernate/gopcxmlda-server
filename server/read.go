@@ -89,6 +89,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 	// The slot of an item rejected at decode time stays empty: that item's
 	// own condition is reported below without looking at it.
 	results := make([]backend.Result[backend.ItemSample], len(req.ItemList.Items))
+	values := h.newReplyValues(ctx, w)
 	ctx, cancel := h.withRequestDeadline(ctx, req.Options)
 	defer cancel()
 	timedOut := backend.Result[backend.ItemSample]{ResultID: xmlda.ErrTimedOut,
@@ -120,6 +121,10 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 	items := make([]xmlda.ItemValue, len(req.ItemList.Items))
 	var codes []xmlda.ErrorCode
 	for i, it := range req.ItemList.Items {
+		if err := values.next(); err != nil {
+			refuseResponse(h, w, "Read", soapVersion(doc), xmlda.ReadResponse{}, err, "")
+			return
+		}
 		if it.DecodeErr != nil {
 			iv, code := buildItemDecodeFailure(refs[i], it.ClientItemHandle, it.DecodeErr, req.Options)
 			items[i] = iv
@@ -127,6 +132,11 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 			continue
 		}
 		res := results[i]
+		if requestDeadlineExpired(ctx) && res.ResultID != timedOut.ResultID {
+			// This one is still unprocessed (§3.1.6, p.34).
+			res = timedOut
+			res.DiagnosticInfo = "the RequestDeadline passed before the value was ready to be sent"
+		}
 		resultID := res.ResultID
 		sample := res.Value
 		// A success-with-caveat code still carries a usable value: §2.6
@@ -139,9 +149,9 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *xm
 		// where the client is entitled to both the code and the data.
 		haveSample := hasUsableValue(resultID)
 
-		sample, haveSample, resultID = applyReqType(sample, haveSample, resultID, merged[i].ReqType)
+		sample, haveSample, resultID = values.convert(sample, haveSample, resultID, merged[i].ReqType)
 
-		items[i] = h.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
+		items[i] = values.buildItemValue(refs[i], it.ClientItemHandle, sample, haveSample, resultID, res.DiagnosticInfo, req.Options)
 		codes = append(codes, items[i].ResultID)
 	}
 

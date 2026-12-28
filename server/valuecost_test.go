@@ -1,0 +1,371 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// Tests for what checking and converting the values of one reply may cost: a
+// request of 13 KB that named the same item of 1 MB 500 times kept a processor
+// busy for up to 57 seconds, for a reply that was a fault anyway.
+
+// countChecked counts, until the test is over, the values of more than 1000
+// bytes that are checked or converted, and their bytes. during, if not nil, is
+// called for each.
+func countChecked(t *testing.T, during func(values int)) (values, bytes *int64) {
+	t.Helper()
+	values, bytes = new(int64), new(int64)
+	count := func(n int) {
+		if n < 1000 {
+			return
+		}
+		*values++
+		*bytes += int64(n)
+		if during != nil {
+			during(int(*values))
+		}
+	}
+	valuecheck.Counter.Store(&count)
+	t.Cleanup(func() { valuecheck.Counter.Store(nil) })
+	return values, bytes
+}
+
+// decodedValue is a value as a client could have written it.
+func decodedValue(t *testing.T, xsiType, content string) xmlda.Value {
+	t.Helper()
+	var v xmlda.Value
+	if err := xmlda.Decode([]byte(`<Value xmlns:xsi="`+xmlda.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
+		`" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v" xsi:type="`+xsiType+`">`+content+`</Value>`), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+const (
+	costItems = 500
+	costSize  = 64 << 10
+	costLimit = 1 << 20
+)
+
+// costHandler has an item A with value v, also as each of its 500 properties,
+// and as those of each of the elements that a Browse finds.
+func costHandler(t *testing.T, v xmlda.Value, cfg Config) *Handler {
+	t.Helper()
+	sample := goodSample(v)
+	properties := make([]backend.Property, costItems)
+	for i := range properties {
+		properties[i] = backend.Property{Name: fmt.Sprintf("p%d", i), Namespace: "urn:v", Value: v}
+	}
+	elements := []backend.BrowseElement{
+		{Name: "a", Ref: &backend.ItemRef{ItemName: "A"}, IsItem: true, Properties: properties[:costItems/2]},
+		{Name: "b", Ref: &backend.ItemRef{ItemName: "B"}, IsItem: true, Properties: properties[costItems/2:]},
+	}
+	return newTestHandler(t, backend.Backend{
+		Status: newTestStatus(),
+		Reader: funcReader(func(_ context.Context, items []backend.ReadRequestItem) (readResults, error) {
+			out := make(readResults, len(items))
+			for i := range out {
+				out[i].Value = sample
+			}
+			return out, nil
+		}),
+		Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+			return make(writeResults, len(items)), nil
+		}),
+		Browser:    &testBrowser{result: backend.BrowseResult{Elements: elements}},
+		Properties: &testProperties{props: map[backend.ItemRef][]backend.Property{{ItemName: "A"}: properties}},
+	}, cfg, nil)
+}
+
+// valueRequests are requests whose reply has 500 values, by operation. reqType
+// is an attribute, or empty.
+func valueRequests(reqType string) map[string]string {
+	items := `<ItemList ` + reqType + `>` + strings.Repeat(`<Items ItemName="A"/>`, costItems) + `</ItemList>`
+	out := map[string]string{
+		"Read":               opElement("Read", "", `<Options ReturnDiagnosticInfo="true"/>`+items),
+		"Subscribe":          opElement("Subscribe", `ReturnValuesOnReply="true"`, items),
+		"Subscribe, checked": opElement("Subscribe", `ReturnValuesOnReply="false"`, items),
+	}
+	written := `<Value xsi:type="xsd:string">x</Value>`
+	if reqType != "" {
+		written = `<Value xsi:type="xsd:double">1</Value>`
+	} else {
+		out["Browse"] = opElement("Browse", `ReturnAllProperties="true" ReturnPropertyValues="true"`, "")
+		out["GetProperties"] = opElement("GetProperties", `ReturnAllProperties="true" ReturnPropertyValues="true"`, `<ItemIDs ItemName="A"/>`)
+	}
+	out["Write"] = writeBody("true", `<Options ReturnDiagnosticInfo="true"/>`, strings.Repeat(`<Items ItemName="A">`+written+`</Items>`, costItems))
+	return out
+}
+
+// TestValueCost_IsBoundedByTheReply: whatever the number of items and the size
+// of their values, the bytes read to check and convert the values are no more
+// than the reply could have, plus one value.
+func TestValueCost_IsBoundedByTheReply(t *testing.T) {
+	digits := strings.Repeat("9", costSize)
+	for name, tc := range map[string]struct {
+		value   xmlda.Value
+		reqType string
+		fault   bool // or else no item has a value
+	}{
+		"string":     {value: xmlda.NewString(digits), fault: true},
+		"duration":   {value: xmlda.NewDuration("P" + digits + "Y"), fault: true},
+		"decimal":    {value: xmlda.NewDecimalValue(xmlda.Decimal(digits)), fault: true},
+		"gYear":      {value: decodedValue(t, "xsd:gYear", digits), fault: true},
+		"hexBinary":  {value: decodedValue(t, "xsd:hexBinary", digits), fault: true},
+		"with entry": {value: decodedValue(t, "xsd:token", digits+"&amp;"), fault: true},
+		"array": {value: xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits[:costSize/2], digits[:costSize/2]})),
+			fault: true},
+		"no text":             {value: xmlda.NewString(digits + "\x01")},
+		"no duration":         {value: xmlda.NewDuration("P" + digits)},
+		"mostly comment":      {value: decodedValue(t, "xsd:token", "x<!--"+digits+"-->")},
+		"converted":           {value: xmlda.NewString("0." + digits), reqType: "xsd:double"},
+		"not convertible":     {value: xmlda.NewString(digits + "x"), reqType: "xsd:double"},
+		"too large to fit in": {value: xmlda.NewString(digits), reqType: "xsd:int"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			attr := ""
+			if tc.reqType != "" {
+				attr = `ReqType="` + tc.reqType + `"`
+			}
+			for op, body := range valueRequests(attr) {
+				h := costHandler(t, tc.value, Config{MaxResponseBytes: costLimit})
+				_, read := countChecked(t, nil)
+				resp := postSOAP(t, h, body)
+				valuecheck.Counter.Store(nil)
+				raw := readBody(t, resp)
+				limit := int64(costLimit + costSize + 100)
+				if op == "Write" {
+					// A value that was read for a conversion that failed, or to
+					// xsd:string, is read again to be sent. Each has the limit.
+					limit *= 2
+				}
+				if *read > limit {
+					t.Errorf("%s: %d bytes of values were read, want at most %d", op, *read, limit)
+				}
+				if tc.reqType == "" && op == "Subscribe, checked" {
+					continue // has no values to look at
+				}
+				if *read == 0 {
+					t.Errorf("%s: no value was looked at, or none was counted", op)
+				}
+				if wantFault := tc.fault && op != "Write"; strings.Contains(raw, "Fault>") != wantFault {
+					t.Errorf("%s: want a fault: %v, got %.300s", op, wantFault, raw)
+				} else if !wantFault && op != "Subscribe, checked" && !strings.Contains(raw, "E_OUTOFMEMORY") &&
+					!strings.Contains(raw, "the item was written, but its value is not returned") && *read > costLimit {
+					t.Errorf("%s: nothing says why there are no values: %.300s", op, raw)
+				}
+			}
+		})
+	}
+}
+
+// TestValueCost_MemoryBudget: the same limit follows from Config.MaxBufferedBytes.
+func TestValueCost_MemoryBudget(t *testing.T) {
+	h := costHandler(t, xmlda.NewString(strings.Repeat("a", costSize)), Config{})
+	h.memory.limit = 2 * costLimit // less than New allows
+	_, read := countChecked(t, nil)
+	resp := postSOAP(t, h, valueRequests("")["Read"])
+	if limit := int64(2*costLimit + requestAllowance + costSize); *read > limit {
+		t.Errorf("%d bytes of values were read, want at most %d", *read, limit)
+	}
+	if f := decodeFault(t, resp); f.Code.Local != xmlda.ErrOutOfMemory.Local {
+		t.Errorf("fault %+v", f)
+	}
+}
+
+// TestValueCost_OneValueIsAlwaysLookedAt: a value above the limit can still
+// become one that is not.
+func TestValueCost_OneValueIsAlwaysLookedAt(t *testing.T) {
+	h := costHandler(t, xmlda.NewString("1."+strings.Repeat("0", 3*costLimit)), Config{MaxResponseBytes: costLimit})
+	resp := decodeResponse[xmlda.ReadResponse](t, postSOAP(t, h,
+		opElement("Read", "", `<ItemList ReqType="xsd:double"><Items ItemName="A"/></ItemList>`)))
+	if v := resp.RItemList.Items[0].Value; v == nil || !v.Equal(xmlda.NewFloat64(1)) {
+		t.Errorf("value %v, want 1", v)
+	}
+}
+
+// TestValueCost_PolledRefresh: a refresh that is too large is put together
+// again, reduced, after measuring what there is. Each step has the limit for
+// itself, and may exceed it by a value; the measuring has four times the limit, and what was checked once is not
+// checked again.
+func TestValueCost_PolledRefresh(t *testing.T) {
+	for name, tc := range map[string]struct {
+		value   xmlda.Value
+		reqType string
+	}{
+		"string":          {value: xmlda.NewString(strings.Repeat("a", costSize))},
+		"gYear":           {value: decodedValue(t, "xsd:gYear", strings.Repeat("9", costSize))},
+		"converted":       {value: xmlda.NewDecimalValue(xmlda.Decimal(strings.Repeat("9", costSize))), reqType: "xsd:string"},
+		"not convertible": {value: xmlda.NewString(strings.Repeat("a", costSize)), reqType: "xsd:double"},
+		"each too large":  {value: xmlda.NewString(strings.Repeat("a", 2*costLimit))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := costHandler(t, tc.value, Config{MaxResponseBytes: costLimit})
+			attr := ""
+			if tc.reqType != "" {
+				attr = `ReqType="` + tc.reqType + `"`
+			}
+			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, valueRequests(attr)["Subscribe, checked"]))
+			_, read := countChecked(t, nil)
+			_ = readBody(t, postSOAP(t, h, refreshBody("true", sub.ServerSubHandle)))
+			_, size := valuecheck.Size(&tc.value)
+			if limit := 8*costLimit + 4*size; *read > limit {
+				t.Errorf("%d bytes of values were read, want at most %d", *read, limit)
+			}
+		})
+	}
+}
+
+// TestValueCost_CheckedOnce: the encoder does not check again what has been
+// checked for the reply.
+func TestValueCost_CheckedOnce(t *testing.T) {
+	digits := strings.Repeat("9", costSize)
+	for name, v := range map[string]xmlda.Value{
+		"string":        xmlda.NewString(digits),
+		"decimal":       xmlda.NewDecimalValue(xmlda.Decimal(digits)),
+		"duration":      xmlda.NewDuration("P" + digits + "Y"), // goes out as a string, with a ValueTypeQualifier
+		"gYear":         decodedValue(t, "xsd:gYear", digits),
+		"array of any":  decodedValue(t, "opc:ArrayOfAnyType", `<opc:anyType xsi:type="xsd:token">`+digits+`</opc:anyType>`),
+		"array":         xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits})),
+		"with a prefix": decodedValue(t, "xsd:token", digits+"&lt;"),
+	} {
+		h := costHandler(t, v, Config{})
+		for op, body := range map[string]string{
+			"Read":          opElement("Read", "", `<ItemList><Items ItemName="A"/></ItemList>`),
+			"Write":         writeBody("true", "", `<Items ItemName="A"><Value xsi:type="xsd:anyURI">x</Value></Items>`),
+			"Subscribe":     opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A"/></ItemList>`),
+			"GetProperties": opElement("GetProperties", `ReturnPropertyValues="true"`, `<ItemIDs ItemName="A"/><PropertyNames xmlns:v="urn:v">v:p0</PropertyNames>`),
+		} {
+			values, _ := countChecked(t, nil)
+			raw := readBody(t, postSOAP(t, h, body))
+			sent := int64(strings.Count(raw, digits))
+			if sent == 0 || *values != sent {
+				t.Errorf("%s, %s: %d values were checked for %d that were sent", name, op, *values, sent)
+			}
+		}
+	}
+}
+
+// TestValueCost_DeadlineStopsIt: once the time for the request is over, no
+// further value is looked at, and the reply is E_TIMEDOUT. A Write reports its
+// results nevertheless.
+func TestValueCost_DeadlineStopsIt(t *testing.T) {
+	v := xmlda.NewString(strings.Repeat("a", 1000))
+	requests := valueRequests("")
+	delete(requests, "Subscribe, checked")
+	for op, body := range requests {
+		t.Run(op, func(t *testing.T) {
+			h := costHandler(t, v, Config{})
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			values, _ := countChecked(t, func(n int) {
+				if n == 3 {
+					<-ctx.Done()
+				}
+			})
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
+			req.Header.Set("Content-Type", "text/xml")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if *values != 3 {
+				t.Errorf("%d values were checked, want none after the third", *values)
+			}
+			if op == "Write" {
+				resp := decodeResponse[xmlda.WriteResponse](t, rec.Result())
+				if len(resp.RItemList.Items) != costItems {
+					t.Fatalf("%d results", len(resp.RItemList.Items))
+				}
+				for _, it := range resp.RItemList.Items {
+					if !it.ResultID.IsZero() || it.Value != nil || !strings.Contains(deref(it.DiagnosticInfo), "the time for the request was over") {
+						t.Fatalf("got %+v, want a successful write without a value, and why", it)
+					}
+				}
+				return
+			}
+			if f := decodeFault(t, rec.Result()); f.Code.Local != xmlda.ErrTimedOut.Local {
+				t.Errorf("fault %+v", f)
+			}
+			if n := h.subs.Count(); n != 0 {
+				t.Errorf("%d subscriptions are left that nobody knows of", n)
+			}
+		})
+	}
+}
+
+// TestValueCost_DeadlineStopsARefresh: the changes stay for the next one.
+func TestValueCost_DeadlineStopsARefresh(t *testing.T) {
+	h := costHandler(t, xmlda.NewString(strings.Repeat("a", 1000)), Config{})
+	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, valueRequests("")["Subscribe, checked"]))
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	values, _ := countChecked(t, func(n int) {
+		if n == 3 {
+			<-ctx.Done()
+		}
+	})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(refreshBody("false", sub.ServerSubHandle))).WithContext(ctx)
+	req.Header.Set("Content-Type", "text/xml")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if f := decodeFault(t, rec.Result()); f.Code.Local != xmlda.ErrTimedOut.Local || *values != 3 {
+		t.Errorf("%d values were checked, fault %+v", *values, f)
+	}
+	valuecheck.Counter.Store(nil)
+	resp := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", sub.ServerSubHandle)))
+	if len(resp.RItemList) != 1 || len(resp.RItemList[0].Items) != costItems {
+		t.Errorf("the next refresh does not have all items: %+v", resp.RItemList)
+	}
+}
+
+// TestValueCost_DeadlineStopsTheEncoder: the time can also be over while the
+// reply is written.
+func TestValueCost_DeadlineStopsTheEncoder(t *testing.T) {
+	h := costHandler(t, xmlda.NewString(strings.Repeat("a", 1000)), Config{})
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	h.cfg.ErrorText = func(xmlda.ErrorCode, string) string {
+		<-ctx.Done() // it is asked when all values have been checked
+		return "text"
+	}
+	body := strings.Replace(valueRequests("")["Read"], `<Items ItemName="A"/>`, `<Items ItemName="A" ReqType="xsd:nonsense"/>`, 1)
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Content-Type", "text/xml")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if f := decodeFault(t, rec.Result()); f.Code.Local != xmlda.ErrTimedOut.Local {
+		t.Errorf("fault %+v", f)
+	}
+}
+
+// TestRead_RequestDeadlineBetweenValues: "E_TIMEDOUT errors for unprocessed
+// items" (§3.1.6, p.34), also if it passes while the values are checked.
+func TestRead_RequestDeadlineBetweenValues(t *testing.T) {
+	h := costHandler(t, xmlda.NewString(strings.Repeat("a", 1000)), Config{})
+	deadline := time.Now().Add(300 * time.Millisecond)
+	values, _ := countChecked(t, func(n int) {
+		if n == 3 {
+			time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+		}
+	})
+	reply := postSOAP(t, h, strings.Replace(valueRequests("")["Read"],
+		`<Options `, `<Options RequestDeadline="`+deadline.UTC().Format(time.RFC3339Nano)+`" `, 1))
+	valuecheck.Counter.Store(nil)
+	resp := decodeResponse[xmlda.ReadResponse](t, reply)
+	if *values != 3 {
+		t.Errorf("%d values were checked, want 3", *values)
+	}
+	for i, it := range resp.RItemList.Items {
+		if processed := i < 3; processed != it.ResultID.IsZero() || processed != (it.Value != nil) || !processed && it.ResultID != xmlda.ErrTimedOut {
+			t.Fatalf("item %d: %+v", i, it)
+		}
+	}
+}

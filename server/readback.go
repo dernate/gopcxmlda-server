@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -38,7 +39,10 @@ type writtenValue struct {
 // E_WRITEONLY of a write-only item is not such a case: it means that the
 // value "may not be read from or returned as part of a write response"
 // (§3.1.9, p.38), and p.52 requires it.
-func (h *Handler) valuesAfterWrite(ctx context.Context, refs []backend.ItemRef, written []xmlda.ItemValue, results []backend.Result[backend.WriteOutcome]) []writtenValue {
+//
+// The error is that of replyValues.next; what is returned with it is not ready
+// to be sent.
+func (h *Handler) valuesAfterWrite(ctx context.Context, reply *replyValues, refs []backend.ItemRef, written []xmlda.ItemValue, results []backend.Result[backend.WriteOutcome]) ([]writtenValue, error) {
 	values := make([]writtenValue, len(results))
 	var reqs []backend.ReadRequestItem
 	var idx []int
@@ -61,9 +65,15 @@ func (h *Handler) valuesAfterWrite(ctx context.Context, refs []backend.ItemRef, 
 		}
 	}
 	for i := range values {
-		h.finishWrittenValue(&values[i], refs[i], written[i].Value)
+		if err := reply.next(); err != nil {
+			return values, err
+		}
+		if values[i].have && requestDeadlineExpired(ctx) {
+			values[i] = writtenValue{problem: "the item was written, but the RequestDeadline passed before its value was ready to be sent"}
+		}
+		h.finishWrittenValue(reply, &values[i], refs[i], written[i].Value)
 	}
-	return values
+	return values, nil
 }
 
 // readBack reads the items just written, and returns one entry for each of
@@ -127,14 +137,8 @@ func (h *Handler) readRecovered(ctx context.Context, reqs []backend.ReadRequestI
 
 // finishWrittenValue brings the value into the form the reply needs, or
 // removes it if no reply can carry it.
-func (h *Handler) finishWrittenValue(v *writtenValue, ref backend.ItemRef, written *xmlda.Value) {
+func (h *Handler) finishWrittenValue(reply *replyValues, v *writtenValue, ref backend.ItemRef, written *xmlda.Value) {
 	if !v.have {
-		return
-	}
-	if what, err := unencodable(v.sample); err != nil {
-		h.logItemProblem(h.log.Error, "written "+what, subjectOf(ref), "the backend's "+what+" for a written item cannot be encoded; replying without it",
-			"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
-		*v = writtenValue{problem: "the item was written, but its " + what + " cannot be represented: " + xmlda.ClientErrorText(err)}
 		return
 	}
 	// "The data type of the returned value(s) shall match the data type of
@@ -143,9 +147,18 @@ func (h *Handler) finishWrittenValue(v *writtenValue, ref backend.ItemRef, writt
 	// carries its own type, and the write it reports did succeed.
 	if written != nil && valueIsSent(v.sample) {
 		typ := written.TypeName()
-		if converted, ok := coerceToReqType(v.sample.Value, &typ); ok {
+		if !reply.mayConvert(&v.sample.Value, typ) {
+			// The check below does not look at the value either.
+		} else if converted, ok := coerceToReqType(v.sample.Value, &typ); ok {
 			v.sample.Value = converted
 		}
+	}
+	if what, err := reply.unencodable(&v.sample); errors.Is(err, errNotLookedAt) {
+		*v = writtenValue{problem: "the item was written, but its value is not returned: it would take too much work"}
+	} else if err != nil {
+		h.logItemProblem(h.log.Error, "written "+what, subjectOf(ref), "the backend's "+what+" for a written item cannot be encoded; replying without it",
+			"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
+		*v = writtenValue{problem: "the item was written, but its " + what + " cannot be represented: " + xmlda.ClientErrorText(err)}
 	}
 }
 

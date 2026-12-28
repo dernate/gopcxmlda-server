@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -24,9 +26,10 @@ func hasUsableValue(c xmlda.ErrorCode) bool {
 	return c.IsZero() || c.IsSuccess()
 }
 
-// checkEncodable is xmlda.Value.CheckEncodable. It is a variable only so
-// that a test can see what happens to a value the check misses.
-var checkEncodable = xmlda.Value.CheckEncodable
+// checkEncodable is xmlda.Value.CheckEncodable, the result of which v
+// remembers. It is a variable only so that a test can see what happens to a
+// value the check misses. Everything but replyValues.check goes through that.
+var checkEncodable = func(v *xmlda.Value) error { return valuecheck.Check(v) }
 
 // valueIsSent reports whether a client gets sample's value: whether there is
 // one, and its quality allows it (xmlda.ResolveValuePresence). A nil value is
@@ -44,12 +47,17 @@ func valueIsSent(sample backend.ItemSample) bool {
 //
 // The caller must take the item's result code from the returned ItemValue,
 // not from resultID, when it assembles the response's Errors list.
-func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
+func (r *replyValues) buildItemValue(ref backend.ItemRef, clientItemHandle string, sample backend.ItemSample, haveSample bool, resultID xmlda.ErrorCode, diagnosticInfo string, opts xmlda.RequestOptions) xmlda.ItemValue {
+	h := r.h
 	h.noteCode(resultID)
 	// A Value that was never constructed is not an error here:
 	// buildItemValue reports such an item without a value.
 	if haveSample {
-		if what, err := unencodable(sample); err != nil {
+		switch what, err := r.unencodable(&sample); {
+		case errors.Is(err, errNotLookedAt):
+			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrOutOfMemory
+			diagnosticInfo = joinDiagnostics("the server is configured not to spend as much on one reply as this value would take", diagnosticInfo)
+		case err != nil:
 			h.logItemProblem(h.log.Error, "item "+what, subjectOf(ref), "the backend's "+what+" for an item cannot be encoded; reporting E_FAIL for the item",
 				"itemPath", ref.ItemPath, "itemName", ref.ItemName, "error", err.Error())
 			sample, haveSample, resultID = backend.ItemSample{}, false, xmlda.ErrFail
@@ -64,13 +72,13 @@ func (h *Handler) buildItemValue(ref backend.ItemRef, clientItemHandle string, s
 }
 
 // unencodable reports which part of sample no response can carry, and why;
-// err is nil if there is none.
-func unencodable(sample backend.ItemSample) (what string, err error) {
+// err is nil if there is none. The value remembers that it was checked.
+func (r *replyValues) unencodable(sample *backend.ItemSample) (what string, err error) {
 	if err := sample.Quality.CheckEncodable(); err != nil {
 		return "quality", err
 	}
-	if valueIsSent(sample) {
-		return "value", checkEncodable(sample.Value)
+	if valueIsSent(*sample) {
+		return "value", r.check(&sample.Value)
 	}
 	return "", nil
 }

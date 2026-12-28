@@ -71,8 +71,8 @@ func postLossy(h *Handler, body, loss string, onWrite func()) {
 	}
 	defer func() { h.cfg.ErrorText = nil }()
 	if l.panics {
-		defer func(f func(xmlda.Value) error) { checkEncodable = f }(checkEncodable)
-		checkEncodable = func(xmlda.Value) error { panic("building the answer") }
+		defer func(f func(*xmlda.Value) error) { checkEncodable = f }(checkEncodable)
+		checkEncodable = func(*xmlda.Value) error { panic("building the answer") }
 	}
 	l.w.ResponseRecorder, l.w.onWrite = httptest.NewRecorder(), onWrite
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
