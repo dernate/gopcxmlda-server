@@ -1,76 +1,152 @@
-# Error Mapping
+# Result codes and faults
 
-How internal failures are mapped to OPC XML-DA's two independent error channels (REQ-ERROR-001..005). See
-`docs/architecture/decisions/005-backend-error-mapping.md` for the ADR-level rationale.
+The result codes of the specification (§3.1.9, pp. 37-38), when the server produces them and how a backend
+does. Deviations are listed in [limitations](../limitations.md).
 
-## The two channels
+## Fault or item
 
-1. **SOAP Fault** — the whole operation failed; no per-item results exist at all. Rendered by `soap.Fault`
-   with a QName code in the XML-DA namespace (or a zero-namespace code for transport-level failures that
-   happen before any OPC operation is identified, matching the real-world
-   `testdata/faults/fault_soap11_xml_syntax_error.response.xml` / `fault_soap12_invalid_datetime.response.xml`
-   shapes).
-2. **Per-item `ResultID`** — the operation succeeded overall; one or more items/properties carry an
-   abnormal condition (`E_...` critical, `S_...` non-critical/success). Deduplicated into the response's
-   `Errors` list via `wire.DedupeErrors`.
+An operation that fails as a whole is answered with a SOAP fault and no results (§2.6, p. 21). A condition
+of one item or property is a `ResultID` in the reply, and every code used is listed once in `Errors` with
+its text, unless the client sets `ReturnErrorText="false"` (by default it is false for `Browse` and
+`GetProperties` only).
 
-A backend/server implementation never chooses between these two by writing conditional logic — the *shape*
-of what it returns picks the channel automatically: a top-level `error` from a backend method always becomes
-a fault (there is no per-item slot for it), while a `backend.Result[T].ResultID` always becomes a per-item
-condition (there is no whole-operation slot it could occupy). See `docs/architecture/data-flow.md`.
+A backend chooses between the two by what it returns:
 
-## Standard OPC XML-DA codes (§3.1.9, pp. 37-38, plus OQ-1 additions)
+- An `error` from a backend method is a fault. The code is that of a `*backend.Error` (`Code`, `Err`);
+  `context.DeadlineExceeded` is `E_TIMEDOUT`; anything else, a `*backend.Error` without an `E_` code and a
+  panic are `E_FAIL`. `backend.ErrorCodeFor` is this rule. The client never gets the text of `Err`; it
+  goes to the log.
+- `backend.Result.ResultID`, `backend.Property.ResultID` and `backend.ChangeEvent.ResultID` are codes of
+  one item or property. A code that is zero or begins with `S_` comes with the value. An `E_` code means
+  there is none: the client gets the code and a bad quality. A code that begins with neither is treated as
+  an `E_` code.
 
-| Code | Kind | Meaning | Typical trigger |
+## Standard codes
+
+All are in the namespace `http://opcfoundation.org/webservices/XMLDA/1.0/`; package `xmlda` has a variable
+for each. "Server" says when the server produces the code itself; a backend can use every code.
+"Operations" are those for which §3 lists the code. `E_BADTYPE` and `E_INVALIDITEMID` are listed there but
+are missing from the table of §3.1.9.
+
+| Code (`xmlda` variable) | Server | As | Operations in the specification |
 |---|---|---|---|
-| `S_CLAMP` | success/non-critical | Write value clamped to valid range but write succeeded | Write, value outside item's engineering range |
-| `S_DATAQUEUEOVERFLOW` | success/non-critical | Buffered data purged due to resource limits | SubscriptionPolledRefresh, buffer overflow |
-| `S_UNSUPPORTEDRATE` | success/non-critical | Requested sampling rate not supported, closest used | Subscribe/SubscriptionPolledRefresh |
-| `E_ACCESS_DENIED` | critical | Access denied (incl. global write-disable policy) | Write when `Config.ReadOnly`, or backend ACL |
-| `E_BADTYPE` | critical | Value type invalid/unsupported for coercion | Write type mismatch, Read `ReqType` coercion failure |
-| `E_BUSY` | critical (fault only) | Subscription already being polled by a concurrent call | Overlapping SubscriptionPolledRefresh calls |
-| `E_FAIL` | critical | Unspecified failure | Generic backend/internal error fallback |
-| `E_INVALIDCONTINUATIONPOINT` | critical (fault only) | Continuation point invalid or filters changed | Browse pagination |
-| `E_INVALIDFILTER` | critical (fault only) | Browse filter combination invalid | Browse |
-| `E_INVALIDHOLDTIME` | critical (fault only) | HoldTime invalid | SubscriptionPolledRefresh |
-| `E_INVALIDITEMID` | critical | Invalid item identifier (OQ-1) | Write |
-| `E_INVALIDITEMNAME` | critical | ItemName malformed | Read/Write/Subscribe/Browse/GetProperties |
-| `E_INVALIDITEMPATH` | critical | ItemPath malformed | Read/Write/Subscribe/Browse/GetProperties |
-| `E_INVALIDPID` | critical | Property ID not recognized | GetProperties |
-| `E_NOSUBSCRIPTION` | critical (fault only) | All polled handles invalid | SubscriptionPolledRefresh |
-| `E_NOTSUPPORTED` | critical | Operation/feature not supported (also used for unknown top-level operation, OQ-2) | Write atomic quality+timestamp unsupported combination; unrecognized SOAP Body element |
-| `E_OUTOFMEMORY` | critical (fault only) | Server resource exhaustion | Any operation |
-| `E_RANGE` | critical | Value out of range | Read/Write/Subscribe |
-| `E_READONLY` | critical | Item is read-only | Write |
-| `E_SERVERSTATE` | critical (fault only) | Server state forbids this operation | ServerState=failed/suspended/noConfig |
-| `E_TIMEDOUT` | critical (both channels) | RequestDeadline exceeded | Any operation, whole-op or per-item depending on when the deadline elapsed |
-| `E_UNKNOWNITEMNAME` | critical | Item name not found | Read/Write/Subscribe/Browse/GetProperties |
-| `E_UNKNOWNITEMPATH` | critical | Item path not found | Read/Write/Subscribe/Browse/GetProperties |
-| `E_WRITEONLY` | critical | Item is write-only | Read/GetProperties |
+| `S_CLAMP` (`SuccessClamp`) | A write outcome with `Clamped` set and no other code | item | Write |
+| `S_DATAQUEUEOVERFLOW` (`SuccessDataQueueOverflow`) | Buffered values of an item were discarded | item | SubscriptionPolledRefresh |
+| `S_UNSUPPORTEDRATE` (`SuccessUnsupportedRate`) | An item gets another rate than the one asked for | item | Subscribe |
+| `E_ACCESS_DENIED` (`ErrAccessDenied`) | A write while `Config.ReadOnly` is set or there is no `Writer` | item | Read, Write, Subscribe, refresh |
+| `E_BADTYPE` (`ErrBadType`) | A value that is no literal of its type, an unknown type, an impossible `ReqType` conversion, a type name or `ReqType` that is too long | item | Read, Write, Subscribe, refresh |
+| `E_BUSY` (`ErrBusy`) | A refresh of a subscription that is being refreshed | fault | SubscriptionPolledRefresh |
+| `E_FAIL` (`ErrFail`) | A request without items (Read, Write, Subscribe); a failure without a more specific code; a value of the backend that cannot be sent; a malformed attribute of an item | both | all |
+| `E_INVALIDCONTINUATIONPOINT` (`ErrInvalidContinuationPoint`) | A continuation point that the server did not issue for this browse | fault | Browse |
+| `E_INVALIDFILTER` (`ErrInvalidFilter`) | A `BrowseFilter` that is not `all`, `branch` or `item` | fault | Browse |
+| `E_INVALIDHOLDTIME` (`ErrInvalidHoldTime`) | A `HoldTime` too far ahead, with `Config.StrictHoldTime` | fault | SubscriptionPolledRefresh |
+| `E_INVALIDITEMID` (`ErrInvalidItemID`) | never | item | Write |
+| `E_INVALIDITEMNAME` (`ErrInvalidItemName`) | An `ItemName` longer than `Config.MaxIdentifierLength` | item; fault for Browse | Read, Write, Subscribe, Browse, GetProperties |
+| `E_INVALIDITEMPATH` (`ErrInvalidItemPath`) | An `ItemPath` longer than `Config.MaxIdentifierLength` | item; fault for Browse | Read, Write, Subscribe, Browse, GetProperties |
+| `E_INVALIDPID` (`ErrInvalidPID`) | A property that was asked for and that the backend did not return | property | GetProperties, Browse |
+| `E_NOSUBSCRIPTION` (`ErrNoSubscription`) | A refresh without any valid handle | fault; in `Errors` if only some handles are invalid | SubscriptionPolledRefresh |
+| `E_NOTSUPPORTED` (`ErrNotSupported`) | An unknown operation; `Browse` or `GetProperties` without that backend interface; a write of quality or timestamp without a value | fault; item for the write | Write |
+| `E_OUTOFMEMORY` (`ErrOutOfMemory`) | A configured limit or overload, see below | fault; also item and property | all, as a fault |
+| `E_RANGE` (`ErrRange`) | A number that does not fit its type or the `ReqType`; a `Deadband` outside 0 to 100 | item | Read, Write, Subscribe, refresh |
+| `E_READONLY` (`ErrReadOnly`) | never | item | Write |
+| `E_SERVERSTATE` (`ErrServerState`) | The server state forbids the operation; a `Subscribe` or waiting refresh while the server shuts down | fault | all but GetStatus |
+| `E_TIMEDOUT` (`ErrTimedOut`) | A passed `RequestDeadline` or time limit (`Config.RequestTimeout`) | `RequestDeadline`: fault if passed on arrival, item if it passes during the operation. `RequestTimeout`: fault | all but `SubscriptionCancel`; for `GetStatus` beyond the fault list of p.45 |
+| `E_UNKNOWNITEMNAME` (`ErrUnknownItemName`) | never | item; fault for Browse | Read, Write, Subscribe, refresh, Browse, GetProperties |
+| `E_UNKNOWNITEMPATH` (`ErrUnknownItemPath`) | never | item; fault for Browse | Read, Write, Subscribe, refresh, Browse, GetProperties |
+| `E_WRITEONLY` (`ErrWriteOnly`) | never | item, property | Read, Write, Subscribe, GetProperties |
 
-Vendor-specific codes must live in the vendor's own XML namespace (never the OPC XML-DA namespace) and must
-still follow the `E_`/`S_` naming convention (`xmlda.ErrorCode` is a `QName`, so this is representable
-without special-casing).
+The server state rule is `server.DefaultRequiresFault`: in `failed` every operation but `GetStatus`, in
+`suspended` and `noConfig` `Read`, `Write` and `Subscribe`. `Config.RequiresFault` replaces it.
 
-## Backend error → OPC code mapping mechanism
+## E_OUTOFMEMORY
 
-- **Item-level conditions**: the backend directly sets `backend.Result[T].ResultID` to the appropriate
-  `xmlda.ErrorCode` — only the backend knows item-specific semantics (unknown/out-of-range/read-only/etc.),
-  so no generic inference is attempted.
-- **Whole-operation infrastructure failures**: the backend returns a plain Go `error`. The server applies a
-  deterministic default: `errors.Is(err, context.DeadlineExceeded)` → `E_TIMEDOUT`; anything else →
-  `E_FAIL`. A backend wanting more precision can return `*backend.Error{Fault, Err}`; the server
-  checks for it via `errors.As` before falling back to the default. This keeps simple backends simple (no
-  OPC vocabulary knowledge required for infrastructure errors) while letting sophisticated backends be
-  exact.
-- **ServerState-driven faults** (`E_SERVERSTATE`) are evaluated centrally by the server layer via
-  `server.DefaultRequiresFault(op, state)` before any backend call is even made — a backend never needs to check
-  `ServerState` itself.
+The server answers every limit of its configuration and overload with `E_OUTOFMEMORY`, not `E_BUSY`
+([limitations](../limitations.md#e_outofmemory-also-for-one-item-and-for-overload)). As an item code, which
+the specification does not list (§2.6, p. 21; §3.6.2, p. 65), it means:
 
-## What is deliberately *not* mapped
+- the value of this item does not fit into the reply within `Config.MaxResponseBytes`, or is larger than
+  the server is configured to check; the other items are delivered
+- a `ClientItemHandle` is longer than `Config.MaxIdentifierLength`
 
-Internal implementation details — Go error strings, stack traces, driver-specific error codes — are never
-passed through to a client verbatim. Every whole-operation fault's `Text` is either one of the fixed,
-spec-defined descriptions or a generic message; anything more specific is only available via server-side
-logging (`telemetry.Logger`), never via the wire response, per the security requirement that internal
-details must not leak to clients.
+A value within a few hundred bytes of `Config.MaxResponseBytes` can get this code too.
+
+## Success codes of the server and of a backend
+
+An item has one `ResultID`.
+
+- `S_UNSUPPORTEDRATE` in a `SubscribeResponse` replaces a success code of the backend. The backend's code is
+  delivered with a later refresh of the item.
+- `S_DATAQUEUEOVERFLOW` in a refresh replaces a success code of the backend.
+- `S_CLAMP` for `Clamped` is set only if the backend gave no code.
+- An error code of an item is never replaced by a success code.
+- In a write reply that was to return the value of a write-only item, `E_WRITEONLY` replaces the code of
+  the write, which then appears in `DiagnosticInfo`.
+
+## Vendor codes and codes that cannot be sent
+
+A vendor code is in a namespace of the vendor and begins with `E_` or `S_` (§3.1.9, p. 38). It is passed on
+as it is. A code without a namespace is sent and logged, because a client takes it for a standard code.
+
+A code whose name is no XML name, or whose namespace is no URI or contains `}` or U+FFFD, cannot be sent.
+An error code becomes `E_FAIL`. A success code is left out; value, quality and subscription state stay.
+Both are logged.
+
+## Faults on the wire
+
+Every fault has HTTP status 500
+([limitations](../limitations.md#every-soap-fault-has-http-status-500)). The reply is in the SOAP version
+of the request.
+
+| | SOAP 1.1 | SOAP 1.2 |
+|---|---|---|
+| OPC or vendor code | `faultcode` is the code (`q0:E_FAIL`) | `Code/Value` is `Sender` or `Receiver`, the code is in `Code/Subcode/Value` |
+| Request that cannot be read | `faultcode` `Client` | `Code/Value` `Sender` |
+| Header block with `mustUnderstand` | `faultcode` `MustUnderstand` | `Code/Value` `MustUnderstand` |
+| Text | `faultstring` | `Reason/Text` with `xml:lang` |
+
+In SOAP 1.2 the code is the sender's (`Sender`) for `E_ACCESS_DENIED`, `E_BADTYPE`,
+`E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDHOLDTIME`, `E_INVALIDITEMID`,
+`E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_INVALIDPID`, `E_NOSUBSCRIPTION`, `E_NOTSUPPORTED`,
+`E_RANGE`, `E_READONLY`, `E_UNKNOWNITEMNAME`, `E_UNKNOWNITEMPATH` and `E_WRITEONLY`, and wherever the
+server knows that the request is at fault, such as an empty item list or a request over a size limit.
+Otherwise it is `Receiver`.
+
+Some requests get a plain HTTP error and no fault: a method other than POST (405), another media type than
+`text/xml` or `application/soap+xml` (415), a body that does not arrive (408, 400) and a refused origin or
+host (403).
+
+## Texts and locales
+
+`xmlda.StandardErrorText` has the English text of each standard code. `Config.ErrorText` replaces them per
+code and locale; without a text of its own for a locale, English is sent. A vendor code without a text of
+`Config.ErrorText` gets "A vendor-specific error occurred: CODE." or "The operation succeeded with a
+vendor-specific condition: CODE.". Where the server has something more specific to say in a fault, such as
+which limit was exceeded, it says that in English, after the translated text if there is one. The faults
+for too many concurrent requests have a fixed English text.
+
+| Code | Built-in text |
+|---|---|
+| `E_ACCESS_DENIED` | Access to the requested item or operation was denied. |
+| `E_BADTYPE` | The requested data type is invalid or the value could not be converted to it. |
+| `E_BUSY` | The server is already processing another request affecting this subscription. |
+| `E_FAIL` | The operation failed for an unspecified reason. |
+| `E_INVALIDCONTINUATIONPOINT` | The supplied continuation point is invalid or its filters changed. |
+| `E_INVALIDFILTER` | The supplied browse filter combination is invalid. |
+| `E_INVALIDHOLDTIME` | The supplied hold time is invalid. |
+| `E_INVALIDITEMID` | The supplied item identifier is invalid. |
+| `E_INVALIDITEMNAME` | The supplied item name is malformed. |
+| `E_INVALIDITEMPATH` | The supplied item path is malformed. |
+| `E_INVALIDPID` | The requested property ID is not recognized. |
+| `E_NOSUBSCRIPTION` | An invalid set of subscription handles was passed to the request. |
+| `E_NOTSUPPORTED` | The requested operation or combination of options is not supported. |
+| `E_OUTOFMEMORY` | The server has insufficient resources to complete the operation. |
+| `E_RANGE` | The supplied value is outside the item's valid range. |
+| `E_READONLY` | The item is read-only. |
+| `E_SERVERSTATE` | The operation could not complete due to an abnormal server state. |
+| `E_TIMEDOUT` | The operation did not complete within the allowed time. |
+| `E_UNKNOWNITEMNAME` | The requested item name is not known to the server. |
+| `E_UNKNOWNITEMPATH` | The requested item path is not known to the server. |
+| `E_WRITEONLY` | The item is write-only. |
+| `S_CLAMP` | The supplied value was clamped to the item's valid range. |
+| `S_DATAQUEUEOVERFLOW` | Buffered data was discarded due to resource limits. |
+| `S_UNSUPPORTEDRATE` | The requested sampling rate is not supported; the closest supported rate was used. |
