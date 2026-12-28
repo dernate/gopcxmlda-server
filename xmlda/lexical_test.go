@@ -12,7 +12,9 @@ import (
 // literals are contents of an element of some type, as they are in the
 // document: those that XML Schema allows and those that it does not.
 // Unsupported are among the former, but beyond the range of the Go type.
-type literals struct{ Valid, Invalid, Unsupported []string }
+// Tolerated are not among them, but accepted from a client; see
+// toleratedLiterals.
+type literals struct{ Valid, Invalid, Unsupported, Tolerated []string }
 
 // readLiterals returns testdata/literals.json, which has them for each type of
 // XML Schema that a value can have. Package internal/schemacheck compares the
@@ -124,11 +126,49 @@ func TestLiteralsOfUnderstoodTypes(t *testing.T) {
 				}
 			}
 		}
-		for _, literal := range rows.Valid {
+		for _, literal := range slices.Concat(rows.Valid, rows.Tolerated) {
 			try(literal, true)
 		}
 		for _, literal := range slices.Concat(rows.Invalid, rows.Unsupported) {
 			try(literal, false)
+		}
+	}
+}
+
+// TestToleratedLiterals: they become the value that they are another spelling
+// of, and are sent as its literal. That is about what a client sends: a string
+// of the backend converts to another type only if it is a literal of it.
+func TestToleratedLiterals(t *testing.T) {
+	table := readLiterals(t)
+	for _, st := range []ScalarType{TypeBoolean, TypeFloat, TypeDouble} {
+		rows := table[string(st)].Tolerated
+		if len(rows) < 6 {
+			t.Errorf("%s has no tolerated literals", st)
+		}
+		for _, form := range rows {
+			var want string
+			switch text := strings.ToLower(strings.TrimSpace(form)); {
+			case st == TypeBoolean:
+				want = text
+			case text == "nan":
+				want = "NaN"
+			case text[0] == '-':
+				want = "-INF"
+			default:
+				want = "INF"
+			}
+			v := decoded(t, "xsd:"+string(st), form)
+			if out := encodeInResponse(t, v); !strings.Contains(out, ">"+want+"<") {
+				t.Errorf("%s %q is sent as %s, want %s", st, form, out, want)
+			}
+			if _, err := NewString(form).ConvertTo(st); err == nil {
+				t.Errorf("the string %q was converted to %s", form, st)
+			}
+		}
+	}
+	for st, rows := range table {
+		if _, ok := toleratedLiterals[ScalarType(st)]; ok != (len(rows.Tolerated) > 0) {
+			t.Errorf("%s: the table and toleratedLiterals do not agree whether anything is tolerated", st)
 		}
 	}
 }
@@ -158,7 +198,7 @@ func TestTimestampIsALiteral(t *testing.T) {
 // is a value.
 func TestNilIsABoolean(t *testing.T) {
 	for raw, want := range map[string]string{"true": "nil", "1": "nil", " true ": "nil", "false": "value", "0": "value", "": "value",
-		"TRUE": "error", "yes": "error", "2": "error", "\u00a0true": "error"} {
+		"TRUE": "nil", "False": "value", "T": "error", "yes": "error", "2": "error", "\u00a0true": "error"} {
 		for name, tag := range map[string]string{"value": `<Value xsi:type="xsd:int"%s/>`, "string": `<Value xsi:type="opc:ArrayOfString"><opc:string%s/></Value>`} {
 			if name == "value" && want == "value" {
 				tag = `<Value xsi:type="xsd:int"%s>5</Value>`

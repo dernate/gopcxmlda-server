@@ -154,14 +154,16 @@ func lint(t *testing.T, contents [][]byte) []string {
 }
 
 // TestLiterals_LibraryAgreesWithXmllint: which contents a value may have, of
-// every type that is passed through or understood. Those that the table
-// has as unsupported are valid, but beyond the range of the Go type.
+// every type that is passed through or understood. Two groups of
+// the table are left out of that: those that are unsupported are valid, but
+// beyond the range of the Go type; and there are those that are tolerated
+// inbound, not schema literals, on which there is no dispute.
 func TestLiterals_LibraryAgreesWithXmllint(t *testing.T) {
 	data, err := os.ReadFile("../../testdata/literals.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var table map[string]struct{ Valid, Invalid, Unsupported []string }
+	var table map[string]struct{ Valid, Invalid, Unsupported, Tolerated []string }
 	if err := json.Unmarshal(data, &table); err != nil {
 		t.Fatal(err)
 	}
@@ -174,11 +176,11 @@ func TestLiterals_LibraryAgreesWithXmllint(t *testing.T) {
 	var docs [][]byte
 	for _, typeName := range slices.Sorted(maps.Keys(table)) {
 		literals := table[typeName]
-		for _, literal := range slices.Concat(literals.Valid, literals.Invalid, literals.Unsupported) {
+		for _, literal := range slices.Concat(literals.Valid, literals.Invalid, literals.Unsupported, literals.Tolerated) {
 			content := fmt.Sprintf(value, "xsd:"+typeName, literal)
 			var v xmlda.Value
 			err := xmlda.Decode([]byte(content), &v)
-			apart := slices.Contains(literals.Unsupported, literal)
+			apart := slices.Contains(literals.Unsupported, literal) || slices.Contains(literals.Tolerated, literal)
 			rows = append(rows, row{typeName + " " + literal, err == nil, apart})
 			docs = append(docs, written(content))
 			if err == nil {

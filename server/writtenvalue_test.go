@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -190,15 +191,48 @@ func TestWrite_WhatDoesNotChangeAValue(t *testing.T) {
 // no number. testdata/literals.json has all of them.
 func TestWrite_OnlyLiteralsOfTheType(t *testing.T) {
 	expectRefused(t, []string{
-		typed("double", "0x1p-2"), typed("double", "1_0"), typed("float", "infinity"), typed("float", "+INF"),
-		typed("boolean", "T"), typed("boolean", "TRUE"),
-		// What client libraries write that use their language's own spelling.
-		typed("boolean", "True"), typed("boolean", "False"), typed("double", "nan"), typed("double", "inf"), typed("double", "-inf"),
-		typed("float", "NAN"), typed("double", "Infinity"), typed("double", "-Infinity"),
+		typed("double", "0x1p-2"), typed("double", "1_0"), typed("float", "+nan"), typed("double", "-NaN"), typed("double", "in f"),
+		typed("float", "inf\u00a0"), typed("boolean", "T"), typed("boolean", "f"), typed("boolean", "yes"), typed("boolean", "true\u00a0"),
 		typed("dateTime", "2026-01-01"), typed("dateTime", "2026-01-01T00:00:00,5Z"), typed("dateTime", "2026-01-01T00:00:00+14:01"),
 		typed("time", "1:00:00"), typed("date", "2026-01-01+23:59"), typed("int", "\u00a01"), typed("QName", "\u00a0xsd:a"),
 		typed("opc:ArrayOfDouble", "<double>1</double><double>0x10</double>"),
 	})
+}
+
+// TestWrite_FormsOfClientLibraries: what they write in place of a literal
+// (toleratedLiterals in package xmlda) reaches the backend as the value it
+// means, and is read back as that value's literal.
+func TestWrite_FormsOfClientLibraries(t *testing.T) {
+	inf, nan := math.Inf(1), math.NaN()
+	reader := newTestReader()
+	ref := backend.ItemRef{ItemName: "A"}
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: reader, Writer: &testWriter{reader: reader}}, Config{}, nil)
+	for _, tc := range []struct {
+		content string
+		want    xmlda.Value
+		literal string
+	}{
+		{typed("boolean", "True"), xmlda.NewBool(true), "true"},
+		{typed("boolean", "FALSE"), xmlda.NewBool(false), "false"},
+		{typed("double", "nan"), xmlda.NewFloat64(nan), "NaN"},
+		{typed("double", "inf"), xmlda.NewFloat64(inf), "INF"},
+		{typed("double", "-Infinity"), xmlda.NewFloat64(-inf), "-INF"},
+		{typed("float", "NAN"), xmlda.NewFloat32(float32(nan)), "NaN"},
+		{typed("float", "+Infinity"), xmlda.NewFloat32(float32(inf)), "INF"},
+		{typed("float", "-inf"), xmlda.NewFloat32(float32(-inf)), "-INF"},
+		{`<Value xsi:type="ArrayOfBoolean"><boolean>True</boolean></Value>`, xmlda.NewArrayValue(xmlda.NewBoolArray([]bool{true})), "true"},
+		{`<Value xsi:type="ArrayOfDouble"><double>-inf</double></Value>`, xmlda.NewArrayValue(xmlda.NewFloat64Array([]float64{-inf})), "-INF"},
+	} {
+		reader.Set(ref, xmlda.NewInt32(5))
+		reply := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, writeBody("false", "", `<Items ItemName="A">`+tc.content+`</Items>`)))
+		got := reader.values[ref]
+		if code := reply.RItemList.Items[0].ResultID; !code.IsZero() || fmt.Sprint(got) != fmt.Sprint(tc.want) || got.TypeName() != tc.want.TypeName() {
+			t.Errorf("%s: %v, the backend has %v, want %v", tc.content, code, got, tc.want) // NaN is not equal to itself
+		}
+		if raw := readBody(t, postSOAP(t, h, readRequestBody([]string{"A"}))); !strings.Contains(raw, ">"+tc.literal+"</") {
+			t.Errorf("%s is read back as %s, want %s", tc.content, raw, tc.literal)
+		}
+	}
 }
 
 // TestQNameValue_NamespaceIsAURI: a QName is "an anyURI and an NCName" (XML
