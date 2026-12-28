@@ -6,10 +6,12 @@
 // WARNING: the suite WRITES to the item that Fixture.WritableItem names: the
 // value of Fixture.WriteValue, also with a quality and a timestamp, and a
 // value of the WRONG TYPE. After a check that wrote, it writes back the value
-// that the item had before, and the quality as far as the backend lets it, and
-// reads the item until the value stays. It fails if the Write of that value
-// succeeds and the item does not get it. Only a NOTE says that the item was
-// not restored, if it refuses the value, could not be read or had none. It
+// that the item had before, and the quality and the timestamp as far as the
+// backend lets it, and reads the item until the value stays. It fails if the
+// Write of that value succeeds and the item does not get it. A NOTE, not a
+// failure, says that the quality or the timestamp is another one, as of a
+// backend that stamps writes itself, or that the item was not restored, if it
+// refuses the value, could not be read or had none. It
 // cannot be verified for an item whose value changes by itself, nor for a
 // device that applies a write more than four seconds after it accepted it, and
 // nothing is restored if the test process is killed. Run it against a test

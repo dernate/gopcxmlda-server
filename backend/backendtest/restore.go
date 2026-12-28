@@ -94,8 +94,16 @@ func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.Writ
 			s, readable := readOne(f, ref)
 			onItsWay = readable && value(s)
 		}
-		// Written back whether the item looks changed or not.
-		write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
+		// Written back whether the item looks changed or not, with the time it
+		// had. A backend that cannot write a timestamp refuses that as a whole.
+		var stamp *time.Time
+		if !had.Timestamp.IsZero() {
+			stamp = &had.Timestamp
+		}
+		write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Timestamp: stamp})
+		if refused != "" && stamp != nil {
+			write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
+		}
 		var restored bool
 		if refused == "" {
 			restored = settles(value)
@@ -107,10 +115,14 @@ func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.Writ
 		}
 		if restored && !both(now) {
 			// A backend that cannot write a quality refuses this as a whole.
-			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: &had.Timestamp})
+			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: stamp})
 			settles(both)
 		}
 		switch {
+		case restored && both(now) && !moves && stamp != nil && !now.Timestamp.Equal(*stamp):
+			t.Logf("NOTE: Fixture.WritableItem has its value and quality again, but not the timestamp %s: it has %s. "+
+				"The backend stamps writes itself, or cannot write a timestamp.",
+				stamp.Format(time.RFC3339Nano), now.Timestamp.Format(time.RFC3339Nano))
 		case restored && both(now):
 		case moves:
 			t.Logf("NOTE: %+v changes by itself, so it could not be checked that it was restored", ref)

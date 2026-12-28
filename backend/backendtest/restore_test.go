@@ -2,7 +2,10 @@ package backendtest
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -42,4 +45,44 @@ func TestSuite_RestoresWhatItWrites(t *testing.T) {
 // the item had must not leave the suite passing.
 func TestSuite_SaysWhatItCannotRestore(t *testing.T) {
 	catches(t, "keeps another value when the item gets back what it had")
+}
+
+// TestSuite_RestoresTheTimestamp: an item whose timestamp can be written has
+// afterwards the value, the quality and the time it had before.
+func TestSuite_RestoresTheTimestamp(t *testing.T) {
+	shortWaits(t)
+	for name, apply := range map[string]time.Duration{"at once": 0, "applies writes late": 60 * time.Millisecond} {
+		d := newDev()
+		d.ts, d.apply = time.Unix(5000, 0), apply
+		if apply > 0 {
+			applyWait = 400 * time.Millisecond
+		}
+		accepts(t, name, func() Fixture {
+			f := d.fix(xmlda.NewFloat64(2.5), false)
+			f.Backend.Writer = qualified{d, ""}
+			return f
+		})
+		time.Sleep(4 * apply)
+		s, _ := d.get("w")
+		if !s.Value.Equal(xmlda.NewFloat64(3)) || !s.Quality.IsGood() || !s.Timestamp.Equal(time.Unix(5000, 0)) {
+			t.Errorf("%s: after the suite the item is %s, %q of %v, it was 3, good of %v",
+				name, show(s.Value), s.Quality.QualityField(), s.Timestamp, time.Unix(5000, 0))
+		}
+	}
+}
+
+// TestSuite_NotesATimestampItCannotRestore: a backend that stamps writes
+// itself, and refuses to be told a time, is not failed for that.
+func TestSuite_NotesATimestampItCannotRestore(t *testing.T) {
+	d := newDev()
+	d.ts = time.Unix(5000, 0)
+	if _, ok := os.LookupEnv(childCase); ok {
+		shortWaits(t)
+		Run(t, func(*testing.T) Fixture { return d.fix(xmlda.NewFloat64(2.5), false) })
+		return
+	}
+	out := output(t, "stamps itself")
+	if !strings.Contains(out, "not the timestamp") || strings.Contains(out, "--- FAIL") {
+		t.Errorf("want a NOTE about the timestamp and no failure:\n%s", out)
+	}
 }
