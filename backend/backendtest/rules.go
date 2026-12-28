@@ -309,17 +309,20 @@ func testBrowseLimit(t *testing.T, f Fixture) {
 	}
 	for _, level := range levels {
 		all, allComplete := pages(level, 0)
-		one, oneComplete := pages(level, 1)
-		if !allComplete || !oneComplete {
-			t.Logf("NOTE: the pages of %+v do not end after %d, or there is no continuation point for the rest; "+
-				"they are not compared with the level in one piece", level, maxPages)
-			continue
-		}
 		slices.Sort(all)
-		slices.Sort(one)
-		if !slices.Equal(all, one) {
-			t.Errorf("Browse of %+v gives %q in one piece and %q in pages of one element; a continuation point has to "+
-				"lead to every element once", level, all, one)
+		for _, limit := range []int{1, 2} {
+			paged, complete := pages(level, limit)
+			if !allComplete || !complete {
+				t.Logf("NOTE: the pages of %+v do not end after %d, or there is no continuation point for the rest; "+
+					"they are not compared with the level in one piece", level, maxPages)
+				break
+			}
+			slices.Sort(paged)
+			if !slices.Equal(all, paged) {
+				t.Errorf("Browse of %+v gives %q in one piece and %q in pages of %d; a continuation point has to "+
+					"lead to every element once", level, all, paged, limit)
+				break
+			}
 		}
 	}
 }

@@ -487,3 +487,10 @@ func TestSuite_CatchesAReadOfFewerThanAsked(t *testing.T) {
 		"Read of more than 3 items returns only 3",
 	)
 }
+
+// TestSuite_CatchesAnElementLostBetweenLargerPages than of one element.
+func TestSuite_CatchesAnElementLostBetweenLargerPages(t *testing.T) {
+	catches(t,
+		"loses an element in pages of two",
+	)
+}
