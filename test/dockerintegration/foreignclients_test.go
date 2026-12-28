@@ -142,11 +142,12 @@ type foreignClientSpec struct {
 	// drivers long-poll and sleep between subscription polls, so this is
 	// well above their expected runtime.
 	exitTimeout time.Duration
-	// minChecks guards against a client that started, printed a couple
-	// of lines and stopped: a green run has to have asserted at least
-	// this much. Deliberately a floor, not the exact count, so adding a
-	// check to a driver does not fail the Go test.
-	minChecks int
+	// wantChecks is how many checks a green run of the driver makes,
+	// exactly. No driver has a check that legitimately depends on the
+	// reply: what is skipped if something is missing comes after a check
+	// that this is there. So a run with fewer has lost some, which nothing
+	// else might tell, and a driver with new ones needs a new number here.
+	wantChecks int
 	// skip, when set, is why this client does not run here.
 	skip string
 }
@@ -175,7 +176,7 @@ func foreignClients() []foreignClientSpec {
 			dockerfile:  "test/dockerintegration/clients/pyopcxmlda/Dockerfile",
 			realClient:  true,
 			exitTimeout: 180 * time.Second,
-			minChecks:   60,
+			wantChecks:  78,
 		},
 		{
 			name:       "haskell",
@@ -186,13 +187,13 @@ func foreignClients() []foreignClientSpec {
 			// depends only on stack.yaml, its lock file and driver.cabal,
 			// so editing the driver does not rebuild it.
 			exitTimeout: 180 * time.Second,
-			minChecks:   150,
+			wantChecks:  160,
 		},
 		{
 			name:        "zeep",
 			dockerfile:  "test/dockerintegration/clients/zeep/Dockerfile",
 			exitTimeout: 180 * time.Second,
-			minChecks:   45,
+			wantChecks:  57,
 		},
 	}
 
@@ -297,9 +298,8 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 		t.Fatalf("the %s client produced no CHECK lines at all — it did not get far enough "+
 			"to test anything. Output:\n%s", spec.name, out)
 	}
-	if checks < spec.minChecks {
-		t.Errorf("the %s client ran only %d checks, want at least %d — it stopped early. Output:\n%s",
-			spec.name, checks, spec.minChecks, out)
+	if problem := wrongCheckCount(spec, checks); problem != "" {
+		t.Errorf("%s. Output:\n%s", problem, out)
 	}
 	if state.ExitCode != 0 && len(failed) == 0 {
 		t.Errorf("%s client exited with %d but reported no failed check; output:\n%s",
@@ -314,6 +314,16 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 		kind = "an independent OPC XML-DA client implementation"
 	}
 	t.Logf("%d checks driven by %s (%s)", checks, spec.name, kind)
+}
+
+// wrongCheckCount says what is wrong with the number of checks a client made,
+// "" if it is the expected one.
+func wrongCheckCount(spec foreignClientSpec, checks int) string {
+	if checks == spec.wantChecks {
+		return ""
+	}
+	return fmt.Sprintf("the %s client made %d checks, want exactly %d: some were skipped, "+
+		"or its driver was changed and wantChecks was not", spec.name, checks, spec.wantChecks)
 }
 
 type foreignCheck struct{ name, detail string }
@@ -377,5 +387,22 @@ func TestParseForeignChecks(t *testing.T) {
 	// rather than passing on an empty run.
 	if n, f := parseForeignChecks("Traceback (most recent call last):\n"); n != 0 || len(f) != 0 {
 		t.Errorf("a crashed client parsed as %d checks / %d failures, want 0/0", n, len(f))
+	}
+}
+
+// TestWrongCheckCount: one check more or less than expected is a failure that
+// names both numbers, for every client.
+func TestWrongCheckCount(t *testing.T) {
+	for _, spec := range foreignClients() {
+		if got := wrongCheckCount(spec, spec.wantChecks); got != "" {
+			t.Errorf("%s with the expected number: %s", spec.name, got)
+		}
+		for _, n := range []int{spec.wantChecks - 1, spec.wantChecks + 1} {
+			got := wrongCheckCount(spec, n)
+			if !strings.Contains(got, fmt.Sprintf("made %d checks", n)) ||
+				!strings.Contains(got, fmt.Sprintf("exactly %d:", spec.wantChecks)) {
+				t.Errorf("%s with %d checks: %q", spec.name, n, got)
+			}
+		}
 	}
 }

@@ -35,7 +35,7 @@ RUN stack build --system-ghc --lock-file error-on-write --copy-bins --local-bin-
 # bullseye because haskell:9.10.2 is built on it, so that the glibc is the
 # same one. Every library the driver needs is in the image (verified with
 # ldd), libgmp for GHC's Integer included, so nothing is installed.
-FROM debian:bullseye-slim
+FROM debian:bullseye-slim@sha256:e5b6442dd2e9684cf5e87d8338b5968f3b348636fc0be6d7850a381e3731a2bd
 
 COPY --from=build /out/driver /usr/local/bin/driver
 
