@@ -72,11 +72,11 @@ func (v Value) CheckEncodable() error {
 		// these two do not define, no document is valid.
 		switch v.typeName.Space {
 		case Namespace:
-			return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", v.typeName.Local)
+			return fmt.Errorf("xmlda: OPC XML-DA has no type %s for values", lexical.Shortened(v.typeName.Local))
 		case XSDNamespace:
 			isLiteral, ok := otherBuiltInTypes[v.typeName.Local]
 			if !ok {
-				return fmt.Errorf("xmlda: XML Schema has no type %s for values", v.typeName.Local)
+				return fmt.Errorf("xmlda: XML Schema has no type %s for values", lexical.Shortened(v.typeName.Local))
 			}
 			if isLiteral != nil && !v.isNil {
 				if text, ok := simpleContent(v.raw.InnerXML); !ok || !isLiteral(text) {

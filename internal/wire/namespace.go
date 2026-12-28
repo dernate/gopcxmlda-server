@@ -242,7 +242,7 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			// check the operation below could come from a later root, and
 			// its handler would run on a payload that was never decoded.
 			if rootSeen {
-				return nil, head, fmt.Errorf("xmlda: second root element <%s>", se.Name.Local)
+				return nil, head, fmt.Errorf("xmlda: second root element <%s>", lexical.Shortened(se.Name.Local))
 			}
 			rootSeen = true
 			head.envNS = se.Name.Space
@@ -358,7 +358,7 @@ func checkUniqueAttrs(se xml.StartElement) error {
 			dup = slices.ContainsFunc(se.Attr[:i], func(b xml.Attr) bool { return b.Name == a.Name })
 		}
 		if dup {
-			return fmt.Errorf("xmlda: <%s> has two attributes %q", se.Name.Local, a.Name.Local)
+			return fmt.Errorf("xmlda: <%s> has two attributes %q", lexical.Shortened(se.Name.Local), lexical.Shortened(a.Name.Local))
 		}
 	}
 	return nil

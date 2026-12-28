@@ -816,7 +816,7 @@ func (v *ValueElement) decodeElement(d *xml.Decoder, start xml.StartElement, dep
 			v.Value = xmlda.NewNil(untyped)
 			return true, noContent(d, errNilContent)
 		}
-		return false, fmt.Errorf("xmlda: <%s> is missing a required xsi:type attribute", start.Name.Local)
+		return false, fmt.Errorf("xmlda: <%s> is missing a required xsi:type attribute", lexical.Shortened(start.Name.Local))
 	}
 	tn, err := resolveQNameIn(d, start.Attr, rawType)
 	if err != nil {

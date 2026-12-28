@@ -102,7 +102,7 @@ func checkRawContent(inner []byte, outside func(prefix string) prefixBinding) (m
 		b := outside(prefix)
 		uri := b.uri
 		if !b.bound && prefix != "" { // no default namespace is one of ""
-			return "", fmt.Errorf("%w %q", errUnboundPrefix, prefix)
+			return "", fmt.Errorf("%w %q", errUnboundPrefix, lexical.Shortened(prefix))
 		}
 		if err := checkDeclaration(prefix, uri); err != nil {
 			return "", err
@@ -163,7 +163,7 @@ var errUnboundPrefix = errors.New("unbound prefix")
 func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, error)) error {
 	check := func(n xml.Name) (uri string, err error) {
 		if !lexical.IsNCName(n.Local) {
-			return "", fmt.Errorf("%q is not a qualified name", flatName(n).Local)
+			return "", fmt.Errorf("%q is not a qualified name", lexical.Shortened(flatName(n).Local))
 		}
 		return resolve(n.Space)
 	}
