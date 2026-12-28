@@ -271,15 +271,38 @@ func (h *Handler) refreshItem(values *replyValues, it *subscription.RefreshItemR
 
 // refreshResponse converts res to its wire form. With the error of values.next
 // it is without the items from then on, except for their codes.
+//
+// A value that values does not look at, because the others take too much work
+// already, stays owed: it is taken out of res and comes with a later refresh.
+// To say E_OUTOFMEMORY and forget about it would leave the client with an old
+// value until the item changes again. With ReturnAllItems the item cannot be
+// missing in the reply and says so, but it is owed as well. The first item in
+// line is always looked at, so what was owed the longest goes first.
 func (h *Handler) refreshResponse(values *replyValues, res *subscription.RefreshResult, opts wire.RequestOptions, oc opContext) (wire.SubscriptionPolledRefreshResponse, error) {
 	invalidHandles := make([]string, len(res.InvalidHandles))
 	for i, hd := range res.InvalidHandles {
 		invalidHandles[i] = string(hd)
 	}
 
+	built := map[int]wire.ItemValue{}
+	owed := map[int]bool{}
+	var stopped error
+	for _, it := range res.InLine() {
+		if stopped = values.next(); stopped != nil {
+			break
+		}
+		values.skipped = false
+		built[it.Seq] = h.refreshItem(values, it, opts)
+		if values.skipped {
+			owed[it.Seq] = true
+		}
+	}
+	if stopped == nil {
+		res.Postpone(owed)
+	}
+
 	var rItemLists []wire.SubscriptionPolledRefreshReplyItemList
 	var codes []xmlda.ErrorCode
-	var stopped error
 	if len(invalidHandles) > 0 {
 		// §3.6.2: Errors are present "if Item Elements contain result codes
 		// or if 1 or more ServerSubHandles were invalid".
@@ -287,17 +310,14 @@ func (h *Handler) refreshResponse(values *replyValues, res *subscription.Refresh
 	}
 	for _, subRes := range res.Subscriptions {
 		items := make([]wire.ItemValue, len(subRes.Items))
-		for i := range subRes.Items {
-			it := &subRes.Items[i]
-			if stopped == nil {
-				stopped = values.next()
-			}
-			if stopped != nil {
+		for i, it := range subRes.Items {
+			iv, ok := built[it.Seq]
+			if !ok {
 				codes = append(codes, it.ResultID)
 				continue
 			}
-			items[i] = h.refreshItem(values, it, opts)
-			codes = append(codes, items[i].ResultID)
+			items[i] = iv
+			codes = append(codes, iv.ResultID)
 		}
 		rItemLists = append(rItemLists, wire.SubscriptionPolledRefreshReplyItemList{
 			SubscriptionHandle: string(subRes.Handle),

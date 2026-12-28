@@ -1,8 +1,10 @@
 package subscription
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,7 +64,12 @@ type RefreshItemResult struct {
 	// Read and Write.
 	DiagnosticInfo string
 
+	// Seq tells the entry apart from all others of the result.
+	Seq int
+
 	item *itemState // whose entry this is; an item's entries are adjacent
+	// inLine is the item's waitsSince.
+	inLine uint64
 	// waitsSince is that of the item, but 0 for ReturnAllItems, which has to
 	// report all of them. If it is not 0, Reduce may leave the entry for the
 	// next refresh.
@@ -85,6 +92,7 @@ type RefreshResult struct {
 	InvalidHandles     []Handle
 	Subscriptions      []RefreshSubscriptionResult
 
+	all     bool          // the request had ReturnAllItems
 	sending []sendingItem // what settle needs
 	purged  int           // changes left out by Reduce
 }
@@ -310,13 +318,16 @@ type sendingItem struct {
 	// S_DATAQUEUEOVERFLOW. All three are for a refresh that was reduced.
 	later, purged int
 	marked        bool
+	// owed says that a ReturnAllItems refresh had no value for the item
+	// (Postpone), so that the next one has to have it whether or not it changes.
+	owed bool
 }
 
 // lost reports whether changes of the item are missing.
 func (si *sendingItem) lost() bool { return si.overflowed || si.purged > 0 }
 
 // lostLater reports whether it is for a later refresh to say so, if they are.
-func (si *sendingItem) lostLater() bool { return si.later > 0 && !si.marked }
+func (si *sendingItem) lostLater() bool { return (si.later > 0 || si.owed) && !si.marked }
 
 // settle ends the delivery of si.
 //
@@ -328,9 +339,14 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	if delivered {
-		if si.later == 0 {
+		switch {
+		case si.later == 0 && si.owed:
+			if it.waitsSince == 0 {
+				it.waitsSince = m.waits.Add(1)
+			}
+		case si.later == 0:
 			it.waitsSince = 0
-		} else {
+		default:
 			sent := len(si.updates) - si.later
 			if it.waitsSince == 0 || sent > si.purged {
 				it.waitsSince = m.waits.Add(1) // behind those that got nothing
@@ -354,6 +370,8 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 			// next change measured from it (it.last), beginning with what
 			// the item has come to in the meantime.
 			it.last = *si.current
+			it.haveLast = !si.owed
+			it.overflowed = it.overflowed || si.owed && si.lost() && si.lostLater()
 			it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, nil)
 		}
 	case it.released:
@@ -379,6 +397,96 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 			m.metrics.IncDroppedSamples(over)
 		}
 		it.buffer = all
+	}
+}
+
+// InLine returns all entries of r in the order in which the caller should spend
+// on them what it has only a limited amount of: those of the items that have
+// waited longest first, and an item's own in the order of their changes. The
+// pointers are into r, and valid until it is changed.
+func (r *RefreshResult) InLine() []*RefreshItemResult {
+	var out []*RefreshItemResult
+	for _, s := range r.Subscriptions {
+		for i := range s.Items {
+			out = append(out, &s.Items[i])
+		}
+	}
+	slices.SortStableFunc(out, func(a, b *RefreshItemResult) int {
+		return cmp.Compare(a.inLine-1, b.inLine-1) // 0, not waiting, comes last
+	})
+	return out
+}
+
+// Postpone leaves the entries with these Seq for a later refresh, because the
+// caller cannot put their values into the reply, and with each of them the later
+// ones of the same item. They are not lost: they are recorded as waiting, like
+// those that Reduce has no room for, and go first the next time.
+//
+// After a ReturnAllItems refresh, which has to report every item, they stay in r
+// for the caller to say why there is no value. The item's value is reported again
+// by the next refresh, even if it does not change.
+//
+// Like Reduce it is for use by the function passed to PolledRefreshFunc only, and
+// can be called again if the first result was not used.
+func (r *RefreshResult) Postpone(seqs map[int]bool) {
+	if len(seqs) == 0 && !r.all {
+		return
+	}
+	type left struct {
+		entries, sent int
+		marked        bool
+	}
+	items := map[*itemState]left{}
+	for i := range r.Subscriptions {
+		s := &r.Subscriptions[i]
+		var kept []RefreshItemResult
+		for first := 0; first < len(s.Items); {
+			end := first + 1
+			for end < len(s.Items) && s.Items[end].item == s.Items[first].item {
+				end++
+			}
+			entries := s.Items[first:end]
+			first = end
+			l := left{entries: len(entries), sent: len(entries)}
+			if at := slices.IndexFunc(entries, func(e RefreshItemResult) bool { return seqs[e.Seq] }); at >= 0 {
+				l.sent = at
+			}
+			l.marked = slices.ContainsFunc(entries[:l.sent], isMarked)
+			items[entries[0].item] = l
+			if !r.all {
+				kept = append(kept, entries[:l.sent]...)
+			}
+		}
+		if !r.all {
+			s.Items = kept
+		}
+	}
+	for i := range r.sending {
+		si := &r.sending[i]
+		l, ok := items[si.it]
+		if !ok {
+			continue
+		}
+		switch n := l.entries - l.sent; {
+		case !r.all && n == 0:
+			continue
+		case !r.all:
+			si.later += n
+		case n == 0:
+			si.later, si.owed = 0, false
+			continue
+		case si.it.enableBuffering:
+			// The present value may follow the changes as one more entry.
+			added := l.entries + si.purged - len(si.updates)
+			si.later, si.owed = max(n-added, 0), true
+		default:
+			si.later, si.owed = len(si.updates), true
+		}
+		si.marked = l.marked
+	}
+	r.DataBufferOverflow = slices.ContainsFunc(r.sending, func(si sendingItem) bool { return si.lost() && !si.lostLater() })
+	if !r.all {
+		r.Subscriptions = slices.DeleteFunc(r.Subscriptions, func(s RefreshSubscriptionResult) bool { return len(s.Items) == 0 })
 	}
 }
 
@@ -484,8 +592,9 @@ func allClosed(callCtx context.Context, chans []<-chan struct{}) <-chan struct{}
 // "no changes", leaving it to discover the subscription is gone only on
 // the next poll.
 func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllItems bool) RefreshResult {
-	result := RefreshResult{InvalidHandles: invalid}
-	cmp := comparisons{}
+	result := RefreshResult{InvalidHandles: invalid, all: returnAllItems}
+	entries := 0
+	compared := comparisons{}
 	for _, s := range subs {
 		if s.ctx.Err() != nil {
 			result.InvalidHandles = append(result.InvalidHandles, s.handle)
@@ -503,7 +612,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 			si := sendingItem{it: it, updates: it.buffer, overflowed: it.overflowed}
 			updates := it.buffer
 			if returnAllItems {
-				updates = it.withCurrent(pushed, m.clock.Now(), cmp)
+				updates = it.withCurrent(pushed, m.clock.Now(), compared)
 				if it.haveLast {
 					current := it.cached
 					si.current = &current
@@ -535,9 +644,12 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 					HaveSample:       u.haveSample,
 					ResultID:         u.resultID,
 					DiagnosticInfo:   u.diagnosticInfo,
+					Seq:              entries,
 					item:             it,
+					inLine:           it.waitsSince,
 					waitsSince:       waitsSince,
 				})
+				entries++
 			}
 			it.buffer = nil
 			if it.overflowed {
@@ -573,7 +685,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 //     come first. The newest of them normally IS the current value and is
 //     not repeated; it is followed by the current one only where the two
 //     differ, which is when a deadband suppressed the latest movement.
-func (it *itemState) withCurrent(pushed bool, now time.Time, cmp comparisons) []update {
+func (it *itemState) withCurrent(pushed bool, now time.Time, compared comparisons) []update {
 	current := update{resultID: it.lastResultID, diagnosticInfo: it.lastDiagnosticInfo}
 	// An item currently in an abnormal condition reports that condition,
 	// not its stale last value dressed up as current. isFailure, not
@@ -592,7 +704,7 @@ func (it *itemState) withCurrent(pushed bool, now time.Time, cmp comparisons) []
 	}
 	newest := it.buffer[len(it.buffer)-1]
 	if newest.resultID == current.resultID && newest.haveSample == current.haveSample &&
-		(!newest.haveSample || !cmp.sampleChanged(newest.sample, current.sample, 0)) {
+		(!newest.haveSample || !compared.sampleChanged(newest.sample, current.sample, 0)) {
 		return it.buffer
 	}
 	return append(it.buffer[:len(it.buffer):len(it.buffer)], current)
