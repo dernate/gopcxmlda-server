@@ -47,11 +47,14 @@
 //	}
 //
 // No call into the backend, Fixture.Cleanup included, is waited for longer
-// than 30 seconds: the check that made it fails with the name of the method.
-// The backend is not judged by that method any further: each later check that
-// needs it fails at once with "not checked" and the name of the first check. A
-// backend whose calls rightly take longer than 30 seconds can therefore not be
-// tested with this version of the suite, in which the bound is fixed. A call
+// than 30 seconds, and a Read of several items one second longer for each item
+// after the first (79 seconds for 50): the check that made it fails with the
+// name of the method. The backend is not judged by that method any further:
+// each later check that needs it fails at once with "not checked" and the name
+// of the first check. What else is wrong that only those checks would find
+// stays hidden until the method returns; the run has failed all the same. A
+// backend whose calls rightly take longer than these bounds cannot be tested
+// with this version of the suite, in which they are fixed. A call
 // that is made with a context that is done has 5 seconds. The goroutine of a
 // call that does not return is left behind.
 //
@@ -64,6 +67,13 @@
 // A change of a watched item that a Write made has 5 seconds to come as an
 // event, or twice the rate that a SamplingRateReviser gives, up to 30 seconds.
 // A backend that looks for changes less often says so with that interface.
+//
+// A run takes a while, which is no sign that it hangs. About nine checks write
+// to WritableItem, and each then takes about a second to see that the item
+// keeps the value it is given back; 5 to 6 seconds if its value changes by
+// itself. With many calls of Run, one for each writable item, or a slow device,
+// the tests can exceed the 10 minutes that go test allows by default: give a
+// longer -timeout then.
 //
 // # What the suite cannot detect
 //
@@ -97,6 +107,9 @@
 //     or the item's value moves by itself or is gone again, as that of a
 //     command that resets itself;
 //   - a context that is cancelled while a call is running;
+//   - a device that applies writes in another order than they were made: to
+//     restore WritableItem the suite relies on the order, and such a device can
+//     be left changed without the suite noticing;
 //   - what the backend's own goroutines change later in what they returned,
 //     and data races: run the tests with -race.
 package backendtest
