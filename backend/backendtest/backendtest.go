@@ -555,7 +555,10 @@ func testWriteResultShape(t *testing.T, f Fixture) {
 				return false
 			}
 			want, err := f.WriteValue.ConvertTo(last.Value.Type())
-			return err == nil && last.Value.Equal(want)
+			if err != nil {
+				want = f.WriteValue // an array converts to nothing
+			}
+			return last.Value.Equal(want)
 		}
 		for end := time.Now().Add(applyWait); !written() && readable && time.Now().Before(end); {
 			time.Sleep(applyWait / 100)
@@ -937,8 +940,16 @@ func testWatchEvents(t *testing.T, f Fixture) {
 		if after, ok := readOne(f, f.WritableItem); ok && readable && len(got) == 1 && usable(got[0].ResultID) {
 			changed, now = !after.Value.Equal(before.Value), after.Value
 			if !changed {
-				t.Log("NOTE: after the Write, Fixture.WritableItem has the value it had before, so it cannot be " +
-					"checked that a change is sent; choose another Fixture.WriteValue")
+				want, err := f.WriteValue.ConvertTo(before.Value.Type())
+				if err != nil {
+					want = f.WriteValue
+				}
+				why := "the write has not arrived yet, as with a device that applies a write late, or it changed nothing"
+				if want.Equal(before.Value) {
+					why = "that is the value written; choose another Fixture.WriteValue"
+				}
+				t.Logf("NOTE: after the Write, Fixture.WritableItem has the value it had before, so it cannot be "+
+					"checked that a change is sent: %s", why)
 			}
 		}
 	}

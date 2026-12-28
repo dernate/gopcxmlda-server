@@ -337,3 +337,35 @@ func TestSuite_GivesAReadOfManyItemsMoreTime(t *testing.T) {
 		}
 	}
 }
+
+// TestSuite_NotesAboutAnArray: the value that was written is there.
+func TestSuite_NotesAboutAnArray(t *testing.T) {
+	d := newDev()
+	d.v, d.anyTyp = xmlda.NewArrayValue(xmlda.NewFloat64Array([]float64{1, 2})), true
+	f := d.fix(xmlda.NewArrayValue(xmlda.NewFloat64Array([]float64{3})), false)
+	if _, ok := os.LookupEnv(childCase); ok {
+		shortWaits(t)
+		testWriteResultShape(t, f)
+		return
+	}
+	if out := output(t, "array"); strings.Contains(out, "does not have the value written") {
+		t.Errorf("the log says of an array that was written that it was not:\n%s", out)
+	}
+}
+
+// TestSuite_NotesALateWrite: that it has not arrived is no matter of which
+// value was chosen.
+func TestSuite_NotesALateWrite(t *testing.T) {
+	d := newDev()
+	d.apply = 300 * time.Millisecond
+	f := d.fix(xmlda.NewFloat64(2.5), true)
+	if _, ok := os.LookupEnv(childCase); ok {
+		shortWaits(t)
+		testWatchEvents(t, f)
+		return
+	}
+	out := output(t, "late")
+	if strings.Contains(out, "choose another") || !strings.Contains(out, "applies a write late") {
+		t.Errorf("the NOTE about a write that has not arrived:\n%s", out)
+	}
+}
