@@ -10,7 +10,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
-const valueTag = `<Value xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:opc="` + Namespace + `" xsi:type="%s">%s</Value>`
+const valueTag = `<Value xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:opc="` + Namespace + `" xmlns:v="urn:v" xsi:type="%s">%s</Value>`
 
 // TestCheckedValue_ChangedBytesAreCheckedAgain: the bytes that Raw hands out
 // are the only part of a value that somebody else can change. If that happens
@@ -32,7 +32,7 @@ func TestCheckedValue_ChangedBytesAreCheckedAgain(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var v Value
-			if err := Decode(fmt.Appendf(nil, valueTag, tc.xsiType, tc.content), &v); err != nil {
+			if err := Decode(fmt.Appendf(nil, valueTag, tc.xsiType, tc.content), into(&v)); err != nil {
 				t.Fatal(err)
 			}
 			if err := valuecheck.Check(&v); err != nil {
@@ -68,22 +68,33 @@ func TestCheckedValue_ChangedBytesAreCheckedAgain(t *testing.T) {
 // TestCheckedValue_OtherContentIsCheckedAgain: what is made of a checked value
 // does not count as checked.
 func TestCheckedValue_OtherContentIsCheckedAgain(t *testing.T) {
+	e := ValueElement{Value: NewString("P1D")}
+	if err := valuecheck.Check(&e.Value); err != nil || !e.Value.isChecked() {
+		t.Fatal("not checked, or", err)
+	}
+	if err := applyValueTypeQualifier(&e, QName{XSDNamespace, "duration"}); err != nil {
+		t.Fatal(err)
+	}
+	if e.Value.Type() != TypeDuration || e.Value.isChecked() {
+		t.Error("a string that became a duration still counts as checked, or became none")
+	}
 	v := NewString("no duration")
 	if err := valuecheck.Check(&v); err != nil {
 		t.Fatal(err)
 	}
-	v.isNil = true // to get past the check of the literal
-	if err := applyValueTypeQualifier(&v, QName{XSDNamespace, "duration"}); err != nil {
-		t.Fatal(err)
+	e.Value = v
+	if applyValueTypeQualifier(&e, QName{XSDNamespace, "duration"}) == nil {
+		t.Error("something that is no duration became one")
 	}
-	v.isNil = false
-	if v.isChecked() || valuecheck.Check(&v) == nil {
-		t.Error("a string that became a duration still counts as checked")
+	v.typ = TypeDuration // which nothing does, and which would keep the mark
+	v.checked = checkMark{}
+	if valuecheck.Check(&v) == nil {
+		t.Error("something that is no duration passed as one")
 	}
 	if v.isChecked() {
 		t.Error("a value that did not pass counts as checked")
 	}
-	if err := Decode(fmt.Appendf(nil, valueTag, "xsd:string", "x"), &v); err != nil || v.isChecked() {
+	if err := Decode(fmt.Appendf(nil, valueTag, "xsd:string", "x"), into(&v)); err != nil || v.isChecked() {
 		t.Errorf("a decoded value counts as checked, or %v", err)
 	}
 }
@@ -109,7 +120,7 @@ func TestLongLiteralsAreReadOnce(t *testing.T) {
 		}
 		var out strings.Builder
 		start := xml.StartElement{Name: xml.Name{Local: "Value"}}
-		if err := xml.NewEncoder(&out).EncodeElement(v, start); err != nil {
+		if err := xml.NewEncoder(&out).EncodeElement(ValueElement{Value: v}, start); err != nil {
 			t.Errorf("%s: %v", v.TypeName(), err)
 		}
 		inner := out.String()[strings.Index(out.String(), ">")+1:]
@@ -122,7 +133,7 @@ func TestLongLiteralsAreReadOnce(t *testing.T) {
 func decoded(t *testing.T, xsiType, content string) Value {
 	t.Helper()
 	var v Value
-	if err := Decode(fmt.Appendf(nil, valueTag, xsiType, content), &v); err != nil {
+	if err := Decode(fmt.Appendf(nil, valueTag, xsiType, content), into(&v)); err != nil {
 		t.Fatal(err)
 	}
 	return v

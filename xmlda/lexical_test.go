@@ -50,12 +50,12 @@ func TestLiteralsOfPassedThroughTypes(t *testing.T) {
 			}
 			try := func(literal string, want bool) {
 				var v, a Value
-				err := Decode([]byte(`<Value `+ns+` xsi:type="xsd:`+name+`">`+literal+`</Value>`), &v)
+				err := Decode([]byte(`<Value `+ns+` xsi:type="xsd:`+name+`">`+literal+`</Value>`), into(&v))
 				if (err == nil) != want {
 					t.Errorf("%q: %v, valid should be %v", literal, err, want)
 				}
 				arrayErr := Decode([]byte(`<Value `+ns+` xsi:type="p:ArrayOfAnyType"><anyType xsi:type="xsd:`+name+`">`+
-					literal+`</anyType></Value>`), &a)
+					literal+`</anyType></Value>`), into(&a))
 				if (arrayErr == nil) != want {
 					t.Errorf("%q in an array: %v, valid should be %v", literal, arrayErr, want)
 				}
@@ -95,7 +95,7 @@ func TestLiteralsOfUnderstoodTypes(t *testing.T) {
 			t.Errorf("%s has no check for its literals", name)
 		}
 		decode := func(xsiType, content string) (v Value, err error) {
-			err = Decode(fmt.Appendf(nil, valueTag, xsiType, content), &v)
+			err = Decode(fmt.Appendf(nil, valueTag, xsiType, content), into(&v))
 			return v, err
 		}
 		try := func(literal string, want bool) {
@@ -206,7 +206,7 @@ func TestNilIsABoolean(t *testing.T) {
 			doc := strings.Replace(fmt.Sprintf(tag, ` xsi:nil="`+raw+`"`), "<Value", `<Value xmlns:xsi="`+XSINamespace+
 				`" xmlns:xsd="`+XSDNamespace+`" xmlns:opc="`+Namespace+`"`, 1)
 			var v Value
-			err := Decode([]byte(doc), &v)
+			err := Decode([]byte(doc), into(&v))
 			got := "value"
 			if elems, _ := v.array.data.([]*string); err != nil {
 				got = "error"

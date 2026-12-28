@@ -1,10 +1,7 @@
 package xmlda
 
 import (
-	"encoding/xml"
 	"errors"
-	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -149,64 +146,4 @@ func ResolveValuePresence(q OPCQuality, haveLastKnown bool) bool {
 		return haveLastKnown && q.QualityField() == QualityBadLastKnownValue
 	}
 	return true
-}
-
-// MarshalXML implements xml.Marshaler, matching the observed wire shape
-// (testdata/responses/subscribe_680.response.xml):
-// <Quality LimitField="none" QualityField="good" VendorField="0" xsi:type="opc:OPCQuality"/>.
-func (q OPCQuality) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
-	if err := q.CheckEncodable(); err != nil {
-		return err
-	}
-	start.Attr = mergeAttrs(start.Attr, typeAttrs(e, start.Attr, QName{Space: Namespace, Local: "OPCQuality"})...)
-	if q.qualityField != "" {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "QualityField"}, Value: string(q.qualityField)})
-	}
-	if q.limitField != "" {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "LimitField"}, Value: string(q.limitField)})
-	}
-	if q.vendorField != 0 {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "VendorField"}, Value: strconv.Itoa(int(q.vendorField))})
-	}
-	if err := e.EncodeToken(start); err != nil {
-		return err
-	}
-	return e.EncodeToken(start.End())
-}
-
-// UnmarshalXML implements xml.Unmarshaler.
-//
-// The element is consumed first, before any attribute is validated, so
-// that a rejected VendorField still leaves the decoder positioned after
-// this element's end tag. ItemValue.UnmarshalXML's own token loop depends
-// on that: it records a bad Quality as one item's condition and carries
-// on with the next item, which it can only do if the stream is where it
-// expects.
-func (q *OPCQuality) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	contentErr := noContent(d, errors.New("xmlda: a quality consists of attributes, but the element has content"))
-	*q = OPCQuality{}
-	// A blank attribute is a missing one (§3.1.2 p.28), which leaves the
-	// schema's default.
-	if v, ok := presentAttr(start.Attr, "QualityField"); ok {
-		qf := QualityField(v)
-		if !definedQualities[qf] {
-			return fmt.Errorf("xmlda: %q is not a QualityField", v)
-		}
-		q.qualityField = qf
-	}
-	if v, ok := presentAttr(start.Attr, "LimitField"); ok {
-		lf := LimitField(v)
-		if !definedLimits[lf] {
-			return fmt.Errorf("xmlda: %q is not a LimitField", v)
-		}
-		q.limitField = lf
-	}
-	if v, ok := presentAttr(start.Attr, "VendorField"); ok {
-		u, err := parseUnsigned(v, 8)
-		if err != nil {
-			return fmt.Errorf("xmlda: invalid Quality VendorField %q: %w", v, err)
-		}
-		q.vendorField = uint8(u)
-	}
-	return contentErr
 }

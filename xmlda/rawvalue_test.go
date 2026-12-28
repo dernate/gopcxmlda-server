@@ -103,7 +103,7 @@ func encodeInResponse(t *testing.T, v Value) string {
 	var buf bytes.Buffer
 	e := xml.NewEncoder(&buf)
 	defer DeclareAncestorNamespaces(e, ResponseNamespaces())()
-	if err := e.EncodeElement(v, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
+	if err := e.EncodeElement(ValueElement{Value: v}, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
 		t.Fatalf("encode: %v", err)
 	}
 	return `<R xmlns="` + Namespace + `" xmlns:opc="` + Namespace + `" xmlns:xsd="` + XSDNamespace +
@@ -211,15 +211,15 @@ func TestRawValue_AcceptedContentIsReemittedWellFormed(t *testing.T) {
 				t.Errorf("content changed: want %s in\n%s", tc.want, out)
 			}
 			var back struct {
-				Value Value `xml:"Value"`
+				Value ValueElement `xml:"Value"`
 			}
 			if err := decodeFragment([]byte(out), &back); err != nil {
 				t.Fatalf("decoding the output: %v\n%s", err, out)
 			}
-			if want := (QName{"urn:v", "T"}); back.Value.TypeName() != want {
-				t.Errorf("type became %v, want %v:\n%s", back.Value.TypeName(), want, out)
+			if want := (QName{"urn:v", "T"}); back.Value.Value.TypeName() != want {
+				t.Errorf("type became %v, want %v:\n%s", back.Value.Value.TypeName(), want, out)
 			}
-			raw, _ := back.Value.Raw()
+			raw, _ := back.Value.Value.Raw()
 			orig, _ := it.Value.Raw()
 			for p, uri := range orig.Namespaces {
 				if raw.Namespaces[p] != uri {
@@ -288,13 +288,13 @@ func FuzzRawValue(f *testing.F) {
 			}
 			assertSameContent(t, doc, out)
 			var back struct {
-				Value Value `xml:"Value"`
+				Value ValueElement `xml:"Value"`
 			}
 			if err := Decode([]byte(out), &back); err != nil {
 				t.Fatalf("decoding the output: %v\n%s", err, out)
 			}
-			if back.Value.TypeName() != it.Value.TypeName() {
-				t.Fatalf("type became %v, want %v:\n%s", back.Value.TypeName(), it.Value.TypeName(), out)
+			if back.Value.Value.TypeName() != it.Value.TypeName() {
+				t.Fatalf("type became %v, want %v:\n%s", back.Value.Value.TypeName(), it.Value.TypeName(), out)
 			}
 		}
 	})

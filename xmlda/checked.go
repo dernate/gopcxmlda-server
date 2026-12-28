@@ -10,22 +10,22 @@ import (
 )
 
 // A value that a backend returns is checked before it goes into a reply
-// (CheckEncodable), and MarshalXML may not write one that nobody has checked.
+// (CheckEncodable), and the encoder in package wire may not write one that nobody
+// has checked.
 // So that this is not done twice, the check that package server makes leaves a
-// checkMark in the value, and MarshalXML skips the check for a value that has
-// one.
+// checkMark in the value, and the encoder, which calls valuecheck.Check for every
+// value, gets the answer without another look at the content.
 //
 // The mark cannot be on a value with another content than the one that was
 // checked:
 //
-//   - Only this package sets it, in checkOnce after a successful check, and in
-//     withQualifier on what it derived from a checked value itself. No exported
-//     function does.
-//   - No caller can change a Value: its fields are not exported, and the
+//   - Only checkOnce sets it, after a successful check. Of other packages those
+//     of this module can call that, through valuecheck.Check, but not set the
+//     mark without it.
+//   - Nobody can change a Value: its fields are not exported, and the
 //     constructors and accessors copy what they are given and hand out. Copying
-//     a marked value copies its content too, and decoding into one replaces it
-//     together with its mark. The two functions that change a value in place
-//     are of this package, and applyValueTypeQualifier removes the mark.
+//     a marked value copies its content too. The one function that changes a
+//     value in place, valuecheck.SetRaw, replaces it together with its mark.
 //   - The exception are the bytes of RawValue.InnerXML, which Raw hands out
 //     without a copy. The mark therefore has a hash of them, taken before the
 //     check, and holds only as long as they have it. The hash is seeded at

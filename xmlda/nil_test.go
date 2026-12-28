@@ -47,7 +47,7 @@ func TestNewNil_OnTheWire(t *testing.T) {
 		}
 	}
 
-	arr, err := xml.Marshal(NewArrayValue(NewAnyArray([]Value{NewInt32(1), unknown})))
+	arr, err := xml.Marshal(ValueElement{Value: NewArrayValue(NewAnyArray([]Value{NewInt32(1), unknown}))})
 	if err != nil || !bytes.Contains(arr, []byte(`<anyType`+xsi+` xsi:nil="true"></anyType>`)) {
 		t.Errorf("in an array: %s, %v", arr, err)
 	}

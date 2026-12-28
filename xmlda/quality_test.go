@@ -10,8 +10,8 @@ func marshalQuality(t *testing.T, q OPCQuality) []byte {
 	t.Helper()
 	out, err := xml.Marshal(struct {
 		XMLName xml.Name
-		Quality OPCQuality
-	}{XMLName: xml.Name{Local: "root"}, Quality: q})
+		Quality QualityElement
+	}{XMLName: xml.Name{Local: "root"}, Quality: QualityElement{q}})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -21,12 +21,12 @@ func marshalQuality(t *testing.T, q OPCQuality) []byte {
 func unmarshalQuality(t *testing.T, doc []byte) OPCQuality {
 	t.Helper()
 	var wrapper struct {
-		Quality OPCQuality `xml:"Quality"`
+		Quality QualityElement `xml:"Quality"`
 	}
 	if err := Decode(doc, &wrapper); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, doc)
 	}
-	return wrapper.Quality
+	return wrapper.Quality.Quality
 }
 
 func TestOPCQuality_DefaultsAndRoundTrip(t *testing.T) {
@@ -135,19 +135,19 @@ func TestOPCQuality_RealFixtureShape(t *testing.T) {
 	// <Quality LimitField="none" QualityField="good" VendorField="0" xsi:type="ns1:OPCQuality"/>
 	doc := []byte(`<Quality xmlns:xsi="` + XSINamespace + `" xmlns:ns1="` + Namespace + `" LimitField="none" QualityField="good" VendorField="0" xsi:type="ns1:OPCQuality"/>`)
 	var wrapper struct {
-		Quality OPCQuality `xml:"Quality"`
+		Quality QualityElement `xml:"Quality"`
 	}
 	if err := Decode(doc, &wrapper); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	if !wrapper.Quality.IsGood() {
+	if !wrapper.Quality.Quality.IsGood() {
 		t.Fatalf("expected good quality")
 	}
-	if wrapper.Quality.LimitField() != LimitNone {
-		t.Fatalf("got %s, want none", wrapper.Quality.LimitField())
+	if wrapper.Quality.Quality.LimitField() != LimitNone {
+		t.Fatalf("got %s, want none", wrapper.Quality.Quality.LimitField())
 	}
-	if wrapper.Quality.VendorField() != 0 {
-		t.Fatalf("got %d, want 0", wrapper.Quality.VendorField())
+	if wrapper.Quality.Quality.VendorField() != 0 {
+		t.Fatalf("got %d, want 0", wrapper.Quality.Quality.VendorField())
 	}
 }
 
@@ -175,15 +175,15 @@ func TestQualityValue_RoundTrip(t *testing.T) {
 
 	out, err := xml.Marshal(struct {
 		XMLName xml.Name
-		Value   Value
-	}{XMLName: xml.Name{Local: "root"}, Value: v})
+		Value   ValueElement
+	}{XMLName: xml.Name{Local: "root"}, Value: ValueElement{Value: v}})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
 	wire := string(out)
 
-	// The duplicate-attribute trap: OPCQuality.MarshalXML writes its own
-	// xsi:type, so Value.MarshalXML must not add one as well. encoding/xml
+	// The duplicate-attribute trap: QualityElement writes its own
+	// xsi:type, so ValueElement must not add one as well. encoding/xml
 	// happily emits the same attribute twice, and the result is not
 	// well-formed XML — a class of defect this repository has shipped
 	// before.
@@ -205,12 +205,12 @@ func TestQualityValue_RoundTrip(t *testing.T) {
 	// prefix bindings the encoder emitted are the ones resolving the
 	// xsi:type — the round trip a peer actually performs.
 	var wrapper struct {
-		Value Value `xml:"Value"`
+		Value ValueElement `xml:"Value"`
 	}
 	if err := Decode(out, &wrapper); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	back := wrapper.Value
+	back := wrapper.Value.Value
 	if back.Kind() != KindQuality {
 		t.Fatalf("decoded Kind() = %v, want quality", back.Kind())
 	}
@@ -238,7 +238,7 @@ func TestQualityValue_EqualIgnoresAttributePresence(t *testing.T) {
 	var bare Value
 	doc := `<Value xmlns:xsi="` + XSINamespace + `" xmlns:opc="` + Namespace +
 		`" xsi:type="opc:OPCQuality"/>`
-	if err := Decode([]byte(doc), &bare); err != nil {
+	if err := Decode([]byte(doc), into(&bare)); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
 	if bare.Kind() != KindQuality {
@@ -307,11 +307,11 @@ func TestOPCQuality_OnlyDefinedValues(t *testing.T) {
 	}
 
 	for _, q := range []OPCQuality{NewQuality("BAD", LimitNone, 0), NewQuality(QualityGood, "None", 0)} {
-		if out, err := xml.Marshal(q); err == nil || q.CheckEncodable() == nil {
+		if out, err := xml.Marshal(QualityElement{q}); err == nil || q.CheckEncodable() == nil {
 			t.Errorf("sent an undefined quality: %s", out)
 		}
 	}
-	out, err := xml.Marshal(NewQuality("", "", 0))
+	out, err := xml.Marshal(QualityElement{NewQuality("", "", 0)})
 	if err != nil || strings.Contains(string(out), "Field") {
 		t.Errorf("the default quality: %s, %v", out, err)
 	}

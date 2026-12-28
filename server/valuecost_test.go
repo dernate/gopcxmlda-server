@@ -93,12 +93,12 @@ func (s *contextOfStatus) GetStatus(ctx context.Context) (backend.ServerStatus, 
 // decodedValue is a value as a client could have written it.
 func decodedValue(t *testing.T, xsiType, content string) xmlda.Value {
 	t.Helper()
-	var v xmlda.Value
+	var element xmlda.ValueElement
 	if err := xmlda.Decode([]byte(`<Value xmlns:xsi="`+xmlda.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
-		`" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v" xsi:type="`+xsiType+`">`+content+`</Value>`), &v); err != nil {
+		`" xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v" xsi:type="`+xsiType+`">`+content+`</Value>`), &element); err != nil {
 		t.Fatal(err)
 	}
-	return v
+	return element.Value
 }
 
 const (

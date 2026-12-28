@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // ItemValueList is the shared <RItemList> shape used by Read and Write
@@ -90,9 +91,8 @@ type ItemValue struct {
 	//
 	// On decode: nil distinguishes "no <Quality> element" from "<Quality/>
 	// carrying no attributes", which is a legitimate way for a client to
-	// write good/none/0 explicitly. Comparing a value-typed OPCQuality
-	// against its zero could not tell those apart (its fields are
-	// pointers, so the comparison is pointer identity), so an explicit
+	// write good/none/0 explicitly. A value-typed OPCQuality could not tell those
+	// apart, because both are its zero, so an explicit
 	// empty <Quality/> in a Write request was silently dropped instead of
 	// being applied.
 	Quality *OPCQuality
@@ -163,14 +163,15 @@ func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	if iv.Timestamp != nil {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "Timestamp"}, Value: lexical.FormatDateTime(*iv.Timestamp)})
 	}
-	value := iv.Value
-	if value != nil {
-		transmitted, qualifier, err := value.withQualifier()
+	var value xml.Marshaler
+	if iv.Value != nil {
+		var qualifier QName
+		var err error
+		value, qualifier, err = transmitted(*iv.Value)
 		if err != nil {
 			return err
 		}
 		if !qualifier.IsZero() {
-			value = &transmitted
 			start.Attr = mergeAttrs(start.Attr, qnameAttr(e, start.Attr, "ValueTypeQualifier", qualifier)...)
 		}
 	}
@@ -193,14 +194,14 @@ func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		}
 	}
 	if value != nil {
-		if err := e.EncodeElement(*value, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
+		if err := e.EncodeElement(value, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
 			return err
 		}
 	}
 	// Omitted entirely when nil: see Quality's doc comment on why an item
 	// with no sample must not emit one.
 	if iv.Quality != nil {
-		if err := e.EncodeElement(*iv.Quality, xml.StartElement{Name: xml.Name{Local: "Quality"}}); err != nil {
+		if err := e.EncodeElement(QualityElement{*iv.Quality}, xml.StartElement{Name: xml.Name{Local: "Quality"}}); err != nil {
 			return err
 		}
 	}
@@ -217,8 +218,8 @@ func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 // first field error, leaving the token stream mid-element so the
 // surrounding <Items> loop cannot recover. Second, the loop consumes
 // through this element's end tag on every path, which is the invariant
-// the surrounding loop depends on (Value.UnmarshalXML and
-// OPCQuality.UnmarshalXML guarantee the same for themselves).
+// the surrounding loop depends on (ValueElement and
+// QualityElement guarantee the same for themselves).
 //
 // A time, date or duration is accepted in both forms: as the
 // specification has it transmitted, which is a dateTime or string with a
@@ -293,6 +294,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		*seen = true
 	}
 	var valueSeen, qualitySeen bool
+	var value ValueElement
 	for done := false; !done; {
 		tok, err := d.Token()
 		if err != nil {
@@ -318,7 +320,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				if hasQualifier && qualifierErr == nil {
 					vt.Attr = valueTypeFromQualifier(qualifier, qualifierRaw, vt.Attr)
 				}
-				var v Value
+				var v ValueElement
 				if err := v.UnmarshalXML(d, vt); err != nil {
 					// E_BADTYPE: a <Value> whose content does not match
 					// its declared xsi:type, or that declares none at
@@ -331,10 +333,11 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					record("Value", literalErrorCode(err), err)
 					continue
 				}
-				iv.Value = &v
+				value = v
+				iv.Value = &value.Value
 			case isElement(t.Name, "Quality"):
 				once(&qualitySeen, "Quality")
-				var q OPCQuality
+				var q QualityElement
 				if err := q.UnmarshalXML(d, t); err != nil {
 					// The same distinction as for a value: "BAD" is no
 					// literal of its type, and 300 is out of range for
@@ -344,7 +347,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					record("Quality", literalErrorCode(err), err)
 					continue
 				}
-				iv.Quality = &q
+				iv.Quality = &q.Quality
 			default:
 				if err := d.Skip(); err != nil {
 					return err
@@ -356,13 +359,13 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	if hasQualifier && iv.Value != nil {
 		err := qualifierErr
 		switch {
-		case iv.Value.kind != KindScalar || iv.Value.typ != TypeDateTime && iv.Value.typ != TypeString:
+		case iv.Value.Kind() != KindScalar || iv.Value.Type() != TypeDateTime && iv.Value.Type() != TypeString:
 			// "For all values of types other than time, date and duration,
 			// this attribute will be missing or if not missing, then
 			// ignored" (§3.1.5 p.31), so it may as well be unreadable.
 			err = nil
 		case err == nil:
-			err = applyValueTypeQualifier(iv.Value, qualifier)
+			err = applyValueTypeQualifier(&value, qualifier) // iv.Value is in it
 		}
 		if err != nil {
 			record("ValueTypeQualifier", ErrBadType, err)
@@ -390,7 +393,7 @@ func literalErrorCode(err error) ErrorCode {
 // timezone west of the one it was sent in would leave the range of DateTime.
 const timeOfDayDate = "1899-12-30"
 
-// withQualifier returns v in the form in which an ItemValue transmits it and
+// transmitted returns v in the form in which an ItemValue transmits it and
 // the ValueTypeQualifier that belongs to it, which is the zero QName for
 // most types. "time, and date are transmitted as dateTime while duration is
 // transmitted as a string. A ValueTypeQualifier attribute is included when
@@ -401,35 +404,53 @@ const timeOfDayDate = "1899-12-30"
 // say that a dateTime is a time, and keep the type's own name as xsi:type.
 //
 // The timezone, or the lack of one (NoTimezone), is the same in both forms.
-func (v Value) withQualifier() (Value, QName, error) {
-	if v.kind != KindScalar || v.typ != TypeTime && v.typ != TypeDate && v.typ != TypeDuration {
-		return v, QName{}, nil
+func transmitted(v Value) (xml.Marshaler, QName, error) {
+	if v.Kind() != KindScalar || v.Type() != TypeTime && v.Type() != TypeDate && v.Type() != TypeDuration {
+		return ValueElement{Value: v}, QName{}, nil
 	}
 	as := TypeDateTime
-	if v.typ == TypeDuration {
+	if v.Type() == TypeDuration {
 		as = TypeString
 	}
 	typeName := QName{XSDNamespace, string(as)}
-	if v.isNil {
-		return NewNil(typeName), v.typeName, nil
+	if v.IsNil() {
+		return ValueElement{Value: NewNil(typeName)}, v.TypeName(), nil
 	}
-	if err := v.checkOnce(); err != nil {
-		return Value{}, QName{}, err
+	if err := valuecheck.Check(&v); err != nil {
+		return nil, QName{}, err
 	}
-	text, err := formatScalar(v.typ, v.scalar)
-	if err != nil {
-		return Value{}, QName{}, err
+	var text string
+	if v.Type() == TypeDuration {
+		var err error
+		if text, err = v.Duration(); err != nil {
+			return nil, QName{}, err
+		}
+	} else {
+		t, err := v.Time()
+		if err != nil {
+			return nil, QName{}, err
+		}
+		if v.Type() == TypeTime {
+			text = timeOfDayDate + "T" + lexical.FormatTime(t)
+		} else {
+			text = t.Format("2006-01-02") + "T00:00:00" + lexical.FormatTimezone(t)
+		}
 	}
-	switch v.typ {
-	case TypeTime:
-		text = timeOfDayDate + "T" + text
-	case TypeDate:
-		t := v.scalar.(time.Time)
-		text = t.Format("2006-01-02") + "T00:00:00" + lexical.FormatTimezone(t)
-	}
-	// Held as text, because a dateTime would be written in UTC.
-	// What it consists of has just been checked.
-	return Value{kind: KindScalar, typ: TypeString, typeName: typeName, scalar: text, checked: checkMark{set: true}}, v.typeName, nil
+	// As text, because a dateTime would be written in UTC.
+	return textElement{typeName: typeName, text: text}, v.TypeName(), nil
+}
+
+// textElement is a <Value> of a simple type. Nothing checks its text: only
+// transmitted makes one, of a value that it has just checked.
+type textElement struct {
+	typeName QName
+	text     string
+}
+
+// MarshalXML implements xml.Marshaler.
+func (t textElement) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	start.Attr = mergeAttrs(start.Attr, typeAttrs(e, start.Attr, t.typeName)...)
+	return writeText(e, start, t.text)
 }
 
 // valueTypeFromQualifier supplies a missing xsi:type on a <Value> from the
@@ -461,7 +482,7 @@ func valueTypeFromQualifier(qn QName, qualifierRaw string, attrs []xml.Attr) []x
 	if _, typed := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "type"}); typed {
 		return attrs
 	}
-	if _, ok := standardType(scalarTypesByQName, qn); !ok {
+	if NewNil(qn).Kind() != KindScalar {
 		return attrs
 	}
 	return append(slices.Clone(attrs), xml.Attr{
@@ -487,30 +508,37 @@ func valueTypeFromQualifier(qn QName, qualifierRaw string, attrs []xml.Attr) []x
 // so the client could not even tell whether it had. A literal that does
 // not fit the type it is being retyped to is that one item's E_BADTYPE,
 // which is what the caller makes of the error returned here.
-func applyValueTypeQualifier(v *Value, qn QName) error {
+func applyValueTypeQualifier(v *ValueElement, qn QName) error {
 	if qn.Space != XSDNamespace {
 		return nil
 	}
-	v.checked = checkMark{}
 	switch qn.Local {
 	case "time", "date":
-		if v.typ != TypeDateTime {
+		switch {
+		case v.Value.Type() != TypeDateTime:
+		case v.Value.IsNil():
+			v.Value = NewNil(qn)
+		case qn.Local == "time":
+			v.Value = NewTime(v.received)
+		default:
+			v.Value = NewDate(v.received)
+		}
+	case "duration":
+		if v.Value.Type() != TypeString {
 			return nil
 		}
-		v.typ = ScalarType(qn.Local)
-		v.typeName = QName{XSDNamespace, qn.Local}
-	case "duration":
-		if v.typ == TypeString {
-			lit, ok := v.scalar.(string)
-			if !ok && !v.isNil {
-				return fmt.Errorf("xmlda: ValueTypeQualifier %s on a value that holds no literal", qn)
-			}
-			if !v.isNil && !ValidDuration(lit) {
-				return fmt.Errorf("xmlda: ValueTypeQualifier %s, but %q is not a valid xsd:duration literal", qn, lit)
-			}
-			v.typ = TypeDuration
-			v.typeName = QName{XSDNamespace, "duration"}
+		if v.Value.IsNil() {
+			v.Value = NewNil(qn)
+			return nil
 		}
+		lit, err := v.Value.String()
+		if err != nil {
+			return fmt.Errorf("xmlda: ValueTypeQualifier %s on a value that holds no literal", qn)
+		}
+		if !ValidDuration(lit) {
+			return fmt.Errorf("xmlda: ValueTypeQualifier %s, but %q is not a valid xsd:duration literal", qn, lit)
+		}
+		v.Value = NewDuration(lit)
 	}
 	return nil
 }

@@ -178,8 +178,9 @@ func TestLiterals_LibraryAgreesWithXmllint(t *testing.T) {
 		literals := table[typeName]
 		for _, literal := range slices.Concat(literals.Valid, literals.Invalid, literals.Unsupported, literals.Tolerated) {
 			content := fmt.Sprintf(value, "xsd:"+typeName, literal)
-			var v xmlda.Value
-			err := xmlda.Decode([]byte(content), &v)
+			var element xmlda.ValueElement
+			err := xmlda.Decode([]byte(content), &element)
+			v := element.Value
 			apart := slices.Contains(literals.Unsupported, literal) || slices.Contains(literals.Tolerated, literal)
 			rows = append(rows, row{typeName + " " + literal, err == nil, apart})
 			docs = append(docs, written(content))
@@ -249,10 +250,11 @@ func TestUnderstoodValues_MakeValidReplies(t *testing.T) {
 		}
 	}
 	try := func(typeName, content string) {
-		var v xmlda.Value
-		if err := xmlda.Decode(fmt.Appendf(nil, value, typeName, content), &v); err != nil {
+		var element xmlda.ValueElement
+		if err := xmlda.Decode(fmt.Appendf(nil, value, typeName, content), &element); err != nil {
 			return
 		}
+		v := element.Value
 		accepted[typeName]++
 		add(strings.TrimPrefix(typeName, "xsd:")+" "+content, v)
 	}

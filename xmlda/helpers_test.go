@@ -121,6 +121,19 @@ func decodeItemParamsFromDoc(t *testing.T, doc []byte) ItemParams {
 	return p
 }
 
+// into returns what decodes an element into v, which has no way to do that
+// itself: a decoder would find nothing in a Value to set, and say nothing.
+func into(v *Value) any { return &valueInto{v} }
+
+type valueInto struct{ value *Value }
+
+func (i *valueInto) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var e ValueElement
+	err := e.UnmarshalXML(d, start)
+	*i.value = e.Value
+	return err
+}
+
 // qualityPtr returns a pointer to q, for ItemValue.Quality (a *OPCQuality,
 // so an item with no sample can omit the element entirely).
 func qualityPtr(q OPCQuality) *OPCQuality { return &q }

@@ -542,3 +542,8 @@ func IsDuration(s string) bool {
 	}
 	return found
 }
+
+// XMLNSNamespace is the namespace of the xmlns attributes themselves. It
+// must not be declared, neither for a prefix nor as the default (Namespaces
+// in XML 1.0 §3), so no name in it can be written.
+const XMLNSNamespace = "http://www.w3.org/2000/xmlns/"

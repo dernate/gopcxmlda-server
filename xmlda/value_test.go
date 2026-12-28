@@ -14,13 +14,11 @@ import (
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
-// marshalValue marshals v with its own root element (Value.MarshalXML
-// determines the element name via the caller-supplied start; xml.Marshal
-// at the top level uses the type's name, "Value", matching every
-// hand-constructed raw document below).
+// marshalValue marshals v with a root element named "Value", matching every
+// hand-constructed raw document below.
 func marshalValue(t *testing.T, v Value) []byte {
 	t.Helper()
-	out, err := xml.Marshal(v)
+	out, err := xmlMarshalNamed(t, "Value", ValueElement{Value: v})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -30,7 +28,7 @@ func marshalValue(t *testing.T, v Value) []byte {
 func unmarshalValue(t *testing.T, doc []byte) Value {
 	t.Helper()
 	var v Value
-	if err := decodeFragment(doc, &v); err != nil {
+	if err := decodeFragment(doc, into(&v)); err != nil {
 		t.Fatalf("Decode: %v\ndoc: %s", err, doc)
 	}
 	return v
@@ -583,7 +581,7 @@ func nestedAnyTypeValue(depth int, leaf Value) Value {
 // TestValue_ArrayOfAnyType_ExceedsMaxDepth_ErrorsCleanly reproduces
 // decoding a small but deeply nested ArrayOfAnyType payload (an
 // ArrayOfAnyType containing an ArrayOfAnyType containing...) — without a
-// depth limit, decodeAnyTypeArray recurses back into Value.UnmarshalXML
+// depth limit, decodeAnyTypeArray recurses back into ValueElement.UnmarshalXML
 // once per level with no bound, so a document this small could otherwise
 // drive stack usage proportional to attacker-chosen nesting depth. It
 // must fail cleanly (a decode error), never panic or hang.
@@ -591,7 +589,7 @@ func TestValue_ArrayOfAnyType_ExceedsMaxDepth_ErrorsCleanly(t *testing.T) {
 	doc := marshalValue(t, nestedAnyTypeValue(maxAnyTypeArrayDepth+10, NewInt32(1)))
 
 	var v Value
-	err := Decode(doc, &v)
+	err := Decode(doc, into(&v))
 	if err == nil {
 		t.Fatalf("expected a decode error for nesting exceeding maxAnyTypeArrayDepth (%d), got none", maxAnyTypeArrayDepth)
 	}
@@ -678,7 +676,7 @@ func TestValue_ArrayMismatchedElementName(t *testing.T) {
 	// must produce a decode error, never silently succeed with garbage.
 	doc := []byte(`<Value xmlns:xsi="` + XSINamespace + `" xmlns:ns1="` + Namespace + `" xsi:type="ns1:ArrayOfInt"><wrongName>1</wrongName></Value>`)
 	var v Value
-	if err := Decode(doc, &v); err == nil {
+	if err := Decode(doc, into(&v)); err == nil {
 		t.Fatalf("expected a decode error for mismatched array child element name")
 	}
 }
@@ -686,7 +684,7 @@ func TestValue_ArrayMismatchedElementName(t *testing.T) {
 func TestValue_MissingXsiType(t *testing.T) {
 	doc := []byte(`<Value>4.5</Value>`)
 	var v Value
-	if err := Decode(doc, &v); err == nil {
+	if err := Decode(doc, into(&v)); err == nil {
 		t.Fatalf("expected a decode error for a Value with no xsi:type")
 	}
 }
@@ -1018,7 +1016,7 @@ func checkConsumesElement(t *testing.T, doc string) error {
 		if !ok || se.Name.Local != "Value" {
 			continue
 		}
-		var v Value
+		var v ValueElement
 		if err := v.UnmarshalXML(d, se); err == nil {
 			return errors.New("expected a decode error for this input")
 		}
@@ -1097,7 +1095,7 @@ func TestNewArrayValue_RoundTrip(t *testing.T) {
 				t.Fatal("a constructed array Value reports IsValid() == false")
 			}
 
-			out, err := xmlMarshalNamed(t, "Value", tc.value)
+			out, err := xmlMarshalNamed(t, "Value", ValueElement{Value: tc.value})
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
@@ -1109,14 +1107,14 @@ func TestNewArrayValue_RoundTrip(t *testing.T) {
 			wrapped := `<Wrap xmlns:opc="` + Namespace + `" xmlns:xsi="` + XSINamespace + `">` +
 				string(out) + `</Wrap>`
 			var outer struct {
-				XMLName xml.Name `xml:"Wrap"`
-				V       Value    `xml:"Value"`
+				XMLName xml.Name     `xml:"Wrap"`
+				V       ValueElement `xml:"Value"`
 			}
 			if err := decodeFragment([]byte(wrapped), &outer); err != nil {
 				t.Fatalf("decode: %v\ndoc: %s", err, wrapped)
 			}
-			if !outer.V.Equal(tc.value) {
-				t.Fatalf("round trip changed the value:\ngot  %+v\nwant %+v", outer.V, tc.value)
+			if !outer.V.Value.Equal(tc.value) {
+				t.Fatalf("round trip changed the value:\ngot  %+v\nwant %+v", outer.V.Value, tc.value)
 			}
 		})
 	}
@@ -1156,14 +1154,14 @@ func TestUnknownValue_DropsNonContentTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDocument: %v", err)
 	}
-	if err := doc.Decode(&v); err != nil {
+	if err := doc.Decode(into(&v)); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if !v.IsUnknown() {
 		t.Fatalf("got Kind %v, want KindUnknown for an unrecognized xsi:type", v.Kind())
 	}
 
-	out, err := xmlMarshalNamed(t, "Value", v)
+	out, err := xmlMarshalNamed(t, "Value", ValueElement{Value: v})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -1205,16 +1203,16 @@ func TestDuration_Validated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDocument: %v", err)
 	}
-	if err := doc.Decode(&v); err == nil {
+	if err := doc.Decode(into(&v)); err == nil {
 		t.Error("decoding a malformed xsd:duration succeeded; want an error")
 	}
 
 	// And a caller-constructed one is caught on the way out, since
 	// NewDuration has no error to return.
-	if _, err := xmlMarshalNamed(t, "Value", NewDuration("nonsense")); err == nil {
+	if _, err := xmlMarshalNamed(t, "Value", ValueElement{Value: NewDuration("nonsense")}); err == nil {
 		t.Error("marshaling a malformed xsd:duration succeeded; want an error")
 	}
-	if _, err := xmlMarshalNamed(t, "Value", NewDuration("P1D")); err != nil {
+	if _, err := xmlMarshalNamed(t, "Value", ValueElement{Value: NewDuration("P1D")}); err != nil {
 		t.Errorf("marshaling a valid duration failed: %v", err)
 	}
 }
@@ -1325,7 +1323,7 @@ func TestStringArray_NullElements(t *testing.T) {
 	if !strings.Contains(inResponse, `<string xsi:nil="true"></string><string></string>`) {
 		t.Errorf("the null is not written as one:\n%s", inResponse)
 	}
-	standalone, err := xmlMarshalNamed(t, "Value", want)
+	standalone, err := xmlMarshalNamed(t, "Value", ValueElement{Value: want})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1334,12 +1332,12 @@ func TestStringArray_NullElements(t *testing.T) {
 			t.Errorf("%s: %v:\n%s", name, err, out)
 		}
 		var back struct {
-			Value Value `xml:"Value"`
+			Value ValueElement `xml:"Value"`
 		}
 		if err := decodeFragment([]byte(out), &back); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		check(name, back.Value)
+		check(name, back.Value.Value)
 	}
 
 	// Without a null both constructors make the same array.
@@ -1364,7 +1362,7 @@ func TestStringArray_NullElements(t *testing.T) {
 // is written in the form it is read from. A nil of a real type keeps it.
 func TestValue_NilWithoutType(t *testing.T) {
 	type doc struct {
-		Value Value
+		Value ValueElement
 	}
 	for name, tc := range map[string]struct {
 		v    Value
@@ -1375,7 +1373,7 @@ func TestValue_NilWithoutType(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			const xsi = ` xmlns:xsi="` + XSINamespace + `"`
-			raw, err := xml.Marshal(doc{tc.v})
+			raw, err := xml.Marshal(doc{ValueElement{Value: tc.v}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1383,8 +1381,8 @@ func TestValue_NilWithoutType(t *testing.T) {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}
 			var back doc
-			if err := Decode([]byte(strings.Replace(strings.Replace(string(raw), xsi, "", 1), `<doc>`, `<doc`+xsi+`>`, 1)), &back); err != nil || !back.Value.Equal(tc.v) {
-				t.Errorf("read back as %+v (%v), want the same", back.Value, err)
+			if err := Decode([]byte(strings.Replace(strings.Replace(string(raw), xsi, "", 1), `<doc>`, `<doc`+xsi+`>`, 1)), &back); err != nil || !back.Value.Value.Equal(tc.v) {
+				t.Errorf("read back as %+v (%v), want the same", back.Value.Value, err)
 			}
 			if !strings.Contains(string(raw), xsi) {
 				t.Errorf("xsi is not declared: %s", raw)

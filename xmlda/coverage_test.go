@@ -166,14 +166,14 @@ func TestEncoderScope(t *testing.T) {
 	var withScope, withoutScope bytes.Buffer
 	enc := xml.NewEncoder(&withScope)
 	cleanup := DeclareAncestorNamespaces(enc, ns)
-	if err := enc.EncodeElement(NewFloat64(1.5), xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
+	if err := enc.EncodeElement(ValueElement{Value: NewFloat64(1.5)}, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
 		t.Fatalf("encode with scope: %v", err)
 	}
 	_ = enc.Close()
 	cleanup()
 
 	enc2 := xml.NewEncoder(&withoutScope)
-	if err := enc2.EncodeElement(NewFloat64(1.5), xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
+	if err := enc2.EncodeElement(ValueElement{Value: NewFloat64(1.5)}, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
 		t.Fatalf("encode without scope: %v", err)
 	}
 	_ = enc2.Close()

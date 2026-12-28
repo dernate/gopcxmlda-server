@@ -145,11 +145,11 @@ var decoderScopes sync.Map // map[*xml.Decoder]*prefixScope
 // DocumentLimits.MaxNamespaceLength does not apply to them: a limit that
 // suits short item names would otherwise refuse every request.
 var protocolNamespaces = map[string]bool{
-	Namespace:      true,
-	XSDNamespace:   true,
-	XSINamespace:   true,
-	xmlNamespace:   true,
-	xmlnsNamespace: true, // refused where it is used
+	Namespace:              true,
+	XSDNamespace:           true,
+	XSINamespace:           true,
+	xmlNamespace:           true,
+	lexical.XMLNSNamespace: true, // refused where it is used
 	"http://schemas.xmlsoap.org/soap/envelope/": true,
 	"http://schemas.xmlsoap.org/soap/encoding/": true,
 	"http://www.w3.org/2003/05/soap-envelope":   true,
@@ -510,7 +510,7 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 	}
 	if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
 		switch {
-		case uri == xmlnsNamespace:
+		case uri == lexical.XMLNSNamespace:
 			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", lexical.Shortened(raw), lexical.Shortened(prefix), uri)
 		case uri != "":
 			return QName{Space: uri, Local: local}, nil
@@ -589,7 +589,7 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 		}
 		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", lexical.Shortened(raw), lexical.Shortened(prefix))
 	}
-	if uri == xmlnsNamespace {
+	if uri == lexical.XMLNSNamespace {
 		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", lexical.Shortened(raw), lexical.Shortened(prefix), uri)
 	}
 	return QName{Space: uri, Local: local}, nil
@@ -944,7 +944,7 @@ func unqualifiedQNameAttr(local, value string) []xml.Attr {
 // (xmlns or xmlns:prefix) that base already carries with the identical
 // URI. It is how every element in this package assembles its attribute
 // list, and it exists because XML forbids duplicate attribute names on
-// one element: typeAttrs, qnameAttr and marshalQNameScalar each declare
+// one element: typeAttrs, qnameAttr and writeQName each declare
 // whatever prefix they need locally (deliberately — see their doc
 // comments), so an element needing two of them would otherwise emit e.g.
 // xmlns:opc twice and produce a document no conforming parser accepts.
@@ -1013,7 +1013,7 @@ func encodePropertyNames(e *xml.Encoder, names []QName) error {
 			text = prefix + ":" + pn.Local
 		} else {
 			// Explicitly declare "no default namespace" in this scope, the
-			// same reason marshalQNameScalar (value.go) and qnameAttr above
+			// same reason writeQName (valuecodec.go) and qnameAttr above
 			// do: without it, an unprefixed name here would resolve on
 			// decode against whatever default namespace an ancestor
 			// element happens to declare, silently changing this QName's

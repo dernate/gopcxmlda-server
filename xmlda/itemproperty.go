@@ -125,7 +125,7 @@ func (p ItemProperty) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		return err
 	}
 	if p.Value != nil {
-		if err := e.EncodeElement(*p.Value, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
+		if err := e.EncodeElement(ValueElement{Value: *p.Value}, xml.StartElement{Name: xml.Name{Local: "Value"}}); err != nil {
 			return err
 		}
 	}
@@ -141,10 +141,10 @@ func (p *ItemProperty) UnmarshalXML(d *xml.Decoder, start xml.StartElement) erro
 	resultRaw, hasResult := attrValue(start.Attr, xml.Name{Local: "ResultID"})
 
 	var shadow struct {
-		Description string  `xml:"Description,attr"`
-		ItemPath    *string `xml:"ItemPath,attr"`
-		ItemName    string  `xml:"ItemName,attr"`
-		Value       *Value  `xml:"Value"`
+		Description string        `xml:"Description,attr"`
+		ItemPath    *string       `xml:"ItemPath,attr"`
+		ItemName    string        `xml:"ItemName,attr"`
+		Value       *ValueElement `xml:"Value"`
 	}
 	if err := d.DecodeElement(&shadow, &start); err != nil {
 		return fmt.Errorf("xmlda: decoding <%s Name=%q>: %w", start.Name.Local, nameRaw, err)
@@ -158,7 +158,9 @@ func (p *ItemProperty) UnmarshalXML(d *xml.Decoder, start xml.StartElement) erro
 	p.Description = shadow.Description
 	p.ItemPath = shadow.ItemPath
 	p.ItemName = shadow.ItemName
-	p.Value = shadow.Value
+	if shadow.Value != nil {
+		p.Value = &shadow.Value.Value
+	}
 
 	if hasResult {
 		rid, err := resolveQNameIn(d, start.Attr, resultRaw)

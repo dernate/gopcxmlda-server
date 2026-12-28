@@ -89,7 +89,7 @@ func TestValueTypeQualifier_RejectsAnInvalidLiteral(t *testing.T) {
 		t.Errorf("type = %v, want duration", got)
 	}
 	// And what decodes must encode: that symmetry is the whole point.
-	if _, err := xml.Marshal(*good.Value); err != nil {
+	if _, err := xml.Marshal(ValueElement{Value: *good.Value}); err != nil {
 		t.Errorf("a value accepted at decode time failed to encode: %v", err)
 	}
 }
@@ -348,7 +348,7 @@ func TestUnknownType_RoundTripPreservesNamespaces(t *testing.T) {
 		t.Fatalf("kind = %v, want KindUnknown", v.Kind())
 	}
 
-	out, err := xml.Marshal(v)
+	out, err := xmlMarshalNamed(t, "Value", ValueElement{Value: v})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}

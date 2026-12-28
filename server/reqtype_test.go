@@ -82,7 +82,7 @@ func TestReqType_BlankMeansCanonical(t *testing.T) {
 // has succeeds whatever that type is: nothing has to be converted.
 func TestReqType_ItemsOwnType(t *testing.T) {
 	var vendor struct {
-		Value xmlda.Value `xml:"Value"`
+		Value xmlda.ValueElement `xml:"Value"`
 	}
 	if err := xmlda.Decode([]byte(`<W xmlns:xsi="`+xmlda.XSINamespace+`"><Value xmlns:v="urn:v" xsi:type="v:T"><a/></Value></W>`), &vendor); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestReqType_ItemsOwnType(t *testing.T) {
 		"d:ArrayOfString":  xmlda.NewArrayValue(xmlda.NewStringArray([]string{"a"})),
 		"d:ArrayOfAnyType": xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewInt32(1)})),
 		"d:OPCQuality":     xmlda.NewQualityValue(xmlda.NewGoodQuality()),
-		"v:T":              vendor.Value,
+		"v:T":              vendor.Value.Value,
 		"xsd:string":       xmlda.NewString("s"),
 		"xsd:dateTime":     xmlda.NewDateTime(testEpoch),
 	} {

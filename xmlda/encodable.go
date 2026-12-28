@@ -171,7 +171,7 @@ const noNamespaceURI = "its namespace is not a URI"
 // possibleNamespace reports whether uri, of v's type or its content, can be
 // the name of a namespace.
 func (v Value) possibleNamespace(uri string) bool {
-	if uri == xmlnsNamespace {
+	if uri == lexical.XMLNSNamespace {
 		return false
 	}
 	if v.longNamespaceOK {

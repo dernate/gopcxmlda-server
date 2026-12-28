@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // This file handles the content of a <Value> whose xsi:type this package
@@ -21,16 +22,11 @@ import (
 // their prefixes unresolved, and what could not be sent back as
 // well-formed XML is refused on the way in.
 
-// xmlnsNamespace is the namespace of the xmlns attributes themselves. It
-// must not be declared, neither for a prefix nor as the default (Namespaces
-// in XML 1.0 §3), so no name in it can be written.
-const xmlnsNamespace = "http://www.w3.org/2000/xmlns/"
-
 // checkDeclaration reports whether a document may declare prefix, "" for
 // the default namespace, as uri (Namespaces in XML 1.0 §3 and §5).
 func checkDeclaration(prefix, uri string) error {
 	switch {
-	case prefix == "xmlns", uri == xmlnsNamespace, (prefix == "xml") != (uri == xmlNamespace):
+	case prefix == "xmlns", uri == lexical.XMLNSNamespace, (prefix == "xml") != (uri == xmlNamespace):
 		return fmt.Errorf("xmlda: prefix %q must not be bound to %q", prefix, uri)
 	case prefix != "" && uri == "":
 		return fmt.Errorf("xmlda: prefix %q is bound to the empty namespace", prefix)
@@ -40,7 +36,7 @@ func checkDeclaration(prefix, uri string) error {
 
 // decodeUnknown always reports consumed=true, for the same reason
 // decodeScalar does: an innerxml decode reads through the end tag.
-func (v *Value) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) (bool, error) {
+func (v *ValueElement) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) (bool, error) {
 	var holder struct {
 		Inner []byte `xml:",innerxml"`
 	}
@@ -68,11 +64,11 @@ func (v *Value) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) 
 	if err != nil {
 		return true, fmt.Errorf("xmlda: value of type %s: %w", tn, err)
 	}
-	v.kind, v.typeName, v.raw = KindUnknown, tn, RawValue{
+	valuecheck.SetRaw(&v.Value, RawValue{
 		TypeName:   tn,
 		InnerXML:   holder.Inner,
 		Namespaces: namespaces,
-	}
+	})
 	return true, nil
 }
 
@@ -189,11 +185,15 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 	return nil
 }
 
-// marshalUnknown writes v as start's element: v's type, the bindings its
+// writeUnknown writes v as start's element: v's type, the bindings its
 // content relies on, and the content.
-func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
+func writeUnknown(e *xml.Encoder, start xml.StartElement, v Value) error {
+	raw, err := v.Raw()
+	if err != nil {
+		return err
+	}
 	start.Attr = slices.Clone(start.Attr)
-	used := make(map[string]string, len(v.raw.Namespaces)+2)
+	used := make(map[string]string, len(raw.Namespaces)+2)
 	for _, a := range start.Attr {
 		if prefix, ok := strings.CutPrefix(a.Name.Local, "xmlns:"); ok {
 			used[prefix] = a.Value
@@ -204,7 +204,7 @@ func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
 	// content cannot be renamed, so the names chosen here have to give way.
 	prefixFor := func(uri, conventional string) string {
 		if p, ok := ancestorPrefix(e, uri); ok {
-			if other, rebound := v.raw.Namespaces[p]; !rebound || other == uri {
+			if other, rebound := raw.Namespaces[p]; !rebound || other == uri {
 				return p
 			}
 		}
@@ -213,7 +213,7 @@ func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
 			if n > 1 {
 				p += strconv.Itoa(n)
 			}
-			if other, taken := v.raw.Namespaces[p]; taken && other != uri {
+			if other, taken := raw.Namespaces[p]; taken && other != uri {
 				continue
 			}
 			if other, taken := used[p]; taken {
@@ -231,12 +231,12 @@ func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
 	// is where typeAttrs puts it for every other value: a client is known
 	// that looks for it by position.
 	xsi := prefixFor(XSINamespace, "xsi")
-	typeName := v.typeName.Local
-	if v.typeName.Space != "" {
-		typeName = prefixFor(v.typeName.Space, prefixForNamespace(v.typeName.Space)) + ":" + typeName
+	typeName := v.TypeName().Local
+	if v.TypeName().Space != "" {
+		typeName = prefixFor(v.TypeName().Space, prefixForNamespace(v.TypeName().Space)) + ":" + typeName
 	}
 	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: xsi + ":type"}, Value: typeName})
-	if uri, relied := v.raw.Namespaces[""]; relied {
+	if uri, relied := raw.Namespaces[""]; relied {
 		if opc, ok := ancestorPrefix(e, Namespace); !ok || uri != Namespace {
 			// In a response the default namespace is the protocol's, so the
 			// content's has to be declared. That applies to this element's
@@ -247,19 +247,19 @@ func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
 			start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: uri})
 		}
 	}
-	for _, prefix := range slices.Sorted(maps.Keys(v.raw.Namespaces)) {
+	for _, prefix := range slices.Sorted(maps.Keys(raw.Namespaces)) {
 		if prefix == "" {
 			continue
 		}
 		if _, declared := used[prefix]; !declared {
 			start.Attr = append(start.Attr,
-				xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: v.raw.Namespaces[prefix]})
+				xml.Attr{Name: xml.Name{Local: "xmlns:" + prefix}, Value: raw.Namespaces[prefix]})
 		}
 	}
 	if err := e.EncodeToken(start); err != nil {
 		return err
 	}
-	if err := writeRawInnerXML(e, v.raw.InnerXML); err != nil {
+	if err := writeRawInnerXML(e, raw.InnerXML); err != nil {
 		return err
 	}
 	return e.EncodeToken(start.End())

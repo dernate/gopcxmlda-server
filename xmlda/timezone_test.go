@@ -57,7 +57,7 @@ func TestTimeAndDate_KeepTheirTimezone(t *testing.T) {
 
 func assertLiteral(t *testing.T, name string, v Value, want string) {
 	t.Helper()
-	out, err := xmlMarshalNamed(t, "Value", v)
+	out, err := xmlMarshalNamed(t, "Value", ValueElement{Value: v})
 	if err != nil {
 		t.Errorf("%s: %v", name, err)
 		return

@@ -49,11 +49,12 @@ func TestImpossibleLiterals(t *testing.T) {
 	}
 
 	// A backend cannot decode such a value, but it can change the bytes of one.
-	var value xmlda.Value
+	var element xmlda.ValueElement
 	if err := xmlda.Decode([]byte(`<Value xmlns:xsi="`+xmlda.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
-		`" xsi:type="xsd:hexBinary">abcd</Value>`), &value); err != nil {
+		`" xsi:type="xsd:hexBinary">abcd</Value>`), &element); err != nil {
 		t.Fatal(err)
 	}
+	value := element.Value
 	content, err := value.Raw()
 	if err != nil {
 		t.Fatal(err)

@@ -71,13 +71,13 @@ func TestDecodedNamespace_IsPossibleText(t *testing.T) {
 			continue
 		}
 		var v Value
-		if err := doc.Decode(&v); err == nil && !ValidText(v.TypeName().Space) {
+		if err := doc.Decode(into(&v)); err == nil && !ValidText(v.TypeName().Space) {
 			t.Errorf("%q got into a namespace name", bad)
 		}
 	}
 	// Made by an application, such a name is still refused.
 	v := NewNil(QName{Space: long + "\x01", Local: "t"})
-	if v.CheckEncodable() == nil || xml.NewEncoder(io.Discard).Encode(v) == nil {
+	if v.CheckEncodable() == nil || xml.NewEncoder(io.Discard).Encode(ValueElement{Value: v}) == nil {
 		t.Error("a type in an impossible namespace can be encoded")
 	}
 }
@@ -107,7 +107,7 @@ func TestLongNamespace_OfAQNameIsAURI(t *testing.T) {
 			t.Fatal(err)
 		}
 		var v Value
-		if err := doc.Decode(&v); (err == nil) != tc.ok {
+		if err := doc.Decode(into(&v)); (err == nil) != tc.ok {
 			t.Errorf("%s: %v, accepted should be %v", name, err, tc.ok)
 		}
 	}
