@@ -892,7 +892,7 @@ func (v *ValueElement) decodeScalar(d *xml.Decoder, start xml.StartElement, st S
 			return true, err
 		}
 		if len(qn.Space) > DefaultMaxNamespaceLength && namesNoURI(d, start.Attr, text) {
-			return true, fmt.Errorf("xmlda: the value is not a possible %s: %s", tn, noNamespaceURI)
+			return true, fmt.Errorf("xmlda: the value is not a possible %s: %s", tn, lexical.NoNamespaceURI)
 		}
 		v.Value = NewQNameValue(qn)
 		return true, nil

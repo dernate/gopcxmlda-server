@@ -547,3 +547,8 @@ func IsDuration(s string) bool {
 // must not be declared, neither for a prefix nor as the default (Namespaces
 // in XML 1.0 §3), so no name in it can be written.
 const XMLNSNamespace = "http://www.w3.org/2000/xmlns/"
+
+// NoNamespaceURI is what is wrong with a QName whose namespace could be
+// written, but not be part of a value: "an anyURI and an NCName" (XML Schema
+// Part 2 §3.2.18).
+const NoNamespaceURI = "its namespace is not a URI"

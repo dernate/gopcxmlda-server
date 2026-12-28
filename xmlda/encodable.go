@@ -97,7 +97,7 @@ func (v Value) CheckEncodable() error {
 			case !lexical.IsNCName(qn.Local) || !v.possibleNamespace(qn.Space):
 				reason = "it is not a qualified name"
 			case !v.longNamespaceOK && !lexical.IsAnyURI(qn.Space):
-				reason = noNamespaceURI
+				reason = lexical.NoNamespaceURI
 			}
 			break
 		}
@@ -162,11 +162,6 @@ func simpleContent(raw []byte) (text string, ok bool) {
 	}
 	return valuecheck.RawText(raw)
 }
-
-// noNamespaceURI is what is wrong with a QName whose namespace could be
-// written, but not be part of a value: "an anyURI and an NCName" (XML Schema
-// Part 2 §3.2.18).
-const noNamespaceURI = "its namespace is not a URI"
 
 // possibleNamespace reports whether uri, of v's type or its content, can be
 // the name of a namespace.
