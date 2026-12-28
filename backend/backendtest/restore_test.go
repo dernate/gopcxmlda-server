@@ -86,3 +86,35 @@ func TestSuite_NotesATimestampItCannotRestore(t *testing.T) {
 		t.Errorf("want a NOTE about the timestamp and no failure:\n%s", out)
 	}
 }
+
+// lastByTime keeps the writer that is last by time: a Write that is stamped
+// earlier than the item is dropped, and no one is told.
+type lastByTime struct {
+	qualified
+}
+
+func (l lastByTime) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	if had, ok := l.get("w"); ok && items[0].Ref.ItemName == "w" && items[0].Timestamp != nil && items[0].Timestamp.Before(had.Timestamp) {
+		return make([]backend.Result[backend.WriteOutcome], len(items)), nil
+	}
+	return l.qualified.Write(ctx, items)
+}
+
+// TestSuite_RestoresWhatDropsAnOlderTimestamp: the value is given back without
+// the time it had then.
+func TestSuite_RestoresWhatDropsAnOlderTimestamp(t *testing.T) {
+	shortWaits(t)
+	d := newDev()
+	d.ts = time.Unix(5000, 0)
+	accepts(t, "an older timestamp is dropped", func() Fixture {
+		if s, _ := d.get("w"); !s.Value.Equal(xmlda.NewFloat64(3)) || !s.Quality.IsGood() {
+			t.Errorf("a check starts with %s, %q; the item was 3, good", show(s.Value), s.Quality.QualityField())
+		}
+		f := d.fix(xmlda.NewFloat64(2.5), false)
+		f.Backend.Writer = lastByTime{qualified{d, ""}}
+		return f
+	})
+	if s, _ := d.get("w"); !s.Value.Equal(xmlda.NewFloat64(3)) || !s.Quality.IsGood() {
+		t.Errorf("after the suite the item is %s, %q; it was 3, good", show(s.Value), s.Quality.QualityField())
+	}
+}

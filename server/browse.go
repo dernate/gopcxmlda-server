@@ -101,7 +101,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		ReturnPropertyValues: req.ReturnPropertyValues,
 		PropertyNames:        slices.Clone(names), // needed again below
 	}
-	bres, err := observeBackend(ctx, h, "Browse", h.cfg.BackendTimeout, func() (backend.BrowseResult, error) {
+	bres, err := observeBackend(ctx, h, "Browse", h.cfg.BackendTimeout, func(ctx context.Context) (backend.BrowseResult, error) {
 		return h.backend.Browser.Browse(ctx, breq)
 	})
 	if err != nil {

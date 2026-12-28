@@ -86,6 +86,18 @@ func (c requestDeadlineContext) Err() error {
 	return err
 }
 
+// callContext returns a context for one backend call, a child of ctx, and what
+// cancels it. A child of a requestDeadlineContext is one too: the context
+// package would take it for a child of what that wraps, and its Err would be
+// context.Canceled once the RequestDeadline passes.
+func callContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	child, cancel := context.WithCancel(ctx)
+	if c, ok := ctx.(requestDeadlineContext); ok {
+		return requestDeadlineContext{child, c.deadline}, cancel
+	}
+	return child, cancel
+}
+
 // optionsBeforeDecoding returns the RequestOptions of a request that has not
 // been decoded yet, because the RequestDeadline already applies while the
 // server state is fetched. It is the zero RequestOptions for an operation

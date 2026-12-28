@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/dernate/gopcxmlda-server/internal/element"
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
@@ -113,6 +114,12 @@ var protocolNamespaces = map[string]bool{
 // message MUST NOT contain a document type declaration information item" (SOAP
 // 1.2 Part 1 §5).
 var errDocumentType = errors.New("xmlda: a document type declaration (DOCTYPE) is not allowed in a SOAP message")
+
+// errNotUTF8 refuses a document with bytes that are no UTF-8, wherever they
+// stand: "It is a fatal error if an XML entity is determined (...) to be encoded
+// in a certain encoding but contains byte sequences that are not legal in that
+// encoding" (XML 1.0 §4.3.3).
+var errNotUTF8 = errors.New("xmlda: the document is not valid UTF-8")
 
 // errMarkupDeclaration refuses every other "<!" construct that is no comment
 // and no CDATA section. Inside or behind the root element none is well-formed
@@ -826,6 +833,17 @@ func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (
 		return nil, &DocumentError{Err: use.explain(err)}
 	}
 	table, head, err := buildPrefixTable(raw, limits)
+	// encoding/xml looks at the encoding of character data and names only, not
+	// at that of comments and processing instructions. After the scan, which
+	// says in which SOAP version to answer.
+	// A conversion that was not exact is refused here too.
+	switch {
+	case err != nil:
+	case use.invalid != "":
+		err = fmt.Errorf("xmlda: the document is not valid %s", use.invalid)
+	case !utf8.Valid(raw):
+		err = errNotUTF8
+	}
 	if err != nil {
 		return nil, &DocumentError{
 			EnvelopeNamespace: head.envNS,
