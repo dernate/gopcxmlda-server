@@ -185,7 +185,7 @@ func (q OPCQuality) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 // on with the next item, which it can only do if the stream is where it
 // expects.
 func (q *OPCQuality) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	skipErr := d.Skip()
+	contentErr := noContent(d, errors.New("xmlda: a quality consists of attributes, but the element has content"))
 	*q = OPCQuality{}
 	// A blank attribute is a missing one (§3.1.2 p.28), which leaves the
 	// schema's default.
@@ -210,5 +210,5 @@ func (q *OPCQuality) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		}
 		q.vendorField = uint8(u)
 	}
-	return skipErr
+	return contentErr
 }

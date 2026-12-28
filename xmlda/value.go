@@ -1555,8 +1555,17 @@ func formatXSDFloat(f float64, bitSize int) string {
 }
 
 func parseBytesLiteral(s string) ([]byte, error) {
-	s = strings.Join(strings.Fields(s), "") // tolerate embedded whitespace/linebreaks
-	b, err := base64.StdEncoding.DecodeString(s)
+	// There may be whitespace between the characters (XML Schema Part 2
+	// §3.2.16).
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(xmlSpace, r) {
+			return -1
+		}
+		return r
+	}, s)
+	// Strict refuses a last character with bits that belong to no byte, for
+	// which that section has no literal either: "AR==" would be read as "AQ==".
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("xmlda: invalid xsd:base64Binary literal: %w", err)
 	}
@@ -2180,6 +2189,54 @@ func isNilled(attrs []xml.Attr) bool {
 	return strings.EqualFold(v, "true") || v == "1"
 }
 
+// errNilContent is the error for an element that has both xsi:nil="true" and a
+// value. Which of the two is meant is not for this package to decide.
+var errNilContent = errors.New("xmlda: an element with xsi:nil has content")
+
+// textContent reads the rest of an element of a simple type, whose start tag
+// has been read, up to and including its end tag, also if there is an error.
+//
+// The text is all that such an element can have. Comments, processing
+// instructions and CDATA sections do not change it: 1<!-- -->2 is 12, as it is
+// for every parser (XML 1.0 §2.4, §2.5; XML Information Set §2.6). A child
+// element is no part of the text but would be an error of the value (XML
+// Schema Part 1 §3.3.4), so 1<a>5</a>2 must not be taken for 12. Neither is a
+// markup declaration, which the decoder accepts anywhere.
+func textContent(d *xml.Decoder) (string, error) {
+	var text []byte
+	var bad error
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return "", err
+		}
+		switch t := tok.(type) {
+		case xml.CharData:
+			text = append(text, t...)
+		case xml.StartElement:
+			bad = fmt.Errorf("xmlda: element %s in a value that can only be text", QName{Space: t.Name.Space, Local: t.Name.Local})
+			if err := d.Skip(); err != nil {
+				return "", errors.Join(bad, err)
+			}
+		case xml.Directive:
+			bad = errDirective
+		case xml.EndElement:
+			return string(text), bad
+		}
+	}
+}
+
+var errDirective = errors.New("xmlda: a markup declaration in a value")
+
+// noContent is textContent for an element that must be empty.
+func noContent(d *xml.Decoder, reason error) error {
+	text, err := textContent(d)
+	if err == nil && collapse(text) != "" {
+		err = reason
+	}
+	return err
+}
+
 // decodeElement decodes start into v, reporting whether start's element
 // was fully consumed from d (which, on the error paths, is what tells
 // unmarshalXML whether it still has to skip the remainder).
@@ -2200,7 +2257,7 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 		// schema says the element is — and IsNil() reports the absence.
 		if isNil {
 			v.kind, v.typ, v.typeName, v.isNil = KindUnknown, TypeAnyType, anyTypeName, true
-			return true, d.Skip()
+			return true, noContent(d, errNilContent)
 		}
 		return false, fmt.Errorf("xmlda: <%s> is missing a required xsi:type attribute", start.Name.Local)
 	}
@@ -2212,7 +2269,7 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 	if isNil {
 		kind, typ := decodeNilKind(tn)
 		v.kind, v.typ, v.typeName, v.isNil = kind, typ, tn, true
-		return true, d.Skip()
+		return true, noContent(d, errNilContent)
 	}
 
 	if st, ok := standardType(scalarTypesByQName, tn); ok {
@@ -2236,21 +2293,18 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 	return v.decodeUnknown(d, start, tn)
 }
 
-// decodeScalar always reports consumed=true: d.DecodeElement into a
-// chardata-only holder reads through the element's end tag, and the only
-// way it can fail is a token-level error, which means the document is
-// malformed past this point anyway. Everything that can fail afterwards
-// (QName resolution, literal parsing) happens with the element already
-// behind us.
+// decodeScalar always reports consumed=true: textContent reads through the
+// element's end tag, unless there is a token-level error, which means the
+// document is malformed past this point anyway. Everything that can fail
+// afterwards (QName resolution, literal parsing) happens with the element
+// already behind us.
 func (v *Value) decodeScalar(d *xml.Decoder, start xml.StartElement, st ScalarType, tn QName) (bool, error) {
-	var holder struct {
-		Text string `xml:",chardata"`
-	}
-	if err := d.DecodeElement(&holder, &start); err != nil {
+	text, err := textContent(d)
+	if err != nil {
 		return true, fmt.Errorf("xmlda: decoding scalar %s: %w", tn, err)
 	}
 	if st == TypeQName {
-		qn, err := resolveQNameIn(d, start.Attr, holder.Text)
+		qn, err := resolveQNameIn(d, start.Attr, text)
 		if err != nil {
 			return true, err
 		}
@@ -2258,14 +2312,13 @@ func (v *Value) decodeScalar(d *xml.Decoder, start xml.StartElement, st ScalarTy
 		return true, nil
 	}
 	var scalar any
-	var err error
 	if st != TypeDateTime {
-		scalar, err = parseScalar(st, holder.Text)
+		scalar, err = parseScalar(st, text)
 	} else {
 		// With the timezone, or the lack of one, because a
 		// ValueTypeQualifier may yet turn this into an xsd:time or
 		// xsd:date, where it matters.
-		scalar, err = parseXSDDateTimeZone(holder.Text)
+		scalar, err = parseXSDDateTimeZone(text)
 	}
 	if err != nil {
 		return true, err
@@ -2402,9 +2455,29 @@ func (v *Value) decodeArray(d *xml.Decoder, elemType ScalarType, tn QName, depth
 	return true, nil
 }
 
+// textInArray is the error for text between the elements of an array, which
+// belongs to none of them. Whitespace is no such text.
+func textInArray(tok xml.Token) error {
+	switch t := tok.(type) {
+	case xml.CharData:
+		if len(bytes.Trim(t, xmlSpace)) > 0 {
+			return errors.New("text between the elements")
+		}
+	case xml.Directive:
+		return errDirective
+	}
+	return nil
+}
+
 // decodeScalarArray reads repeated <wantLocal>text</wantLocal> child
 // elements until the array's end element, parsing each via parse. A string
-// with xsi:nil becomes T's zero value.
+// with xsi:nil becomes T's zero value. The elements of the other arrays cannot
+// be nil: ArrayOfString is the only one here for which the schema of the
+// specification (Appendix A) has nillable="true".
+//
+// The element names their type. An xsi:type is redundant, and if it names
+// another type, even one derived from it, it is not known as what the client
+// meant the value.
 func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse func(string) (T, error)) ([]T, error) {
 	var out []T
 	for {
@@ -2432,29 +2505,50 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 				}
 				return nil, fmt.Errorf("array %s: unexpected child element %s, want %s", tn, QName{Space: t.Name.Space, Local: t.Name.Local}, QName{Space: Namespace, Local: wantLocal})
 			}
-			if wantLocal == string(TypeString) && isNilled(t.Attr) {
-				if err := d.Skip(); err != nil {
-					return nil, err
+			typeErr := checkElementType(d, t.Attr, wantLocal)
+			if isNilled(t.Attr) {
+				err := noContent(d, errNilContent)
+				if err == nil && wantLocal != string(TypeString) {
+					err = errors.New("it is nil, which only strings can be")
+				}
+				if err = errors.Join(typeErr, err); err != nil {
+					return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
 				}
 				var null T
 				out = append(out, null)
 				continue
 			}
-			var holder struct {
-				Text string `xml:",chardata"`
+			text, err := textContent(d)
+			if err = errors.Join(typeErr, err); err != nil {
+				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
 			}
-			if err := d.DecodeElement(&holder, &t); err != nil {
-				return nil, err
-			}
-			val, err := parse(holder.Text)
+			val, err := parse(text)
 			if err != nil {
 				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
 			}
 			out = append(out, val)
 		case xml.EndElement:
 			return out, nil
+		default:
+			if err := textInArray(tok); err != nil {
+				return nil, fmt.Errorf("array %s: %w", tn, err)
+			}
 		}
 	}
+}
+
+// checkElementType checks the xsi:type of an element of a typed array, if it
+// has one.
+func checkElementType(d *xml.Decoder, attrs []xml.Attr, want string) error {
+	raw, ok := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "type"})
+	if !ok {
+		return nil
+	}
+	qn, err := resolveQNameIn(d, attrs, raw)
+	if err == nil && qn != (QName{XSDNamespace, want}) {
+		err = fmt.Errorf("it has the type %s", qn)
+	}
+	return err
 }
 
 // decodeAnyTypeArray reads child elements of an ArrayOfAnyType value,
@@ -2480,6 +2574,10 @@ func decodeAnyTypeArray(d *xml.Decoder, depth int) ([]Value, error) {
 				return nil, err
 			}
 			elems = append(elems, elem)
+		default:
+			if err := textInArray(tok); err != nil {
+				return nil, err
+			}
 		case xml.EndElement:
 			return elems, nil
 		}

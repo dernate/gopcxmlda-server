@@ -1,0 +1,186 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// Tests that what a Write hands to the backend is what the client sent: a value
+// that says something else as a whole than its text alone is refused, not cut
+// down to the text.
+
+// writeValues writes items with the given content in one request, and returns
+// the result codes and the values that the backend got, nil for none.
+func writeValues(t *testing.T, contents ...string) (codes []string, got []*xmlda.Value) {
+	t.Helper()
+	got = make([]*xmlda.Value, len(contents))
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+		Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+			for _, it := range items {
+				var i int
+				if _, err := fmt.Sscan(it.Ref.ItemName, &i); err != nil {
+					t.Error(err)
+				}
+				got[i] = &it.Value
+			}
+			return make(writeResults, len(items)), nil
+		})}, Config{}, nil)
+	var items strings.Builder
+	for i, c := range contents {
+		fmt.Fprintf(&items, `<Items ItemName="%d">%s</Items>`, i, c)
+	}
+	body := strings.Replace(writeBody("false", "", items.String()), "<Write ", `<Write xmlns:opc="`+xmlda.Namespace+`" xmlns:v="urn:v" `, 1)
+	resp := decodeResponse[xmlda.WriteResponse](t, postSOAP(t, h, body))
+	if len(resp.RItemList.Items) != len(contents) {
+		t.Fatalf("%d results for %d items", len(resp.RItemList.Items), len(contents))
+	}
+	for _, it := range resp.RItemList.Items {
+		codes = append(codes, it.ResultID.Local)
+	}
+	return codes, got
+}
+
+// typed is a <Value>; a type without a prefix is one of XML Schema.
+func typed(xsiType, content string) string {
+	if !strings.Contains(xsiType, ":") {
+		xsiType = "xsd:" + xsiType
+	}
+	return `<Value xsi:type="` + xsiType + `">` + content + `</Value>`
+}
+
+// expectRefused writes the contents, a good value before and after each, and
+// wants E_BADTYPE for them and the good ones written.
+func expectRefused(t *testing.T, contents []string) {
+	t.Helper()
+	all := []string{intValue}
+	for _, c := range contents {
+		all = append(all, c, intValue)
+	}
+	codes, got := writeValues(t, all...)
+	for i, c := range all {
+		if i%2 == 0 {
+			if codes[i] != "" || got[i] == nil {
+				t.Errorf("the good value after %s was not written: %q", all[max(i-1, 0)], codes[i])
+			}
+		} else if codes[i] != "E_BADTYPE" || got[i] != nil {
+			t.Errorf("%s: result %q, the backend got %v; want E_BADTYPE and nothing", c, codes[i], got[i])
+		}
+	}
+}
+
+func TestWrite_NothingIsLeftOutOfAValue(t *testing.T) {
+	scalars := map[string]string{"string": "a", "boolean": "1", "float": "1", "double": "1", "decimal": "1", "long": "1", "int": "1", "short": "1",
+		"byte": "1", "unsignedLong": "1", "unsignedInt": "1", "unsignedShort": "1", "unsignedByte": "1", "base64Binary": "AQ==",
+		"dateTime": "2026-01-01T00:00:00Z", "time": "00:00:00Z", "date": "2026-01-01Z", "duration": "P1D", "QName": "xsd:a",
+		"gYear": "2026", "hexBinary": "aa", "token": "a", "integer": "1"}
+	arrays := map[string]string{"byte": "1", "short": "1", "unsignedShort": "1", "int": "1", "unsignedInt": "1", "long": "1", "unsignedLong": "1",
+		"float": "1", "decimal": "1", "double": "1", "boolean": "1", "string": "a", "dateTime": "2026-01-01T00:00:00Z"}
+	arrayOf := func(elem string) string { return "opc:ArrayOf" + strings.ToUpper(elem[:1]) + elem[1:] }
+
+	t.Run("child element", func(t *testing.T) {
+		all := []string{typed("int", "1<a>5</a>2"), typed("string", "<b/>"), typed("int", "<a>1</a>"), typed("dateTime", "<Value>2026-01-01T00:00:00Z</Value>")}
+		for typ, literal := range scalars {
+			all = append(all, typed(typ, literal+"<a/>"), typed("opc:ArrayOfAnyType", `<anyType xsi:type="xsd:`+typ+`">`+literal+`<a>x</a></anyType>`))
+		}
+		for elem, literal := range arrays {
+			all = append(all, typed(arrayOf(elem), "<"+elem+">"+literal+"<a/></"+elem+">"))
+		}
+		all = append(all, typed("opc:OPCQuality", "<a/>"))
+		expectRefused(t, all)
+	})
+	t.Run("text in an array", func(t *testing.T) {
+		all := []string{typed("opc:ArrayOfInt", "junk"), typed("opc:ArrayOfInt", "<![CDATA[junk]]>"), typed("opc:ArrayOfInt", "\u00a0")}
+		for elem, literal := range arrays {
+			el := "<" + elem + ">" + literal + "</" + elem + ">"
+			all = append(all, typed(arrayOf(elem), "1"+el), typed(arrayOf(elem), el+"\n 2 "+el), typed(arrayOf(elem), el+","))
+		}
+		all = append(all, typed("opc:ArrayOfAnyType", "junk"), typed("opc:ArrayOfAnyType", "junk"+`<anyType xsi:type="xsd:int">1</anyType>`))
+		expectRefused(t, all)
+	})
+	t.Run("nil with content", func(t *testing.T) {
+		null := func(xsiType, content string) string {
+			return strings.Replace(typed(xsiType, content), "<Value", `<Value xsi:nil="true"`, 1)
+		}
+		expectRefused(t, []string{null("int", "5"), null("hexBinary", "zz"), null("string", "x"), null("v:Struct", "<x/>"), null("opc:ArrayOfInt", "<int>1</int>"),
+			null("opc:OPCQuality", "x"), `<Value xsi:nil="1">5</Value>`,
+			typed("opc:ArrayOfString", `<string xsi:nil="true">a</string>`), typed("opc:ArrayOfString", `<string xsi:nil="true"><a/></string>`),
+			typed("opc:ArrayOfAnyType", `<anyType xsi:nil="true">a</anyType>`), typed("opc:ArrayOfAnyType", `<anyType xsi:nil="true" xsi:type="xsd:int">1</anyType>`),
+		})
+	})
+	t.Run("nil element", func(t *testing.T) {
+		var all []string
+		for elem, literal := range arrays {
+			if elem != "string" {
+				all = append(all, typed(arrayOf(elem), "<"+elem+` xsi:nil="true"/>`), typed(arrayOf(elem), "<"+elem+` xsi:nil="true">`+literal+"</"+elem+">"))
+			}
+		}
+		expectRefused(t, all)
+	})
+	t.Run("type of an element", func(t *testing.T) {
+		all := []string{typed("opc:ArrayOfInt", `<int xsi:type="opc:int">5</int>`), typed("opc:ArrayOfInt", `<int xsi:type="int">5</int>`),
+			typed("opc:ArrayOfInt", `<int xsi:type="nosuch:int">5</int>`), typed("opc:ArrayOfInt", `<int xsi:type="">5</int>`),
+			typed("opc:ArrayOfString", `<string xsi:nil="true" xsi:type="xsd:int"/>`)}
+		for elem, literal := range arrays {
+			other := "string"
+			if elem == other {
+				other = "token"
+			}
+			all = append(all, typed(arrayOf(elem), "<"+elem+` xsi:type="xsd:`+other+`">`+literal+"</"+elem+">"))
+		}
+		expectRefused(t, all)
+	})
+	t.Run("base64", func(t *testing.T) {
+		expectRefused(t, []string{typed("base64Binary", "AR=="), typed("base64Binary", "AQJ="), typed("base64Binary", "AQIDAR=="), typed("base64Binary", "\u00a0AQ==")})
+	})
+	t.Run("declaration", func(t *testing.T) {
+		expectRefused(t, []string{typed("int", "1<!x>2"), typed("opc:ArrayOfInt", "<!x><int>1</int>"), typed("string", "a<!DOCTYPE b>")})
+	})
+	t.Run("quality", func(t *testing.T) {
+		codes, got := writeValues(t, intValue+`<Quality QualityField="good">bad</Quality>`, intValue+`<Quality QualityField="good"> </Quality>`)
+		if codes[0] != "E_BADTYPE" || got[0] != nil || codes[1] != "" || got[1] == nil {
+			t.Errorf("results %q, the backend got %v", codes, got)
+		}
+	})
+}
+
+// TestWrite_WhatDoesNotChangeAValue: these say nothing about the value, by the
+// rules of XML or because the element they belong to is not the value's.
+func TestWrite_WhatDoesNotChangeAValue(t *testing.T) {
+	ints := func(i ...int32) xmlda.Value { return xmlda.NewArrayValue(xmlda.NewInt32Array(i)) }
+	str := xmlda.NewString
+	for _, tc := range []struct {
+		name, content string
+		want          xmlda.Value
+	}{
+		{"comment", typed("int", "1<!-- 5 -->2"), xmlda.NewInt32(12)},
+		{"processing instruction", typed("int", "1<?a 5?>2"), xmlda.NewInt32(12)},
+		{"CDATA", typed("int", "<![CDATA[1]]>2"), xmlda.NewInt32(12)},
+		{"CDATA with markup", typed("string", "<![CDATA[<a>5</a>]]>"), str("<a>5</a>")},
+		{"comment in an array", typed("opc:ArrayOfInt", "<!-- x --><int>1<!-- x --></int><?x y?>\r\n\t <int>2</int>"), ints(1, 2)},
+		{"unknown attribute", strings.Replace(typed("int", "1"), "<Value", `<Value a="b" v:c="d"`, 1), xmlda.NewInt32(1)},
+		{"unknown attribute of an element", typed("opc:ArrayOfInt", `<int a="b">1</int>`), ints(1)},
+		{"the element's own type", typed("opc:ArrayOfInt", `<int xsi:type="xsd:int">1</int>`), ints(1)},
+		{"not nil", typed("opc:ArrayOfInt", `<int xsi:nil="false">1</int>`), ints(1)},
+		{"whitespace collapses", typed("int", " \t\r\n1 "), xmlda.NewInt32(1)},
+		{"whitespace of a string", typed("string", " \ta\n "), str(" \ta\n ")},
+		{"line end", typed("string", "a\r\nb"), str("a\nb")},
+		{"whitespace in base64", typed("base64Binary", " A\nQ = \t="), xmlda.NewBytes([]byte{1})},
+		{"empty array", typed("opc:ArrayOfInt", " \n<!-- none -->"), ints()},
+		{"nil with whitespace", `<Value xsi:nil="true" xsi:type="xsd:int"> <!-- --></Value>`, xmlda.NewNil(xmlda.QName{Space: xmlda.XSDNamespace, Local: "int"})},
+		{"nil string", typed("opc:ArrayOfString", `<string xsi:nil="true"/><string/>`), xmlda.NewArrayValue(xmlda.NewNullableStringArray([]*string{nil, new(string)}))},
+		{"text beside Value", "text" + typed("int", "1") + `<foo xmlns="">5</foo>`, xmlda.NewInt32(1)},
+		{"name of an anyType element", typed("opc:ArrayOfAnyType", `<foo xsi:type="xsd:int">1</foo>`), xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{xmlda.NewInt32(1)}))},
+		{"tenth digit of a second", typed("dateTime", "2026-01-01T00:00:00.1234567899Z"), xmlda.NewDateTime(time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC))},
+	} {
+		codes, got := writeValues(t, tc.content)
+		if codes[0] != "" || got[0] == nil || !got[0].Equal(tc.want) {
+			t.Errorf("%s: %s gave %q, the backend got %v; want %v", tc.name, tc.content, codes[0], got[0], tc.want)
+		}
+	}
+}
