@@ -7,7 +7,7 @@ Accepted
 The wire format needs: namespace-correct SOAP/OPC XML-DA marshaling and unmarshaling, an XML-DA-specific
 generic `Value` type whose encoding depends on run-time type information (`xsi:type`), and QName-attribute
 resolution that plain struct-tag mapping can't express (see ADR-004). Options: hand-built string
-concatenation (the approach taken by the reference client, `gopcxmlda_only_for_reference_dont_add/`), a
+concatenation (the approach taken by the reference client, which is not part of this repository), a
 generic XML tree library (e.g. `etree`), XSD-driven code generation, or `encoding/xml` with targeted custom
 `Marshaler`/`Unmarshaler` implementations.
 
@@ -29,9 +29,9 @@ an `xmlda.Value`, `soap.Fault`, and the elements with a QName-shaped attribute (
   hand-written Go regardless, so code-gen would only cover the easy portion of the problem.
 
 ## Consequences
-- Verified experimentally (small throwaway programs) that `encoding/xml` struct tags without an explicit
-  namespace match by local name only, regardless of actual namespace/prefix — this is exploited directly for
-  operation dispatch whatever prefix a client uses (ADR-014).
+- `encoding/xml` struct tags without a namespace match by local name only, whatever the namespace and prefix.
+  The elements below the operation are therefore filtered by namespace in code (`internal/element`). The
+  operation itself is dispatched by namespace URI and local name (`internal/wire/dispatch.go`, ADR-014).
 - `encoding/xml` does *not* resolve prefixes inside attribute *values*, and `UnmarshalXMLAttr` receives no
   decoder — both addressed by the prefix table of ADR-014.
 - `encoding/xml` accepts documents that a strict parser refuses, both on input and as a check of the server's

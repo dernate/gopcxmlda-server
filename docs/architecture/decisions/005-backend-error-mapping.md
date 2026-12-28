@@ -1,7 +1,7 @@
 # ADR-005: Backend errors map to OPC result codes via a structural, not procedural, boundary
 
 ## Status
-Superseded by ADR-013
+Superseded by [ADR-013](013-backend-error-mapping.md)
 
 ## Context
 The spec defines two independent error channels (REQ-ERROR-001/002): whole-operation SOAP Faults and

@@ -22,7 +22,10 @@ internal.
 
 ## Internal packages
 
-Go refuses an import of these from outside the module.
+Go's rule for `internal` goes by import path: only code under `github.com/dernate/gopcxmlda-server/` may
+import these. That includes the modules `test/clientintegration` and `test/dockerintegration`, whose paths
+begin with it, and both have tests that do. This is why `test/consumer` has a path of its own,
+`example.com/consumer`: there the compiler refuses such an import, as in the module of a user.
 
 | Package | What it is for |
 |---|---|
@@ -51,8 +54,11 @@ Each has a `go.mod` of its own and is not part of `go test ./...` in the root.
 
 ## Who may import whom
 
-`internal/layout/layout_test.go` lists, for the non-test code of every package (with any build constraint),
-the packages of this repository it may import. A package that is not in the list fails the test.
+`internal/layout/layout_test.go` lists, for the non-test code of a package (with any build constraint), the
+packages of this repository it may import. It covers every package outside `test/`, where a package that is
+not in the list fails the test, and the packages under `test/` that are in the list:
+`test/dockerintegration/server` and `plantbackend`. It does not look at the other packages under `test/`, and
+not at test files.
 
 | Package | May import |
 |---|---|
@@ -74,7 +80,8 @@ the packages of this repository it may import. A package that is not in the list
 The tests of the same package add these rules:
 
 - `xmlda`, `backend` and `backend/backendtest` do not import `encoding/xml`. `xmlda` does not depend on it
-  indirectly either, in any build configuration.
+  indirectly either; that is checked in the present build configuration and in as many others as it takes to
+  include every file.
 - No exported declaration of a public package has a type of an internal package. The declarations that
   mention `any` are on a list.
 - No public way makes a value of a vendor's type: only `xmlda.Value.Raw` mentions `xmlda.RawValue`, every

@@ -13,8 +13,10 @@ stay taken and every subscription stops; and a read of many items does not say w
 ## Decision
 - A polled subscription has one timer (`clock.Clock.AfterFunc`), armed for the next item that is due. Each
   item keeps its own grid of due times. Nothing runs while nothing is due.
-- Every backend call of the engine runs on its own goroutine, which the engine stops waiting for after the
-  call timeout.
+- Every backend call of the engine runs on its own goroutine, which the engine stops waiting for after a time
+  limit. For polls and `WatchItems` that is `PollTimeout`, or a shorter `BackendTimeout`; `Subscribe`'s reads
+  and rate revision are bounded by `BackendTimeout` and the request's context; a range question by 2 s at
+  most.
 - `MaxConcurrentPolls` bounds polls that are running. Hard limits bound the calls that are inside the backend,
   given-up ones included, separately for polls, one subscription, `Subscribe`'s reads, the optional calls and
   the range questions.

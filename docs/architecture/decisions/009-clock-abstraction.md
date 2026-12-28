@@ -25,7 +25,7 @@ for engineering unit ranges.
 - **No abstraction — call `time.*` directly, accept real-sleep tests**: rejected — directly conflicts with
   the project directive that subscription tests must be deterministic and not rely on long real sleeps.
 - **Depend on an external fake-clock library** (e.g. `github.com/benbjohnson/clock`): rejected in favor of
-  owning a small, purpose-shaped interface outright — the surface needed is small (~150 LOC for the fake),
+  owning a small, purpose-shaped interface outright — the surface needed is small,
   this is the single most correctness-critical piece of timing logic in the library, and the interface shape
   chosen is intentionally close to that library's own, so adopting it later costs nothing if ever desired.
 

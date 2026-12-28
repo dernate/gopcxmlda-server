@@ -1,7 +1,7 @@
 # ADR-003: Unknown/custom `xsi:type` values round-trip verbatim, never error
 
 ## Status
-Superseded by ADR-021
+Superseded by [ADR-021](021-types-outside-the-table.md)
 
 ## Context
 OPC XML-DA allows vendor-specific extension types (REQ-TYPE-007). A server built on this library may receive

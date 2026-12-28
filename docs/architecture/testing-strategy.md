@@ -11,10 +11,13 @@ go vet ./...
 go run ./internal/schemacheck        # needs xmllint
 (cd test/clientintegration && go test ./...)
 (cd test/consumer && go test ./...)
-(cd test/dockerintegration && go test -timeout 70m ./...)   # needs Docker
+(cd test/dockerintegration && go test -timeout 70m ./...)   # needs Docker; the command of CI
 ```
 
 `go test ./...` in the root does not reach the three modules under `test/`, which have their own `go.mod`.
+
+`go test -race ./...` takes several minutes, most of them in `server`. The default limit of `go test` is 10
+minutes for each package; a slower machine needs a higher `-timeout`.
 
 ## Kinds of tests
 
@@ -34,7 +37,7 @@ like a backend of a user, with the conformance kit.
 
 **Race detector.** `go test -race ./...` is part of CI. It needs cgo and a C compiler.
 
-**Golden files.** `testdata/golden` has one response per operation and a fault, byte for byte except for what varies, written by
+**Golden files.** `testdata/golden` has one response per operation, a second one for `Read`, and a fault, byte for byte except for what varies, written by
 `TestGoldenResponses` (`server/wireformat_test.go`). A difference means that the wire format changed. To
 rewrite them after an intended change:
 
@@ -42,8 +45,8 @@ rewrite them after an intended change:
 go test ./server -run TestGoldenResponses -update-golden
 ```
 
-The same file checks the responses to the same requests for duplicate attributes, namespaces, the order of elements and
-`xsi:type` values without an external parser, because `encoding/xml` accepts what strict parsers refuse.
+The same file checks the responses to the same requests for duplicate attributes, namespaces, the order of the elements within an item
+value and `xsi:type` values without an external parser, because `encoding/xml` accepts what strict parsers refuse.
 
 **Fixtures.** `testdata/requests`, `testdata/responses` and `testdata/faults` hold request, response and fault
 documents, some captured from real systems with names replaced. `testdata/literals.json` lists literals of the
@@ -53,7 +56,7 @@ XML Schema types with whether they are valid.
 `test/clientintegration` with the build tag `gopcxmlda_capture`, which makes `server` record every response in
 the directory named by `GOPCXMLDA_CAPTURE_DIR`, and validates each with `xmllint` against `testdata/schema`,
 for SOAP 1.1 and 1.2. It also checks that `xmllint` refuses what it should (`testdata/schema/selftest`).
-`-dir <directory>` keeps the recorded documents. Accepted findings are listed with their reason in
+`-dir <directory>`, empty or not yet existing, keeps the recorded documents. Accepted findings are listed with their reason in
 `internal/schemacheck/known.go`. See [ADR-019](decisions/019-schema-validation.md).
 
 **Fuzz targets.** `go test ./...` runs their seed inputs.
@@ -66,7 +69,7 @@ for SOAP 1.1 and 1.2. It also checks that `xmllint` refuses what it should (`tes
 | `xmlda` | `FuzzConvertLiteral` |
 | `server` | `FuzzServeHTTP` |
 
-To fuzz one of them:
+Fuzzing is run on demand and is not part of CI. To fuzz one of them:
 
 ```sh
 go test ./internal/lexical -run '^$' -fuzz '^FuzzScanners$' -fuzztime 30s
@@ -117,4 +120,4 @@ release of each Go line.
 | `govulncheck` | 1.26.x, 1.27.x | `govulncheck` v1.11.0 in the root, `test/clientintegration` and `test/dockerintegration` |
 | `lint` | 1.26.x | `go mod tidy -diff` and `golangci-lint` v2.13.2 on the same three modules (`.golangci.yml`) |
 
-The workflow sets no other time limit. Fuzzing is not part of CI.
+The workflow sets no other time limit.

@@ -4,7 +4,7 @@
 interfaces for its data source; the library does the HTTP, SOAP and protocol work and keeps the
 subscriptions. It has no dependencies beyond the standard library.
 
-The [decision records](decisions/) say why it has this shape.
+The [decision records](decisions/README.md) say why it has this shape.
 
 ## Layers
 
@@ -69,7 +69,12 @@ configuration. It speaks HTTP/1.1 only and serves once.
 
 There are two channels, and what a backend returns picks one:
 
-- An `error` from a backend method is a failure of the whole operation and becomes a SOAP fault.
+- An `error` from the call that an operation consists of (`GetStatus`, `Read`, `Write`, `Browse`,
+  `GetProperties`, and the first read of `Subscribe`) is a failure of the whole operation and becomes a SOAP
+  fault. A call that only supports an operation degrades instead: if `ReviseSamplingRates` fails, the
+  requested rates stand; if `WatchItems` fails, the subscription is polled; if the question for a range fails,
+  the deadband is ignored; a failed poll read gives its items a result code; after a failed read-back the
+  reply of `Write` has no values, and the items' diagnostic texts say why.
 - A `ResultID` in a `backend.Result` (or in a `ChangeEvent`) belongs to one item. It becomes the item's
   `ResultID` and an entry in the reply's `Errors` list.
 
@@ -96,11 +101,10 @@ subscription that the request created.
   (`MaxBufferedBytes`), nesting depth, items per list, length of namespace names.
 - After decoding: length of identifiers, items per subscription, and the limits of the subscription engine.
 - Replies are bounded by `MaxResponseBytes`.
-- `Config.ReadOnly`, or a backend without a `Writer`, answers every written item with `E_ACCESS_DENIED`
-  without calling the backend.
+- `Config.ReadOnly`, or a backend without a `Writer`, answers the written items with `E_ACCESS_DENIED`
+  without calling the backend; a malformed item keeps its own code.
 - A subscription handle is a bearer secret: 16 random bytes, and whoever has it can poll and cancel the
   subscription. Logs have its first 8 characters only.
 - Request and reply bodies are not logged. Log messages about single items name the item.
 
-[server-configuration.md](../server-configuration.md) and [limitations.md](../limitations.md) say what these
-limits do not cover.
+See also [server-configuration.md](../server-configuration.md) and [limitations.md](../limitations.md).

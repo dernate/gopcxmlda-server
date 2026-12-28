@@ -19,8 +19,9 @@ content, and `xml.UnmarshalerAttr` gets no decoder.
 - A document that redefines a reserved prefix or namespace (`xml`, `xmlns`), or has a character reference to a
   code point that XML forbids, is refused as a whole. Other violations of namespace well-formedness that
   `encoding/xml` lets pass, such as an unused `xmlns:p=""`, are not refused.
-- Elements of the protocol are those in its namespace or in none; an element of the same name in another
-  namespace is ignored (`internal/element`).
+- The element that names the operation has to be in the namespace of the protocol. Elements below it are those
+  in that namespace or in none; an element of the same name in another namespace is ignored
+  (`internal/element`).
 - The reply, faults included, uses the SOAP version of the request.
 - In replies, `xsi:type` is written before the namespace declarations it depends on, because a client library
   reads the type from the first attribute. Declarations that the envelope already makes are not repeated.

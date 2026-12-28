@@ -1,7 +1,7 @@
 # ADR-008: Self-rescheduling timers + bounded semaphore, not goroutine-per-subscription
 
 ## Status
-Superseded by ADR-015
+Superseded by [ADR-015](015-subscription-scheduling.md)
 
 ## Context
 Poll-mode subscriptions (backend has no `ChangeNotifier`) need periodic re-checking at each subscription's

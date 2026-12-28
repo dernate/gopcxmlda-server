@@ -19,7 +19,6 @@ instead is no better: after a `Write` the client would write again, after a `Sub
 
 ## Alternatives considered
 - **Fail the operation**: rejected for the reason above.
-- **Escape or repair the name**: rejected; it would report a code that nobody defined.
 
 ## Consequences
 - A reply is always well-formed, whatever a backend returns.

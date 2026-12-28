@@ -5,8 +5,9 @@ and `SubscriptionCancel`. It knows the backend contract and `xmlda`, not HTTP or
 of `server.Config` ([server-configuration.md](../server-configuration.md)); the values given here are their
 defaults.
 
-Each rule names a test that pins it. Test files are in `internal/subscription`, or in `server` for names marked
-with †.
+Each rule names the test that pins it, or says that no test does. Test files are in `internal/subscription`,
+or in `server` for names marked with †. Where a default is given as a number, no test pins the number unless
+the rule says so.
 
 | File | Role |
 |---|---|
@@ -25,7 +26,7 @@ with †.
 | Rule | Test |
 |---|---|
 | The items are read once. An item with an `E_` code is not subscribed; one with an `S_` code is. If none is left, there is no handle. | `TestCreate_PartiallyValid_SubscriptionCreated`, `TestCreate_AllInvalidItems_EmptyHandle`, `TestCreate_SuccessCodeItemIsStillSubscribed` |
-| A handle is 16 bytes from `crypto/rand`, in hex. It is a bearer secret: whoever has it can poll and cancel. Logs have 8 characters of it. | `TestLog_HasNoWholeHandle` |
+| A handle is 16 bytes from `crypto/rand`, in hex. It is a bearer secret: whoever has it can poll and cancel. Logs have 8 characters of it. | `TestGoldenResponses` † (32 hex digits), `TestLog_HasNoWholeHandle` (logs); no test pins the source of the bytes |
 | `MaxConcurrentSubscriptions` (10000) and `MaxTotalSubscribedItems` (200000) are checked at the moment of insertion. | `TestCreate_MaxConcurrentSubscriptions_ConcurrentRace`, `TestCreate_TotalItemBudget`, `TestTotalItems_TracksTheMap` |
 | The subscription keeps the context values of the `Subscribe` request, not its cancellation or deadline. All later backend calls have them. | `TestCreate_SubscriptionCarriesRequestContextValues`, `TestCreate_RequestCancellationDoesNotKillTheSubscription` |
 | A `SubscriptionPingRate` of 0 becomes `DefaultSubscriptionPingRate` (60 s); `MaxSubscriptionPingRate` (24 h) caps it. | `TestCreate_PingRateZero_ResolvesToDefault`, `TestReaper_LongestPingRate` |
@@ -33,34 +34,37 @@ with †.
 
 ### Sampling rates
 
-- A requested rate of 0 means the fastest: `MinSamplingRate` (100 ms), unless a `SamplingRateReviser` says
-  otherwise (`TestHandleSubscribe_SamplingRateZeroIsTheFastest` †).
-- An item without a requested rate gets `DefaultSamplingRate` (1 s).
-- No item is sampled faster than `MinSamplingRate` (`TestHandleSubscribe_MinSamplingRate` †).
-- The backend may revise rates (`SamplingRateReviser`); if that fails or returns the wrong number of rates,
-  the requested ones stand (`TestCreate_BackendRevisesSamplingRate`,
-  `TestCreate_RateRevisionFailureHonorsRequest`).
-- A client that named a rate and gets another one is told with `S_UNSUPPORTEDRATE`, which replaces a success
-  code of the backend's in that reply (`TestSubscribe_RevisedRateIsToldWhateverTheCode` †).
+| Rule | Test |
+|---|---|
+| A requested rate of 0 means the fastest: `MinSamplingRate` (100 ms), or the rate a `SamplingRateReviser` names if that is slower. With a negative `MinSamplingRate` and no answer from a reviser it is `DefaultSamplingRate`. | `TestHandleSubscribe_MinSamplingRate` † |
+| An item without a requested rate gets `DefaultSamplingRate` (1 s). | `TestHandleSubscribe_SamplingRateZeroIsTheFastest` †; the 1 s: `TestHandleSubscribe_MinSamplingRate` † |
+| No item is sampled faster than `MinSamplingRate`. A negative value switches this floor off. | `TestHandleSubscribe_MinSamplingRate` † |
+| The backend may revise rates (`SamplingRateReviser`). | `TestCreate_BackendRevisesSamplingRate` |
+| If that fails or returns the wrong number of rates, the requested ones stand. | `TestCreate_RateRevisionFailureHonorsRequest` |
+| A client that named a rate above 0 and gets another one is told with `S_UNSUPPORTEDRATE`, which replaces a success code of the backend's in that reply. | `TestSubscribe_RevisedRateIsToldWhateverTheCode` † |
+| A rate of 0 asks for no particular rate, so there is no `S_UNSUPPORTEDRATE`. | `TestHandleSubscribe_SamplingRateZeroIsTheFastest` † |
 
 ### Deadbands
 
 The deadband is a percentage of the range from the properties `lowEU` to `highEU`, asked for once at
-`Subscribe`. Without a range, or without a `PropertyReader`, every change is reported
-(`TestDeadband_IsMeasuredAgainstTheRange`). The question waits at most 2 s, and at most a quarter of the time
-the request has left (`TestDeadband_RangeQueryIsShort`, `TestDeadband_StuckRangeQueryCostsOnlyTheDeadband`).
+`Subscribe`, for the items that have a deadband.
+
+| Rule | Test |
+|---|---|
+| Without a range, or without a `PropertyReader`, every change is reported. | `TestDeadband_IsMeasuredAgainstTheRange` |
+| The question waits at most 2 s, and at most a quarter of the time the request has left. A question that gets no answer, or is refused by a limit, costs only the deadband. | `TestDeadband_RangeQueryIsShort`, `TestDeadband_StuckRangeQueryCostsOnlyTheDeadband` |
 
 ## Polling
 
 A polled subscription has one timer, armed for the next item that is due. No goroutine exists while nothing is
-due.
+due. No test pins this.
 
 | Rule | Test |
 |---|---|
 | Each item keeps its own grid of due times, at its own rate. A late tick does not shift the grid. | `TestPoll_EveryItemKeepsItsOwnRate`, `TestSchedulePoll_DoesNotDriftWithSlowBackend` |
 | An item that is a whole period behind drops the missed samples. | `TestTakeIfDue_DropsMissedSlots` |
 | An item due within a tenth of its period is read together with those that are due. | `TestPoll_ManyRatesAreReadTogether` |
-| The timer is armed again before reading, so a slow read delays only its own items. | `TestStuck_OthersKeepTheirRate` |
+| The timer is armed again before reading, so a slow read delays only its own items. | `TestStuck_OthersKeepTheirRate` (other subscriptions), `TestStuck_BoundedPerSubscription` (another item of the same one) |
 | A failed read, a panic, or a wrong number of results gives every item of the read an error code. It is reported once while it lasts. | `TestHandlePolledRefresh_FailedPollIsReported` †, `TestPoll_PanickingReadIsReported`, `TestWrongResultCount_FailsEveryItem` † |
 
 ### Change detection
@@ -78,44 +82,65 @@ A change is a different result code, quality or value (`poll.go`).
 ## Push
 
 If the `Reader` is a `ChangeNotifier`, the engine calls `WatchItems` and receives the events on one goroutine
-per subscription.
+per subscription (no test pins that there is one).
 
 | Rule | Test |
 |---|---|
 | If `WatchItems` fails or does not return in time, or the channel closes early, the subscription is polled. | `TestPush_FallsBackToPollOnWatchItemsError`, `TestPush_WatchItemsTimeout_FallsBackToPoll`, `TestPush_UncleanChannelClose_FallsBackToPoll` |
 | The items are read once after the watch is set up, so that a change between `Subscribe`'s read and the watch is not lost. | `TestPush_ChangeBeforeTheWatchIsNotLost` |
 | An event older than that read is dropped, and the items are read again one period later. | `TestPush_LaggingEventsStayInOrder`, `TestPush_DroppedEventIsVerified` |
-| An event's `Err` or `E_` `ResultID` becomes the item's result code; a later good event ends it. | `TestPush_ChangeEventError_ReportedThenRecovers` |
+| An event's `Err` or `E_` `ResultID` becomes the item's result code; a later good event ends it. | `TestPush_ChangeEventError_ReportedThenRecovers` (`Err`), `TestHandlePolledRefresh_CodesOfPushedChanges` † (`ResultID`) |
 | An item subscribed twice gets every event twice, once per client handle. | `TestPush_DuplicateItemRef_BothClientHandlesUpdated` |
 
 ## Slow and hung backends
 
 A context deadline asks a call to stop; it does not stop it. Every call of the engine therefore runs on its own
-goroutine, which the engine stops waiting for after the call timeout T: `PollTimeout` (30 s), or
-`BackendTimeout` if that is shorter. A call that was given up is counted until it returns.
+goroutine, which the engine stops waiting for. T below is `PollTimeout` (30 s), or `BackendTimeout` if that is
+shorter.
 
-| Limit | Value |
+| Rule | Test |
 |---|---|
-| Polls at once (`MaxConcurrentPolls`) | 32; up to three times as many while reads are stuck |
-| Polls inside the backend, all subscriptions, stuck ones included | 128 × `MaxConcurrentPolls`, at least 4096 |
-| Calls inside the backend for one subscription's polls | 24 |
-| `Subscribe`'s reads | 1024 |
-| `ReviseSamplingRates` and `WatchItems` | 1024 |
-| Range questions (`GetProperties`) | 128 |
+| A poll read is waited for at most T. No test pins the default of 30 s. | `TestStuck_BoundedPerSubscription` |
+| `WatchItems` is waited for at most T. | `TestPush_WatchItemsTimeout_FallsBackToPoll` |
+| `Subscribe`'s read and `ReviseSamplingRates` are bounded by `BackendTimeout` (by default 5 s more than `RequestTimeout`) and by the request's context, not by T. | `TestCreate_StuckReads` (`BackendTimeout`) |
+| Only if neither of those sets a limit, `PollTimeout` bounds them. | no test pins this |
+| A range question is waited for at most 2 s (above). | `TestDeadband_RangeQueryIsShort` |
+| A call that was given up is counted until it returns. | `TestShutdown_WaitsForAbandonedCall`, `TestCreate_StuckReads` |
 
-A call that is refused by a limit, or that waits three times T for a free poll slot, is reported as
-`E_TIMEDOUT` (`TestStuck_GlobalLimit`, `TestPoll_WithoutASlotIsReported`, `TestCreate_StuckReads`,
-`TestStuck_BoundedPerSubscription`).
+| Limit | Value | Test |
+|---|---|---|
+| Polls at once (`MaxConcurrentPolls`) | 32; up to three times as many while reads are stuck | `TestSlots_BoundTheReadsInTime` |
+| Polls inside the backend, all subscriptions, stuck ones included | 128 × `MaxConcurrentPolls`, at least 4096 | `TestGates_Limits` |
+| Calls inside the backend for one subscription's polls | 24 | `TestGates_Limits` |
+| `Subscribe`'s reads | 1024 | `TestGates_Limits` |
+| `ReviseSamplingRates` and `WatchItems` | 1024 | `TestGates_Limits` |
+| Range questions (`GetProperties`) | 128 | `TestGates_Limits` |
+
+What happens to a call that a limit refuses depends on the call:
+
+| Rule | Test |
+|---|---|
+| A poll read that is refused, or that waits 3 T for a free poll slot, gives its items `E_TIMEDOUT`. | `TestStuck_GlobalLimit`, `TestPoll_WithoutASlotIsReported` |
+| A refused read of `Subscribe` fails the `Subscribe` with an `E_TIMEDOUT` fault. | `TestCreate_StuckReads` |
+| A refused `ReviseSamplingRates` leaves the requested rates. | no test pins this |
+| A refused `WatchItems` leaves the subscription polled. | `TestLog_HasNoWholeHandle` sees the log entry; no test pins the polling |
+| A refused range question leaves the item without deadband. | `TestDeadband_StuckRangeQueryCostsOnlyTheDeadband` |
 
 **Back-off.** A read of several items that hangs does not say which item is to blame. All of them become
 suspects: they report `E_TIMEDOUT` and are left out of the normal polls, and are then tested, singly if a call
-is stuck. An item that answers returns to normal sampling (`TestSuspects_HealthyItemsAreCleared`). One that
-hangs on its own is dead: it is retried at its sampling rate if its calls return, and otherwise after T, 2T,
-4T and so on (`TestStuck_RecoversWithinOnePeriod`, `TestSuspects_RetriesDuringAnOutage`,
-`TestSuspects_BackOffOfASizeThatHangs`).
+is stuck.
+
+| Rule | Test |
+|---|---|
+| An item that answers returns to normal sampling. | `TestSuspects_HealthyItemsAreCleared` |
+| An item that hangs on its own is dead. If its calls return, it is retried at its sampling rate. | `TestSuspects_BackendThatHonoursItsContext`, `TestSuspects_RetriesKeepTheSamplingRate` |
+| When a stuck call returns after all, its items are tested without waiting. | `TestSuspects_ReturnOfAStuckCallEndsTheWait`, `TestStuck_RecoversWithinOnePeriod` |
+| If its calls stay stuck, it is retried after T, 2T, 4T and so on, so that the next retry is about as far away as the outage has lasted. No test pins the exact intervals. | `TestSuspects_RetriesDuringAnOutage` |
+| Those retries are limited, because each may stay stuck: with 10 dead items among healthy ones they last about 140 T, with one dead item or all dead 32000 T, with more than 10 no longer than the search. After that only the return of a call helps. | `TestSuspects_RetriesDuringAnOutage` (that they end, and a smallest number of them) |
+| A size of a group read that hung is tried again only after a wait, which doubles each time. | `TestSuspects_BackOffOfASizeThatHangs` |
 
 The comment at the top of `suspects.go` lists what this does and does not guarantee, with measured times. The
-points that matter in operation:
+points that matter in operation (no test pins them as such):
 
 - While the items are being sorted out, healthy items of the same subscription report `E_TIMEDOUT`.
 - Items on unreliable devices belong in subscriptions of their own.
@@ -141,7 +166,8 @@ changes, or with `ReturnAllItems` (`TestSubscribe_RevisedRateIsToldWhateverTheCo
 
 | Rule | Test |
 |---|---|
-| Without `HoldTime`, the call returns at once and `WaitTime` is ignored. | `TestPolledRefresh_NoHoldTime_ReturnsImmediately` |
+| Without `HoldTime`, the call returns at once. | `TestPolledRefresh_NoHoldTime_ReturnsImmediately` |
+| Without `HoldTime`, `WaitTime` is ignored. | no test pins this |
 | With it, the call holds until then, whatever changes, and then waits up to `WaitTime` for a change. | `TestPolledRefresh_HoldTime_NoChanges_WaitsFullDuration`, `TestPolledRefresh_EarlyReturnOnChangeDuringWait`, `TestPolledRefresh_ChangeDuringHold_ReturnsFastAfterHoldElapses` |
 | `HoldTime` plus `WaitTime` are bounded by `MaxPolledRefreshWait` (120 s). A later `HoldTime` is shortened, or refused with `E_INVALIDHOLDTIME` with `StrictHoldTime`. | `TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault` †, `TestHandlePolledRefresh_HoldTimeBeyondMaxWait_StrictRejects` † |
 | A handle that another refresh is using gives `E_BUSY`. A handle named twice in one request is taken once. | `TestPolledRefresh_OverlappingCalls_EBusy`, `TestPolledRefresh_DisjointHandles_NoFalseBusy`, `TestPolledRefresh_DuplicateHandleInOneRequest_NoSelfBusy` |
@@ -173,8 +199,10 @@ fault included, counts as a sign of life (`TestPolledRefreshFunc_OnlyAnAnswerKee
 
 ### A reply that does not fit
 
-The oldest changes are left out until the reply fits into `MaxResponseBytes` and the memory budget
-(`reduce.go`):
+The oldest changes are left out until the reply fits into `MaxResponseBytes` (`reduce.go`). The memory budget
+(`MaxBufferedBytes`) reduces a reply only if the reply would not fit even with the server idle
+(`TestMemoryBudget_RefreshIsReducedToIt` †). A budget that is busy with other requests gives an
+`E_OUTOFMEMORY` fault, and the changes stay (`TestMemoryBudget_RefusedRefreshLosesNothing` †).
 
 - The room is shared equally among the subscriptions, and among the items of each
   (`TestReduce_SharesTheRoom`).

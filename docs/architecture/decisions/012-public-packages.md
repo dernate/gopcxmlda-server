@@ -5,8 +5,8 @@ Accepted. Supersedes ADR-006.
 
 ## Context
 ADR-006 kept one package, `xmlda`, for the values an application works with and for the structures of all
-requests and responses, because `server` needs both. So everything was public: of the 60 types of `xmlda`, an
-application needs 16. The other ones, and the packages `soap` and `subscription`, are details of how the
+requests and responses, because `server` needs both. So everything was public, although an application needs only a
+small part of `xmlda`. The other types, and the packages `soap` and `subscription`, are details of how the
 server does its work. With the first release each of them would become a promise, and every change to how a
 message is read or written a breaking one.
 
@@ -17,7 +17,7 @@ Public is what an application needs to implement a backend and to run a server:
 - `backend` and `backend/backendtest`: the contract, and tests for those who implement it.
 - `server`, and what its `Deps` take: `clock` (with `clock/clocktest`) and `telemetry`.
 
-Everything else is below `internal/`:
+The rest of the library is below `internal/` (the example program under `examples/` is neither):
 
 - `internal/wire`: the requests and responses of the 8 operations, and how values and qualities are read and
   written. A value is written as a `wire.ValueElement`; `xmlda.Value` has no methods for `encoding/xml`.

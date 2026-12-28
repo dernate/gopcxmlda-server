@@ -2,7 +2,8 @@
 
 The public packages are `server`, `backend`, `backend/backendtest`, `xmlda`, `clock`, `clock/clocktest` and
 `telemetry`. `go doc -all <package>` has the full reference; this page gives the shape of it.
-Everything else is below `internal/` (see [package-structure.md](package-structure.md)).
+The other packages of the library are below `internal/`; the example program under `examples/basic-server`
+is neither (see [package-structure.md](package-structure.md)).
 
 There has been no release. The API may still change before 1.0.
 
@@ -18,8 +19,8 @@ There has been no release. The API may still change before 1.0.
 | Server state rules | `DefaultRequiresFault`, `Config.RequiresFault` |
 | Settings | `Config`, `Config.WithDefaults` |
 
-[server-configuration.md](../server-configuration.md) describes every `Config` field with its default. The
-fields fall into these groups:
+The fields of `Config` fall into these groups ([server-configuration.md](../server-configuration.md) is the
+reference for them):
 
 - Size of requests and replies: `MaxRequestBodyBytes`, `MaxResponseBytes`, `MaxBufferedBytes`,
   `MaxElementDepth`, `MaxIdentifierLength`, `MaxItemsPerRequest`, `MaxBrowseElements`.
@@ -59,7 +60,7 @@ fixture, so it is for a test instance. The package documentation says what it do
 
 | Purpose | Names |
 |---|---|
-| Values | `Value`, `Kind`, `ScalarType`; `NewBool` … `NewUint64`, `NewString`, `NewBytes`, `NewDecimalValue`, `NewDateTime`, `NewDate`, `NewTime`, `NewDuration`, `NewQNameValue`, `NewQualityValue`, `NewNil`, `NewArrayValue`; one accessor per type, `Equal`, `ConvertTo`, `IsValid`, `IsNil`, `IsUnknown`, `CheckEncodable` |
+| Values | `Value`, `Kind`, `ScalarType`; `NewBool` … `NewUint64`, `NewString`, `NewBytes`, `NewDecimalValue`, `NewDateTime`, `NewDate`, `NewTime`, `NewDuration`, `NewQNameValue`, `NewQualityValue`, `NewNil`, `NewArrayValue`; typed accessors (the three date and time types share `Time`), `Equal`, `ConvertTo`, `IsValid`, `IsNil`, `IsUnknown`, `CheckEncodable` |
 | Arrays | `Array` with a constructor and an accessor per element type (an array of bytes is `NewBytes`) |
 | Decimals | `Decimal`, `NewDecimal`, `NewDecimalFromFloat64` |
 | Vendor types | `RawValue`, returned by `Value.Raw` |
@@ -67,7 +68,7 @@ fixture, so it is for a test instance. The package documentation says what it do
 | Result codes | `ErrorCode`, the standard codes, `StandardErrorText` |
 | Names | `QName`, `PropertyID`, `StandardPropertyName`, `Namespace`, `XSDNamespace` |
 | Other vocabulary | `ServerState`, `BrowseFilter`, `AccessRights…` and `EUType…` constants, `NoTimezone` |
-| Errors of values | `TypeError`, `ConversionError` |
+| Errors of values | `TypeError`; `ConversionError`, whose two reasons `errors.Is` tells apart: `ErrNotConvertible`, `ErrValueOutOfRange` |
 | Checks | `ValidText`, `ValidDuration` |
 
 A `Value` cannot be changed after it is made: constructors copy slices, and accessors return copies.

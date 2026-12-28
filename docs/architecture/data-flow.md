@@ -46,7 +46,9 @@ is not sent to the backend; the others are processed.
 
 ### Backend calls
 
-The calls of a request go through `observeBackend` (`server/itemvalue.go`):
+The calls of `GetStatus`, `Read`, `Write`, `Browse` and `GetProperties` requests go through `observeBackend`
+(`server/itemvalue.go`). The calls for a `Subscribe` are made by the engine, with other limits
+([subscription-model.md](subscription-model.md#slow-and-hung-backends)). For the request calls:
 
 - The call runs on its own goroutine. The server stops waiting when the context ends or after
   `Config.BackendTimeout`, and reports `E_TIMEDOUT`; the call itself cannot be stopped. With a negative
@@ -69,7 +71,7 @@ The calls of a request go through `observeBackend` (`server/itemvalue.go`):
 - A result code or namespace that no reply can carry is replaced
   ([ADR-018](decisions/018-unsendable-result-codes.md)).
 - The codes of all items make one `Errors` list; `Config.ErrorText` supplies texts (`server/texts.go`).
-- The work spent on values that will not fit into a reply is bounded (`server/replyvalues.go`).
+- The work spent on values that do not go into the reply is bounded (below).
 
 ### Sending
 
@@ -80,14 +82,21 @@ with these exceptions:
 - `Write` checks before writing that the results alone fit, and afterwards shortens the reply.
 - A refresh leaves changes out or for the next call (below).
 
+Checking values that do not go into a reply (unusable, converted, or XML content) is bounded by the size a
+reply can have (`server/replyvalues.go`). Beyond that bound no further value is looked at: those items get
+`E_OUTOFMEMORY` in an otherwise normal reply. A `Subscribe` reply says nothing of such an item, and its value
+comes with the first refresh.
+
 If the reply to a `Subscribe` cannot be delivered, the new subscription is cancelled.
 
 ### Faults
 
-Faults are built in `server/errors.go` and written by `writeFault` (`server/handler.go`). The text is
-localized, bounded in length, and never contains a backend's error text. Every SOAP fault has HTTP status
-500 ([ADR-016](decisions/016-fault-http-status.md)); SOAP 1.2 faults have `Sender` or `Receiver` as code and
-the OPC code as subcode.
+Faults are built in `server/errors.go` and written by `writeFault` (`server/handler.go`). The standard text of
+a code is exchanged for that of `Config.ErrorText`; a text that says what in particular was wrong stays as it
+is written. A text is bounded in length and never contains a backend's error text. Every SOAP fault has HTTP
+status 500 ([ADR-016](decisions/016-fault-http-status.md)). A SOAP 1.2 fault with an OPC code has `Sender` or
+`Receiver` as `Code` and the OPC code as `Subcode`; a fault that has only a SOAP code (an unreadable request,
+`MustUnderstand`) has no `Subcode`.
 
 ## A subscribed value
 

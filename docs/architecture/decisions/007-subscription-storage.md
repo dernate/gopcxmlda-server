@@ -11,7 +11,7 @@ check, and a periodic sweep for abandoned subscriptions (REQ-SUBSCRIPTION-013).
 ## Decision
 `map[Handle]*subState` guarded by one `sync.RWMutex` for map-level operations (insert/lookup/delete — held
 briefly; `RLock` for lookups), with each `subState` additionally guarded by its own `sync.Mutex` for that
-subscription's private mutable state. A background reaper (self-rescheduling, see ADR-015)
+subscription's private mutable state. A background reaper (a self-rescheduling timer)
 handles abandonment cleanup; lazy/on-demand checking alone is not used as the sole mechanism.
 
 ## Alternatives considered

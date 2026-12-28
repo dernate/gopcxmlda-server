@@ -6,7 +6,7 @@ Accepted
 ## Context
 Every OPC XML-DA `Value` carries an `xsi:type` identifying its XSD type, which must map to a Go
 representation for both decoding and encoding (REQ-TYPE-001..004). The reference client
-(`gopcxmlda_only_for_reference_dont_add/`) uses `reflect`-based type inference on the write path
+(not part of this repository) uses `reflect`-based type inference on the write path
 (`getOpcXmlDaType`) that is independent of, and inconsistent with, its switch-based decode path — concretely,
 it decodes `byte`/`unsignedByte` into 16-bit Go types (`int16`/`uint16`) but infers them from 8-bit Go types
 (`int8`/`uint8`) on write, so a value read from a server and written back changes width silently.

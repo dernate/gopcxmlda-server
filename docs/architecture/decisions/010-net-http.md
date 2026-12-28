@@ -4,7 +4,7 @@
 Accepted
 
 ## Context
-OPC XML-DA over SOAP/HTTP is POST-only, single logical endpoint, SOAPAction/body-based operation dispatch.
+OPC XML-DA over SOAP/HTTP is POST-only, single logical endpoint, the operation is named by the SOAP body.
 The library needs to decide how to expose its HTTP-facing surface, and how TLS/authentication (explicitly
 delegated to the transport layer by the spec, REQ-SECURITY-001) should relate to it.
 
@@ -16,8 +16,8 @@ speaks HTTP/1.1 only, as OPC XML-DA clients do. It takes a `TLSConfig` and a `Mi
 application; the library has no authentication and no certificates of its own.
 
 ## Alternatives considered
-- **A routing framework** (chi/gin/echo/etc.): rejected — a single POST endpoint with SOAPAction-based
-  dispatch has no routing complexity a framework would meaningfully simplify, and adding one would impose a
+- **A routing framework** (chi/gin/echo/etc.): rejected — a single POST endpoint with dispatch by the
+  body has no routing complexity a framework would meaningfully simplify, and adding one would impose a
   dependency and a stylistic choice on every downstream consumer for no benefit.
 - **A hand-rolled listener/HTTP parser**: rejected — `net/http` already correctly handles everything needed
   (body limits via `http.MaxBytesReader`, timeouts via `context`, graceful shutdown via

@@ -25,5 +25,5 @@ bounds that nobody can tune meaningfully.
 
 ## Consequences
 - A wrong configuration fails at start.
-- [server-configuration.md](../../server-configuration.md) lists the fields; a changed default or constant
-  has to be changed there or in `subscription-model.md`.
+- A changed default has to be changed in [server-configuration.md](../../server-configuration.md) too, and a
+  changed constant of the engine in [subscription-model.md](../subscription-model.md).

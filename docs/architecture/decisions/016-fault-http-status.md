@@ -6,9 +6,9 @@ Accepted
 Date: 2026-12-27
 
 ## Context
-SOAP 1.1 over HTTP asks for status 500 for a fault. The SOAP 1.2 HTTP binding asks for 400 if the fault's
-code is `Sender`. Microsoft .NET shows only "(400) Bad Request" for a 400 response, so the application does
-not get the fault.
+SOAP 1.1 over HTTP asks for status 500 for a fault. The SOAP 1.2 HTTP binding (Part 2, §7.5.2.2, Table 20)
+has 400 for a fault whose code is `Sender`. In a one-off probe with Microsoft's .NET SOAP stack, a fault with
+status 400 reached the application only as "(400) Bad Request", so that the OPC code was lost.
 
 ## Decision
 Every response that carries a SOAP fault has status 500, in both versions. This deviates from the SOAP 1.2
