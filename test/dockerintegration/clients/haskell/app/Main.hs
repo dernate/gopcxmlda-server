@@ -13,8 +13,9 @@
 -- decodes typed values into a sum type, so ArrayOfDouble either comes
 -- back as a vector of doubles or fails; and it parses SOAP faults in the
 -- SOAP 1.2 shape with their Subcode, which is where the OPC code is. A
--- number or a dateTime with anything behind it is an error to it, too, so
--- every one in every response read here is checked for that.
+-- float, double or dateTime with anything behind it is an error to it, too,
+-- so every one in every response read here is checked for that. Integers and
+-- decimals are not: it ignores what follows them.
 --
 -- A line that starts with "NOTE" says what this client cannot check. Two
 -- things it could read do not occur, since this server does not send them: a
