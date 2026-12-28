@@ -10,9 +10,9 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// restoreAfter reads Fixture.WritableItem before a check, and returns what
-// puts it back if the check has written to it. It does that whether the check
-// passes or fails, and looks by reading that it worked.
+// restoreAfter reads Fixture.WritableItem before a check writes to it, and
+// returns what puts it back, which is to be done whether the check passes or
+// fails, and looks by reading that it worked.
 func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 	t.Helper()
 	ref := f.WritableItem

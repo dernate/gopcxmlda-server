@@ -5,24 +5,28 @@
 //
 // WARNING: the suite WRITES to the item that Fixture.WritableItem names: the
 // value of Fixture.WriteValue, also with a quality and a timestamp, and a
-// value of the WRONG TYPE. After each check it writes back the value and the
-// quality that the item had before, as far as the backend lets it, and fails
-// if it cannot; an item that cannot be read is not restored, and nothing is if
-// the test process is killed. Run it against a test instance, or against items
+// value of the WRONG TYPE. After each check it writes back the value that the
+// item had before, and the quality as far as the backend lets it, reads the
+// item, and fails if it does not have that value again. Nothing is restored of
+// an item that cannot be read or had no value, or if the test process is
+// killed, and an item whose value moves by itself cannot be verified. Run it against a test instance, or against items
 // reserved for it, NEVER against the setpoints of a live plant.
 //
 // A backend has to keep rules that the interfaces cannot express: results of
 // the same length and order as the request; a whole-operation error only for
-// what concerns the whole operation, and a per-item ResultID otherwise;
-// values that can be encoded, and a bad quality for a value that is missing;
-// property values only next to no code or an S_ code; Value, Quality and
-// Timestamp written all or not at all, and an item's type unchanged by a
-// write; no more Browse elements than asked for, and a continuation cursor
-// treated as untrusted input; every method returning once its context is
-// done; changes of watched items sent, and the channel closed when the
-// context is done; and nothing that was returned modified afterwards. This
-// package checks them, so a backend author finds out from a test rather than
-// from a server that answers E_FAIL.
+// what concerns the whole operation, and a per-item ResultID otherwise; a
+// ServerState that exists and a StartTime; values that can be encoded, of the
+// type that the property dataType names, and a bad quality for a value that is
+// missing; property values only next to no code or an S_ code, and a value
+// next to every S_ code; Value, Quality and Timestamp written all or not at
+// all, an item's type unchanged by a write, and nothing changed by a write
+// that is refused; Browse elements with a name, as the filter asks for them, no
+// more than asked for, and a continuation cursor treated as untrusted input;
+// every call returning, also once its context is done; changes of watched
+// items sent with the new value, and the channel closed when the context is
+// done; and nothing that was returned modified afterwards. This package checks
+// them, so a backend author finds out from a test rather than from a server
+// that answers E_FAIL.
 //
 // Usage, from the backend's own package:
 //
@@ -46,6 +50,37 @@
 // Run skips whatever the fixture does not describe: a backend with no
 // Writer, or one that cannot name an unknown item, simply has those checks
 // reported as skipped rather than failed.
+//
+// # What the suite cannot detect
+//
+// A passing result says that none of the above was seen to be broken, for the
+// few items of the fixture and the calls the suite makes. It does not say that
+// the backend is right. Read the NOTE lines of go test -v, and among others do
+// not rely on the suite for:
+//
+//   - whether a value is that of the right device, and texts are in the locale
+//     that was asked for;
+//   - a Write that reports success and writes nothing, stores another value, or
+//     ignores a value of the wrong type: a NOTE only, because a command resets
+//     itself and a device rounds;
+//   - a missing Timestamp: a NOTE, for ReadableItem only;
+//   - anything about other items than those of the fixture, such as a bad
+//     quality for a missing value;
+//   - the order of results beyond two items, ReadableItem and WritableItem, and
+//     not at all if they are the same, or cannot be told apart;
+//   - requests of many items: a Read that answers no more than a few of them;
+//   - which E_ code an unknown item gets in Read, Write and GetProperties;
+//   - Browse: a Ref that cannot be read, elements lost only between pages of
+//     other sizes than one, a level of more than 1000 pages, anything beyond
+//     the first page of a level where an item is looked for, and MoreElements
+//     without a continuation point, which a backend that does not page may
+//     report;
+//   - push: a second watch of the same items, and changes the suite does not
+//     cause; no change is looked for if WriteValue is the value the item has,
+//     or the item's value moves by itself;
+//   - a context that is cancelled while a call is running;
+//   - what the backend's own goroutines change later in what they returned,
+//     and data races: run the tests with -race.
 package backendtest
 
 import (
@@ -147,19 +182,28 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 					})
 				})
 			}
-			// Registered after Fixture.Cleanup, so run before it.
 			guarded := f
 			guarded.Backend = g.backend(f.Backend)
-			restore := restoreAfter(t, guarded)
-			// The one check that writes past the guard.
-			wrote := tc.name == "CallsReturnWhenContextIsDone"
-			g.wrote = func() { wrote = true }
+			// What the check writes to is read before its first Write, and put
+			// back after it: registered after Fixture.Cleanup, so run before.
+			var restore func()
+			remember := func() {
+				if restore == nil {
+					restore = func() {} // for the Writes of restoreAfter's own
+					restore = restoreAfter(t, guarded)
+				}
+			}
+			g.wrote = remember
 			t.Cleanup(func() {
 				t.Helper()
-				if wrote {
+				if restore != nil {
 					restore()
 				}
 			})
+			// The one check that writes past the guard.
+			if tc.name == "CallsReturnWhenContextIsDone" {
+				remember()
+			}
 			if !tc.own {
 				f = guarded
 			}
