@@ -299,9 +299,9 @@ func TestRealClient_GetProperties(t *testing.T) {
 // SubscriptionPolledRefresh, through the real client. The client
 // hardcodes WaitTime=500 and ReturnAllItems=false in every
 // SubscriptionPolledRefresh call (see buildSubscriptionPolledRefreshPayload
-// — not configurable through its public API), so this test waits for a
+// — not configurable through its public API), so this test polls until a
 // real backend tick (memorybackend increments Demo/Counter every second)
-// before polling, rather than relying on an immediate ReturnAllItems
+// has arrived, rather than relying on an immediate ReturnAllItems
 // snapshot the client cannot request.
 func TestRealClient_SubscribeAndPolledRefresh(t *testing.T) {
 	client, _ := newTestServer(t)
@@ -319,24 +319,28 @@ func TestRealClient_SubscribeAndPolledRefresh(t *testing.T) {
 		t.Fatalf("got %d items on Subscribe (ReturnValuesOnReply=true), want 1", len(sub.Response.ItemList.Items))
 	}
 
-	// Real wait for a real backend tick — not a fake-clock scenario: this
-	// test drives an actual client over actual HTTP against an actual
-	// ticking backend, so there is no clock to fake here.
-	time.Sleep(1200 * time.Millisecond)
-
+	// A real client over real HTTP against a really ticking backend, so
+	// there is no clock to fake: poll until a tick has arrived. How long one
+	// takes depends on the machine's load.
 	crh2, _ := newHandles(t, 0)
-	refreshed, err := client.SubscriptionPolledRefresh(
-		context.Background(), sub.Response.ServerSubHandle, 0, "", &crh2,
-		clientOptions(), gopcxmlda.TServerTime{UseClientTime: true},
-	)
-	if err != nil {
-		t.Fatalf("SubscriptionPolledRefresh: %v", err)
-	}
-	if len(refreshed.Response.InvalidServerSubHandles) != 0 {
-		t.Fatalf("got InvalidServerSubHandles %v, want none", refreshed.Response.InvalidServerSubHandles)
-	}
-	if len(refreshed.Response.ItemList.Items) == 0 {
-		t.Fatalf("expected at least one changed item (Demo/Counter ticks every second) after a 1.2s wait")
+	var refreshed gopcxmlda.TSubscriptionPolledRefresh
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		refreshed, err = client.SubscriptionPolledRefresh(
+			context.Background(), sub.Response.ServerSubHandle, 0, "", &crh2,
+			clientOptions(), gopcxmlda.TServerTime{UseClientTime: true},
+		)
+		if err != nil {
+			t.Fatalf("SubscriptionPolledRefresh: %v", err)
+		}
+		if len(refreshed.Response.InvalidServerSubHandles) != 0 {
+			t.Fatalf("got InvalidServerSubHandles %v, want none", refreshed.Response.InvalidServerSubHandles)
+		}
+		if len(refreshed.Response.ItemList.Items) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected at least one changed item (Demo/Counter ticks every second)")
+		}
 	}
 	for _, item := range refreshed.Response.ItemList.Items {
 		if item.ItemName != "Demo/Counter" || item.Timestamp.IsZero() {
@@ -575,20 +579,24 @@ func TestIntegration_RealClientStillWorksEndToEnd(t *testing.T) {
 		t.Errorf("RevisedSamplingRate = %d, want the rate the server actually scheduled", rate)
 	}
 
-	// A real backend tick, then poll.
-	time.Sleep(1200 * time.Millisecond)
-
+	// Poll until a tick of the backend has arrived.
 	crh4, _ := newHandles(t, 0)
-	refreshed, err := client.SubscriptionPolledRefresh(
-		ctx, handle, 0, "", &crh4, clientOptions(), gopcxmlda.TServerTime{UseClientTime: true})
-	if err != nil {
-		t.Fatalf("SubscriptionPolledRefresh: %v", err)
-	}
-	if len(refreshed.Response.InvalidServerSubHandles) != 0 {
-		t.Errorf("got InvalidServerSubHandles %v, want none", refreshed.Response.InvalidServerSubHandles)
-	}
-	if len(refreshed.Response.ItemList.Items) == 0 {
-		t.Error("expected at least one changed item after a 1.2s wait on a 1s-ticking counter")
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		refreshed, err := client.SubscriptionPolledRefresh(
+			ctx, handle, 0, "", &crh4, clientOptions(), gopcxmlda.TServerTime{UseClientTime: true})
+		if err != nil {
+			t.Fatalf("SubscriptionPolledRefresh: %v", err)
+		}
+		if len(refreshed.Response.InvalidServerSubHandles) != 0 {
+			t.Errorf("got InvalidServerSubHandles %v, want none", refreshed.Response.InvalidServerSubHandles)
+		}
+		if len(refreshed.Response.ItemList.Items) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Error("expected at least one changed item on a 1s-ticking counter")
+			break
+		}
 	}
 
 	crh5, _ := newHandles(t, 0)
