@@ -188,8 +188,8 @@ Three defects in this server, each now fixed and pinned by a regression test:
    that on every `Subscribe` and every `SubscriptionPolledRefresh`. Subscriptions were therefore
    unreachable for it. Every request-side `dateTime` attribute in this protocol is optional
    (`RequestOptions.RequestDeadline`, `SubscriptionPolledRefresh.HoldTime`, `ItemValue.Timestamp`), so
-   "unset" is the only reading an empty one can have. Fixed in `xmlda/replybase.go` (`wireTime`) and
-   `xmlda/itemvalue.go`. The `absent` flag matters: `encoding/xml` allocates the pointer field before
+   "unset" is the only reading an empty one can have. Fixed in `internal/wire/replybase.go` (`wireTime`) and
+   `internal/wire/itemvalue.go`. The `absent` flag matters: `encoding/xml` allocates the pointer field before
    calling `UnmarshalXMLAttr`, so simply not erroring would have decoded to January of year 1 — a
    `RequestDeadline` that has already passed, worse than the fault it replaced.
 3. **Fault codes were unreadable to a namespace-normalizing parser.** A fault code is a QName in element
@@ -247,8 +247,8 @@ Recorded so the next reader does not mistake them for open defects:
 
 `testdata/requests/subscribe_679.request.xml` and `testdata/responses/subscribe_680.response.xml` are a
 real captured `Subscribe` request/response pair (including an `ArrayOfUnsignedShort` value), golden-tested
-verbatim in `xmlda/subscribe_test.go`. The three fault fixtures listed above are golden-tested in
-`soap/fault_test.go`.
+verbatim in `internal/wire/subscribe_test.go`. The three fault fixtures listed above are golden-tested in
+`internal/soap/fault_test.go`.
 
 Four more real captures cover `GetStatus`, `Browse` (a root-level browse and a deeper browse whose result
 carries inline `dataType`/`accessRights` properties across a wide spread of scalar types), and `GetProperties`
@@ -256,8 +256,8 @@ carries inline `dataType`/`accessRights` properties across a wide spread of scal
 `testdata/responses/getstatus_639.response.xml`, `testdata/requests/browse_653.request.xml` /
 `testdata/responses/browse_662.response.xml`, `testdata/requests/browse_676.request.xml` /
 `testdata/responses/browse_684.response.xml`, and `testdata/requests/getproperties_103.request.xml` /
-`testdata/responses/getproperties_116.response.xml` — golden-tested in `xmlda/getstatus_test.go`,
-`xmlda/browse_test.go`, and `xmlda/getproperties_test.go` respectively. As with the `Subscribe` fixture,
+`testdata/responses/getproperties_116.response.xml` — golden-tested in `internal/wire/getstatus_test.go`,
+`internal/wire/browse_test.go`, and `internal/wire/getproperties_test.go` respectively. As with the `Subscribe` fixture,
 item names, folder hierarchy, and the vendor/client identifier strings from the original capture were
 replaced with generic placeholders; everything that matters for decoding (types, quality, timestamps,
 structure) is unchanged.
@@ -272,8 +272,8 @@ the same real gSOAP/2.6 server — cover `Read` (19 items, a spread of scalar ty
 `testdata/requests/subscriptionpolledrefresh_226.request.xml` /
 `testdata/responses/subscriptionpolledrefresh_232.response.xml`, and
 `testdata/requests/subscriptioncancel_448.request.xml` /
-`testdata/responses/subscriptioncancel_460.response.xml` — golden-tested in `xmlda/read_test.go`,
-`xmlda/subscriptionpolledrefresh_test.go`, and `xmlda/subscriptioncancel_test.go` respectively. The source
+`testdata/responses/subscriptioncancel_460.response.xml` — golden-tested in `internal/wire/read_test.go`,
+`internal/wire/subscriptionpolledrefresh_test.go`, and `internal/wire/subscriptioncancel_test.go` respectively. The source
 capture contained many more near-duplicate polls of the same subscription; only one representative
 request/response pair per operation was kept. As with the other real fixtures, item names and one real site
 name were replaced with generic placeholders; opaque client-generated correlation strings and subscription
@@ -284,7 +284,7 @@ same server, added one more real fixture: `testdata/requests/read_169.request.xm
 `testdata/responses/read_182.response.xml` — a `Read` of a single, deeply-nested (7-segment) item path whose
 value is an `ArrayOfDouble`, the only real fixture exercising `xsd:double`/`ArrayOfDouble` at all (incl.
 negative values and full float64 precision artifacts like `5.4000000000000004`), golden-tested in
-`xmlda/read_test.go`. That capture also repeated `GetStatus`/`Browse`/single-scalar `Read` calls already
+`internal/wire/read_test.go`. That capture also repeated `GetStatus`/`Browse`/single-scalar `Read` calls already
 covered by existing fixtures (same shapes, nothing new) and hundreds of near-duplicate single-item `Read`
 polls — none of those were kept.
 

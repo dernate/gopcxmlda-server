@@ -1,11 +1,8 @@
 // Package backend defines the small, composable interfaces an application
 // implements to plug its own process-data source into this library. It has
 // no knowledge of HTTP, SOAP, or XML encoding — only of OPC XML-DA
-// vocabulary (via package xmlda's Value, OPCQuality, ErrorCode, QName,
-// BrowseFilter, and PropertyID types, which are stable regardless of any
-// future churn in xmlda's wire-encoding structs — see
-// docs/architecture/decisions/006-public-api-vs-wire-model.md and
-// docs/architecture/package-structure.md).
+// vocabulary, which is package xmlda; see
+// docs/architecture/decisions/012-public-packages.md.
 package backend
 
 import (

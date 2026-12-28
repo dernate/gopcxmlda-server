@@ -55,7 +55,7 @@ All fields are optional; zero values fall back to the defaults listed here.
 | `MaxTotalBufferedSamples` | 1000000 | Server-wide buffered-sample budget. The per-item cap says nothing about the total, and `MaxTotalSubscribedItems × MaxBufferedSamplesPerItem` alone permits twenty million entries. On exhaustion a buffering item keeps only its Latest Changed Value (which REQ-SUBSCRIPTION-007 preserves regardless) and the next reply sets `DataBufferOverflow`. Negative = unlimited. |
 | `PollTimeout` | 30s | Bounds each individual poll-mode `backend.Reader.Read` call. |
 | `ReadOnly` | `false` | If `true`, every `Write` item resolves to `E_ACCESS_DENIED` regardless of whether the backend has a `Writer` — the specification's own recommended policy hook (§2.8). |
-| `RequiresFault` | `nil` | Decides whether an operation must be rejected outright given the server's current `ServerState`, before any backend call (REQ-SERVER-002). `nil` applies `xmlda.RequiresFault`, this library's own reading of §2.6. It is a hook because that reading is a policy, not a protocol constant — the default lets `SubscriptionPolledRefresh` through under `suspended` and treats `commFault` and `test` as fully operational, all defensible and none obligatory. |
+| `RequiresFault` | `nil` | Decides whether an operation must be rejected outright given the server's current `ServerState`, before any backend call (REQ-SERVER-002). `nil` applies `server.DefaultRequiresFault`, this library's own reading of §2.6. It is a hook because that reading is a policy, not a protocol constant — the default lets `SubscriptionPolledRefresh` through under `suspended` and treats `commFault` and `test` as fully operational, all defensible and none obligatory. |
 
 Set only the fields you need to change:
 

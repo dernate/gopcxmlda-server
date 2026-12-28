@@ -17,12 +17,13 @@ coherent design. Individual decisions with alternatives and rationale are record
         │
  SOAP envelope              soap.Envelope[T] / soap.Fault
         │
- OPC XML-DA protocol        xmlda: the 8 operations' request/response structs,
-        │                  Value, OPCQuality, ErrorCode/Errors, ReplyBase,
-        │                  RequestOptions, ItemParams, ItemProperty, dispatch
+ OPC XML-DA protocol        wire: the 8 operations' request/response structs,
+        │                  Errors, ReplyBase, RequestOptions, ItemParams,
+        │                  ItemProperty, dispatch
+        │                  xmlda: Value, OPCQuality, ErrorCode, names
         │
  Orchestration              server.Handler: validates against Config limits,
-        │                  translates between xmlda types and backend calls,
+        │                  translates between wire types and backend calls,
         │                  applies ResolveValuePresence/DedupeErrors
         │
  Subscription lifecycle     subscription.Manager: storage, poll/push scheduling,
@@ -59,13 +60,12 @@ there is no separate "friendly DTO" layer distinct from the wire model.
 
 ## Package structure
 
-See `docs/architecture/package-structure.md` for the full rationale. Summary: `soap` (generic SOAP envelope
-+ fault, no OPC vocabulary) and `xmlda` (OPC XML-DA vocabulary + the 8 operations + dispatch) form the
-protocol layer. `backend` (small composable interfaces), `clock`/`clock/clocktest`, and `telemetry` are
-independent, protocol-agnostic leaves. `subscription` depends on `backend`, `clock`, `telemetry`, and
-`xmlda`'s vocabulary types (not its full operation-struct surface, though nothing prevents the import —
-see ADR-006 on why a hard split wasn't worth it). `server` is the only package that imports `soap` and the
-full `xmlda` surface, and is where HTTP, protocol, and backend concerns meet — deliberately, so those three
+See `docs/architecture/package-structure.md` for the full rationale. Summary: `internal/soap` (generic SOAP
+envelope + fault, no OPC vocabulary), `xmlda` (OPC XML-DA vocabulary) and `internal/wire` (the 8 operations +
+dispatch) form the protocol layer. `backend` (small composable interfaces), `clock`/`clock/clocktest`, and `telemetry` are
+independent, protocol-agnostic leaves. `internal/subscription` depends on `backend`, `clock`, `telemetry`,
+and `xmlda` (not on `internal/wire`; see ADR-012). `server` is the only package that imports `internal/soap`
+and `internal/wire`, and is where HTTP, protocol, and backend concerns meet — deliberately, so those three
 concerns stay decoupled from each other everywhere else.
 
 ## Central interfaces and structs
@@ -113,11 +113,11 @@ self-rescheduling idiom) frees subscriptions the client stopped polling.
 ## Request/response data flow
 
 Full detail in `docs/architecture/data-flow.md`. Summary: `server.Handler` reads a size-limited body,
-identifies the operation via `xmlda.IdentifyOperation` (three failure buckets: malformed XML, unknown
+identifies the operation via `wire.IdentifyOperation` (three failure buckets: malformed XML, unknown
 operation, malformed-but-recognized operation — see `docs/specification/error-mapping.md`), decodes into the
 matching typed request struct, validates against `Config` limits, translates into backend calls (via
 `subscription.Manager` for the 3 subscription operations, directly for the other 5), translates backend
-results back into `xmlda` response structs (applying `ResolveValuePresence` and `DedupeErrors`), and encodes
+results back into `wire` response structs (applying `ResolveValuePresence` and `DedupeErrors`), and encodes
 the response through `soap.Envelope`.
 
 ## Concurrency model

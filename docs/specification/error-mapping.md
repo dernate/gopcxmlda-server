@@ -12,7 +12,7 @@ How internal failures are mapped to OPC XML-DA's two independent error channels 
    shapes).
 2. **Per-item `ResultID`** — the operation succeeded overall; one or more items/properties carry an
    abnormal condition (`E_...` critical, `S_...` non-critical/success). Deduplicated into the response's
-   `Errors` list via `xmlda.DedupeErrors`.
+   `Errors` list via `wire.DedupeErrors`.
 
 A backend/server implementation never chooses between these two by writing conditional logic — the *shape*
 of what it returns picks the channel automatically: a top-level `error` from a backend method always becomes
@@ -64,7 +64,7 @@ without special-casing).
   OPC vocabulary knowledge required for infrastructure errors) while letting sophisticated backends be
   exact.
 - **ServerState-driven faults** (`E_SERVERSTATE`) are evaluated centrally by the server layer via
-  `xmlda.RequiresFault(op, state)` before any backend call is even made — a backend never needs to check
+  `server.DefaultRequiresFault(op, state)` before any backend call is even made — a backend never needs to check
   `ServerState` itself.
 
 ## What is deliberately *not* mapped

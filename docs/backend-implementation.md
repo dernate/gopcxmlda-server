@@ -28,7 +28,7 @@ GetStatus(ctx context.Context, locale string) (ServerStatus, error)
 ```
 
 `ServerStatus.State` is consulted by the server layer **on every request**, not just `GetStatus` — before
-any other backend call is made, the server checks `xmlda.RequiresFault(operation, state)` and faults with
+any other backend call is made, the server checks `server.DefaultRequiresFault(operation, state)` and faults with
 `E_SERVERSTATE` if the current state forbids that operation. `StartTime` must stay constant across the
 server process's lifetime (a client may poll it to detect a restart). `SupportedLocaleIDs` must list at
 least one entry.

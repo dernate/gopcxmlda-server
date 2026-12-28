@@ -40,5 +40,5 @@ procedure.
   server layer *before any operation-specific backend call* (`Reader.Read`, `Writer.Write`, etc.) — the
   backend's own logic is never involved in that decision. (Resolving `ServerState` itself does require one
   `Status.GetStatus` call, made by every operation regardless — see `docs/architecture/data-flow.md`.)
-- `xmlda.DedupeErrors` remains genuinely a helper, called only by response constructors — backends and
+- `wire.DedupeErrors` remains genuinely a helper, called only by response constructors — backends and
   application code never build the `Errors` list by hand.

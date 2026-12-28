@@ -14,7 +14,7 @@ server.Handler.ServeHTTP
    │     underlying http.Server — a Handler mounted into a caller's own
    │     http.Server relies on that caller's own connection-level timeouts)
    ▼
-xmlda.IdentifyOperation(body)   — dispatch is body-based, not Content-Type/SOAPAction-based (see note below)
+wire.IdentifyOperation(body)   — dispatch is body-based, not Content-Type/SOAPAction-based (see note below)
    │
    ├─ decode error (not well-formed XML/SOAP) ─────────────────────► bucket 1: soap.Fault{Code: zero,
    │                                                                  Text: wrapped decode error} — matches
@@ -26,7 +26,7 @@ xmlda.IdentifyOperation(body)   — dispatch is body-based, not Content-Type/SOA
    │
    └─ operation recognized ─────────────┐
                                          ▼
-                          decode into typed request struct (e.g. xmlda.ReadRequest)
+                          decode into typed request struct (e.g. wire.ReadRequest)
                                          │
                                          ├─ decode error (e.g. bad dateTime) ─► bucket 3: soap.Fault
                                          │   referencing the identified operation — matches
@@ -43,7 +43,7 @@ xmlda.IdentifyOperation(body)   — dispatch is body-based, not Content-Type/SOA
                           operation-specific backend call
                                          │
                                          ▼
-                          xmlda.RequiresFault(op, currentServerState)?
+                          server.DefaultRequiresFault(op, currentServerState)?
                                          │
                                          ├─ yes ──────────────────────────────► soap.Fault{Code: E_SERVERSTATE}
                                          │                                      (REQ-SERVER-002)
@@ -70,7 +70,7 @@ xmlda.IdentifyOperation(body)   — dispatch is body-based, not Content-Type/SOA
 
 **Content-Type/SOAPAction are not validated or used for dispatch.** An earlier draft of this document
 described step 1 as also rejecting a wrong/missing `Content-Type`. The implementation instead dispatches
-purely on the parsed body via `xmlda.IdentifyOperation` — this is deliberate, not an oversight: real SOAP
+purely on the parsed body via `wire.IdentifyOperation` — this is deliberate, not an oversight: real SOAP
 1.1/1.2 clients are inconsistent about `Content-Type`/`SOAPAction` in practice (see
 `docs/interoperability.md`), and body-based dispatch is robust to that inconsistency without weakening any
 actual validation (a request that isn't well-formed OPC XML-DA still fails at `IdentifyOperation` or the

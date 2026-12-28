@@ -1,8 +1,8 @@
 // Package server provides the HTTP-facing composition root for an OPC
 // XML-DA server built on this library: an http.Handler (Handler) plus an
 // optional net/http.Server convenience wrapper (Server). This is the only
-// package that imports both soap and the full xmlda operation-struct
-// surface — see docs/architecture/package-structure.md.
+// package that imports both internal/soap and internal/wire — see
+// docs/architecture/package-structure.md.
 package server
 
 import (

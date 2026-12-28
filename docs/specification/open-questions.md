@@ -21,7 +21,7 @@ client's SOAP Body contains something else.
 
 **Assumption**: emit a SOAP fault with `xmlda.ErrNotSupported` ("the data type or operation is not
 supported" is the closest semantic match among standard codes). **Encapsulation**: this mapping lives in one
-place, `xmlda.IdentifyOperation`'s failure-bucket handling — see `docs/architecture/data-flow.md`.
+place, `wire.IdentifyOperation`'s failure-bucket handling — see `docs/architecture/data-flow.md`.
 
 ## OQ-3: No spec-mandated resource limits
 
@@ -91,7 +91,7 @@ having no error slot to put a failure in, and makes double-cancellation (includi
 client's cancel and the reaper independently reaping the same handle) safe by construction rather than by
 special-cased detection. **Encapsulation**: `subscription.Manager.Cancel` looks up the handle and simply
 returns success whether or not it was found — see REQ-SUBSCRIPTION-014, tested explicitly in
-`subscription/manager_test.go`.
+`internal/subscription/manager_test.go`.
 
 ## OQ-10: `SubscriptionPingRate=0` must not mean "reap immediately"
 
@@ -125,7 +125,7 @@ requirement).
 
 **Consequence — implemented, not outstanding.** For tolerance of peers that *do* send the
 `dateTime`+`ValueTypeQualifier` form (as the spec's own text suggests some implementations will),
-`applyValueTypeQualifier` (`xmlda/itemvalue.go`) recognizes a `ValueTypeQualifier` whose local name is
+`applyValueTypeQualifier` (`internal/wire/itemvalue.go`) recognizes a `ValueTypeQualifier` whose local name is
 `time`/`date`/`duration` alongside a `dateTime`/`string`-typed `Value` and reinterprets accordingly.
 `TestItemValue_ValueTypeQualifierTolerance` pins it. This is decode-side only: `Value`'s own encoding
 always uses the direct, symmetric form.

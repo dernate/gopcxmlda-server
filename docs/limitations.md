@@ -9,12 +9,12 @@ documented in [`docs/specification/open-questions.md`](specification/open-questi
 ## Verification gaps in this development environment
 - **`go test -race` has now been run successfully** (2026-08-24), once a C toolchain (`gcc` 16.2.0, via
   `C:\Tools\winlibs\bin`) became available on `PATH` with `CGO_ENABLED=1`. `go test -race ./...` is clean
-  across all 9 packages, and `go test -race -count=5 ./subscription/... ./server/...` (the two
+  across all 9 packages, and `go test -race -count=5 ./internal/subscription/... ./server/...` (the two
   concurrency-sensitive packages) is stable with no flakiness. This was previously blocked for lack of a C
   compiler; the concurrency-sensitive packages had been covered in the meantime by table-driven lifecycle
   tests using a fake, controllable clock (`clock/clocktest.Fake`) with no real sleeps, a goroutine-leak check
-  after shutdown (`subscription/shutdown_test.go`), and two stress tests using the real clock and real
-  concurrency (`subscription/stress_test.go`) — those remain in place as regression coverage, but `-race`
+  after shutdown (`internal/subscription/shutdown_test.go`), and two stress tests using the real clock and real
+  concurrency (`internal/subscription/stress_test.go`) — those remain in place as regression coverage, but `-race`
   itself is no longer an outstanding verification gap.
 - **Unbounded `go test -fuzz` has not been run** in this sandbox (subprocess spawning for fuzz workers is
   restricted here). The fuzz tests' seed corpora do run via plain `go test`, exercising the same code paths
