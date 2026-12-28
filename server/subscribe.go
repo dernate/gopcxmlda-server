@@ -338,6 +338,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	keepValueless := req.ReturnValuesOnReply
 	listItems := make([]wire.SubscribeItemValue, 0, len(req.ItemList.Items))
 	codes := make([]xmlda.ErrorCode, 0, len(req.ItemList.Items))
+	// The items that say E_OUTOFMEMORY because their values were not looked at.
+	// The client gets these with the next refresh.
+	var owed []subscription.CreateItemResult
 	// The list-level RevisedSamplingRate is the rate requested for the list,
 	// or the "Minimum (Fastest Supported Item Sampling Rates)" if that is
 	// more or nothing was requested (§2.5.3, p.17). How fast an item could
@@ -366,6 +369,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			continue
 		}
 		itemRes := engineResults[i]
+		values.skipped = false
 		sample, haveSample, resultID := values.convert(itemRes.Sample, itemRes.HaveSample, itemRes.ResultID, itemRes.ReqType)
 		if !keepValueless && resultID.IsZero() {
 			// Nothing to report for this item and no values were asked
@@ -374,6 +378,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		}
 		iv := values.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
 			itemRes.DiagnosticInfo, req.Options)
+		if values.skipped {
+			owed = append(owed, itemRes)
+		}
 		if !haveSample && resultID.IsSuccess() {
 			// The entry has no value because none was asked for, not
 			// because the item has none: an S_ code leaves it healthy
@@ -405,6 +412,7 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		refuseResponse(h, w, "Subscribe", version, err, "")
 		return
 	}
+	h.subs.Owe(owed)
 	finish, err := sendAllButLast(ctx, w, version, out)
 	undelivered = err
 	finish()

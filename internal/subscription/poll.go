@@ -623,6 +623,33 @@ func (it *itemState) owe(since uint64, maxBuffer int, budget *sampleBudget, metr
 	it.apply(it.cached, it.lastResultID, it.lastDiagnosticInfo, maxBuffer, budget, metrics, nil)
 }
 
+// oweFirst puts first, the value the item was created with, before the changes
+// recorded since. The item's reference for changes is first already.
+func (it *itemState) oweFirst(first update, since uint64, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.released {
+		return
+	}
+	it.waitsSince = since
+	switch {
+	case !it.enableBuffering:
+		if len(it.buffer) == 0 {
+			it.buffer = []update{first}
+		}
+	case len(it.buffer) == 0:
+		budget.add(1) // like any latest value, whatever the budget is
+		it.buffer = []update{first}
+	case len(it.buffer) < maxBuffer && budget.acquire():
+		it.buffer = append([]update{first}, it.buffer...)
+	default: // the oldest goes first
+		it.overflowed = true
+		if metrics != nil {
+			metrics.IncDroppedSamples(1)
+		}
+	}
+}
+
 // arrayExceedsDeadband applies the deadband element-wise to two numeric
 // arrays of the same shape, reporting whether any element crossed it. The
 // second return value is false when this comparison does not apply — the
