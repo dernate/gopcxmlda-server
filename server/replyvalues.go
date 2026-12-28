@@ -34,6 +34,11 @@ var (
 // will be sent. Beyond that no value is looked at any more (errNotLookedAt),
 // because it could be another one of those.
 //
+// Those items get E_OUTOFMEMORY, and the others are answered as usual:
+// "individual items may encounter critical or non-critical exceptions even when
+// an operation as a whole succeeds", and E_OUTOFMEMORY is the example of the
+// code for a critical one (§2.6, p.21).
+//
 // Every operation that returns values has one: Read, Write, Subscribe,
 // SubscriptionPolledRefresh, Browse and GetProperties. It belongs to the
 // goroutine of the request.
