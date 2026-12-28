@@ -2,9 +2,11 @@ package wire
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -410,46 +413,43 @@ func FuzzQualityCodec(f *testing.F) {
 	})
 }
 
-// referenceQName resolves the QName text of the Probe attribute of the last
-// Probe element of doc by the rules of Namespaces in XML, from a plain walk
-// over the tokens.
-func referenceQName(doc []byte) (xmlda.QName, bool) {
-	d := xml.NewDecoder(bytes.NewReader(doc))
-	for {
-		tok, err := d.Token()
-		if tok == nil || err != nil {
-			return xmlda.QName{}, false
+// balanced reports whether every element opened in fragment is closed in
+// it, and no other one. It then declares nothing for what follows it.
+func balanced(fragment string) bool {
+	d := xml.NewDecoder(strings.NewReader(fragment))
+	depth := 0
+	for depth >= 0 {
+		tok, err := d.RawToken()
+		if err != nil {
+			return errors.Is(err, io.EOF) && depth == 0
 		}
-		se, ok := tok.(xml.StartElement)
-		if !ok || se.Name.Local != "ResultProbe" {
-			continue
+		switch tok.(type) {
+		case xml.StartElement:
+			depth++
+		case xml.EndElement:
+			depth--
 		}
-		// Token resolves element and attribute names itself; an element
-		// written p:x therefore tells what p means here.
-		var text, space string
-		for _, a := range se.Attr {
-			if a.Name.Local == "ID" && a.Name.Space == "" {
-				text = a.Value
-			}
-		}
-		next, err := d.Token()
-		if child, ok := next.(xml.StartElement); ok && err == nil {
-			space = child.Name.Space
-		} else {
-			return xmlda.QName{}, false
-		}
-		_, local, found := strings.Cut(strings.TrimSpace(text), ":")
-		if !found {
-			local = strings.TrimSpace(text)
-		}
-		return xmlda.QName{Space: space, Local: local}, true
 	}
+	return false
 }
 
-// FuzzQNameScope: a QName in a value is resolved with the declarations in
-// scope where it stands, whatever is declared elsewhere in the document. The
-// expectation comes from encoding/xml's own resolution of an element name
-// with the same prefix, at the same place.
+// carried reports whether value, written into an attribute, is read as
+// itself.
+func carried(value string) bool {
+	var doc strings.Builder
+	doc.WriteString(`<a v="`)
+	_ = xml.EscapeText(&doc, []byte(value))
+	doc.WriteString(`"/>`)
+	var read struct {
+		V string `xml:"v,attr"`
+	}
+	return xml.Unmarshal([]byte(doc.String()), &read) == nil && read.V == value
+}
+
+// FuzzQNameScope: a QName in a document whose declarations are known. A
+// prefix in scope resolves to the namespace it was declared with, the
+// innermost one; one that is not in scope is an error. A declaration on a
+// sibling, which before may hold, is not in scope.
 func FuzzQNameScope(f *testing.F) {
 	for _, s := range []struct{ outer, before, mid, own, prefix string }{
 		{`urn:a`, "", "", "", "p"},
@@ -462,11 +462,17 @@ func FuzzQNameScope(f *testing.F) {
 		{`urn:a`, ``, "", "urn:own", ""},
 		{`urn:a`, `<x xmlns:q="urn:b"><y xmlns:p="urn:c"/></x>`, "", "", "q"},
 		{`urn:a`, ``, "urn:mid", "", "xml"},
+		{``, ``, "", "", "xml"},
+		{`http://www.w3.org/2000/xmlns/`, ``, "", "", "p"},
 	} {
 		f.Add(s.outer, s.before, s.mid, s.own, s.prefix, "name")
 	}
 	f.Fuzz(func(t *testing.T, outer, before, mid, own, prefix, local string) {
-		if strings.ContainsAny(prefix+local, ": \t\r\n<>&\"'/=") || local == "" || prefix == "xmlns" {
+		if strings.ContainsAny(prefix+local, ": \t\r\n<>&\"'/=") || local == "" || prefix == "xmlns" ||
+			// The probe declares "own" itself.
+			prefix == "own" || !balanced(before) ||
+			// What XML cannot carry would be declared as something else.
+			!carried(outer) || !carried(mid) || !carried(own) {
 			return
 		}
 		// A document that binds "xml" to something else is not namespace-
@@ -484,7 +490,9 @@ func FuzzQNameScope(f *testing.F) {
 			if uri == "" {
 				return ""
 			}
-			return " " + decl + `="` + xmlEscape(uri) + `"`
+			var value strings.Builder
+			_ = xml.EscapeText(&value, []byte(uri))
+			return " " + decl + `="` + value.String() + `"`
 		}
 		doc := []byte(`<W` + attr(outer) + `>` + before + `<m` + attr(mid) + `>` +
 			`<own:ResultProbe xmlns:own="urn:probe"` + attr(own) + ` ID="` + tag + `"><` + tag + `/></own:ResultProbe></m></W>`)
@@ -494,25 +502,30 @@ func FuzzQNameScope(f *testing.F) {
 			} `xml:"m>ResultProbe"`
 		}
 		parsed, err := NewDocument(doc)
-		if err != nil || parsed.Decode(&got) != nil {
+		// The reading as plain strings refuses what is no document; before
+		// may hold a probe of its own.
+		if err != nil || parsed.Decode(&got) != nil || len(got.Probe) != 1 {
 			return
 		}
-		want, ok := referenceQName(doc)
-		if !ok || len(got.Probe) != 1 {
-			return
+		// What is in scope at the probe: the innermost declaration.
+		space := cmp.Or(own, mid, outer)
+		if prefix == "xml" {
+			space = "http://www.w3.org/XML/1998/namespace"
 		}
 		var resolved struct {
 			Errors []OPCError `xml:"m>ResultProbe"`
 		}
 		err = parsed.Decode(&resolved)
+		if space == "" || space == lexical.XMLNSNamespace {
+			if err == nil {
+				t.Fatalf("resolved to %+v though the prefix is bound to nothing it may be:\n%s", resolved.Errors, doc)
+			}
+			return
+		}
 		if err != nil || len(resolved.Errors) != 1 {
-			return
+			t.Fatalf("%q is declared, but: %v, %+v\n%s", space, err, resolved.Errors, doc)
 		}
-		// encoding/xml leaves an unbound prefix as the namespace.
-		if prefix != "" && want.Space == prefix && outer != prefix && mid != prefix && own != prefix {
-			return
-		}
-		if got := resolved.Errors[0].ID; got.Space != want.Space || got.Local != want.Local {
+		if got, want := resolved.Errors[0].ID, (xmlda.QName{Space: space, Local: local}); got.Space != want.Space || got.Local != want.Local {
 			t.Fatalf("resolved to %+v, want %+v:\n%s", got, want, doc)
 		}
 	})
