@@ -91,6 +91,8 @@ only as "(400) Bad Request". This is why every fault has status 500, see
   compare the namespace URI, not the prefix.
 - Replies use the SOAP version of the request, which the server takes from the envelope. A `VersionMismatch`
   fault, and a refusal for lack of capacity given before the request is read, follow the `Content-Type`.
+- Send UTF-8 or UTF-16, or name ISO-8859-1, Windows-1252 or US-ASCII in the XML declaration. A request with
+  bytes that are not legal in its encoding is refused.
 - Send the envelope in the namespace of SOAP 1.1 or 1.2, and `Header` and `Body` in the namespace of the
   envelope. An envelope without a namespace is tolerated ([limitations](limitations.md#requests)).
 - A request has no document type declaration (DOCTYPE) and no other `<!` construct except comments and CDATA

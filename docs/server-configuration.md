@@ -95,8 +95,8 @@ quarter of the time the request has left if that is less. The reads of polling a
 `PollTimeout`, or `BackendTimeout` if that is less.
 
 The server state that operations other than `GetStatus` need is, while `StatusCacheTTL` is not negative,
-fetched apart from any request: `BackendTimeout` ends that fetch, and each request stops waiting for it when
-its own context ends. With a negative `StatusCacheTTL` there is no such fetch: every operation calls
+fetched apart from any request: `BackendTimeout` ends that fetch and cancels its context, and each request
+stops waiting for it when its own context ends. With a negative `StatusCacheTTL` there is no such fetch: every operation calls
 `GetStatus` for itself, like the calls above.
 
 With a negative `BackendTimeout`, the calls of `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus`
@@ -107,7 +107,9 @@ its `MaxConcurrentRequests` slot, for ever.
 
 ### Device load
 
-A call that is given up keeps running, since Go cannot stop it.
+The server cancels the context of a call that it gives up, and that of the fetch of the state when the fetch
+ends: a backend that honours its context leaves nothing behind. Go cannot stop a call, so one that ignores its
+context keeps running, and the following counts such calls.
 
 - `MaxConcurrentPolls` counts reads of polled subscriptions. While reads run into their timeout, up to three
   times as many run. For a device that takes *n* requests at once, set it to *n*/3, rounded down; for *n* of

@@ -69,16 +69,18 @@ and may be kept and shared; its constructors copy the slices they are given.
 this call only. The server neither reads nor changes them again, so the backend may keep and change them.
 (The `PropertyRequest`s of one call can share their `Names` slice among themselves.)
 
-**Honour the context.** The server stops waiting for a call made for a request when the call's context
-ends, and answers the request; the call itself keeps running, because Go cannot stop it.
-`server.Config.BackendTimeout` is a second bound on that wait, see
-[server configuration](server-configuration.md#calls-into-the-backend). The contexts differ:
+**Honour the context.** When the server stops waiting for a call, the call's context is done: after
+`server.Config.BackendTimeout`, `PollTimeout` or a shorter limit, or when the request or the subscription ends.
+Go cannot stop a call, so return then: a method that ignores its context keeps running after the server has answered. Do not
+rely on whether `ctx.Err()` is `context.Canceled` or `context.DeadlineExceeded`. See
+[server configuration](server-configuration.md#calls-into-the-backend). Besides being given up, the contexts
+differ:
 
 | Call | Its context ends |
 | --- | --- |
 | `Read`, `Write`, `Browse`, `GetProperties` for a request | after `Config.RequestTimeout` (30 s), and for `Read`, `Write` and `Subscribe` at an earlier `RequestDeadline` |
 | `GetStatus` for the `GetStatus` operation | after `Config.RequestTimeout`; the first call also at an earlier `RequestDeadline` |
-| `GetStatus` for the state check of other requests, kept for `StatusCacheTTL` | never: it has no deadline. With a negative `StatusCacheTTL` each request calls it, with the context of that request |
+| `GetStatus` for the state check of other requests, kept for `StatusCacheTTL` | when the call has returned or is given up after `BackendTimeout`; it has no deadline. With a negative `StatusCacheTTL` each request calls it, with the context of that request |
 | `Read` for a polled subscription | after `Config.PollTimeout` (30 s) |
 | `WatchItems` | with the subscription |
 

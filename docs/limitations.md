@@ -180,6 +180,12 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 - A request with a character reference to a code point XML forbids, or that redefines the reserved prefixes
   or namespaces `xml` and `xmlns`, is refused as a whole.
 - A written value that declares a namespace prefix which is no XML name is `E_BADTYPE`.
+- **A request with bytes that are not legal in its encoding is refused as a whole** (XML 1.0 §4.3.3), wherever
+  they stand, comments and processing instructions included: invalid UTF-8; in UTF-16 an unpaired or
+  misordered surrogate or an odd number of bytes; a byte above 0x7F in a declared US-ASCII. It is a `Client`
+  (SOAP 1.2: `Sender`) fault and the backend is not called. Every byte is accepted in ISO-8859-1, and in
+  Windows-1252 too: the five bytes it does not assign (0x81, 0x8D, 0x8F, 0x90, 0x9D) are read as the control
+  characters of the same value.
 - **A document type declaration (DOCTYPE) is refused**, as is any other `<!` construct that is no comment and
   no CDATA section, wherever it stands, inside a value too. The whole request is a fault and the backend is not
   called (SOAP 1.1 §3; SOAP 1.2 Part 1 §5).
@@ -206,9 +212,9 @@ logged, and the `GetStatus` reply then has no such element, although at least on
   ([except for an unknown one](#the-form-of-a-versionmismatch-fault)). No WSDL is served.
 - **A client that closes its sending side before it has the reply may get none, or `E_FAIL`.** `net/http`
   takes the end of the request stream for the end of the client and cancels the calls into the backend.
-- **Calls of `Read`, `Write`, `Browse`, `GetProperties` and of the `GetStatus` operation that are given up
-  have no limit.** They go on running if the backend ignores its context. The same holds for the `GetStatus` of
-  the state check. With `StatusCacheTTL` not negative and `BackendTimeout` positive, requests leave behind one
+- **Calls of `Read`, `Write`, `Browse`, `GetProperties` and of the `GetStatus` operation that a backend
+  ignoring its context leaves behind have no limit.** The server cancels the context of a call it gives up; a
+  backend that honours it leaves nothing behind. The same holds for the `GetStatus` of the state check. With `StatusCacheTTL` not negative and `BackendTimeout` positive, requests leave behind one
   more such call for each `BackendTimeout` while `GetStatus` ignores its context and does not return; with a
   negative `BackendTimeout` there is never more than one. With a negative `StatusCacheTTL` every request calls
   `GetStatus` itself and can leave its own call behind

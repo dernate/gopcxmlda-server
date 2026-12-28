@@ -35,6 +35,10 @@ is read, which follow the `Content-Type`.
   processing instructions are accepted.
 - These refusals are `Client` (SOAP 1.2: `Sender`) faults without an OPC code, apart from `VersionMismatch`
   ([ADR-022](architecture/decisions/022-envelope-and-markup.md)).
+- Encodings of requests: UTF-8; UTF-16 in either byte order, recognised by its byte-order mark or first bytes;
+  and, named in the XML declaration, ISO-8859-1, Windows-1252 and US-ASCII. The `charset` of `Content-Type`
+  counts for ISO-8859-1 and Windows-1252 only, and only if the document declares no encoding. Bytes that are
+  not legal in the encoding make the request a fault ([limitations](limitations.md#requests)).
 
 - Method: `POST`; others get 405. The preflight `OPTIONS` of an allowed web origin gets 204, and a request
   from another origin or for an unlisted host 403, whatever its method.

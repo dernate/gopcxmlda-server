@@ -96,7 +96,7 @@ per subscription (`TestPush_OneGoroutineForEachSubscription`).
 ## Slow and hung backends
 
 A context deadline asks a call to stop; it does not stop it. Every call of the engine therefore runs on its own
-goroutine, which the engine stops waiting for. T below is `PollTimeout` (30 s), or `BackendTimeout` if that is
+goroutine, which the engine stops waiting for; the call's context is done then. T below is `PollTimeout` (30 s), or `BackendTimeout` if that is
 shorter.
 
 | Rule | Test |
