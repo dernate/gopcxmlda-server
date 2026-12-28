@@ -2,10 +2,12 @@
 
 What the server is tested against, what each of those clients does differently, and how to run the tests.
 
-The server follows the specification and does not bend to a client's defect. The exception is a few literal
-spellings that client libraries write, see
-[limitations](limitations.md#some-literals-that-xml-schema-does-not-have-are-accepted). Page numbers refer
-to the [specification](OPCDataAccessXMLSpecification.pdf).
+The server follows the specification and does not bend to a client's defect, with these exceptions: it
+accepts a few literal spellings that client libraries write (see
+[limitations](limitations.md#some-literals-that-xml-schema-does-not-have-are-accepted)), it takes the type of
+a written value from `ValueTypeQualifier` if `xsi:type` is missing, which pyopcxmlda needs, and it sends every
+fault with status 500 because of [.NET](#microsoft-net). Page numbers refer to the
+[specification](OPCDataAccessXMLSpecification.pdf).
 
 ## Tested clients
 
@@ -23,7 +25,7 @@ proxy from [`opcxmlda.wsdl`](../testdata/schema/opcxmlda.wsdl) and checks replie
 schema. That WSDL is transcribed from the specification in this repository, so zeep says nothing about the
 transcription.
 
-No .NET client is in the test suites, and no commercial OPC client has been tried.
+No .NET client is in the test suites.
 
 ### The pyopcxmlda of the tests is modified
 
@@ -35,7 +37,7 @@ of this server, which are valid against the schema:
 - it reads an `xsi:type` on every `BrowseElement`, which nothing requires; the change takes an empty string
   if there is none;
 - it reads `QualityField` of the value of the `quality` property, which the schema defaults to `good` and
-  the server leaves out then (§3.1.5); the change takes `good`.
+  the server leaves out then (§3.1.5, p.32); the change takes `good`.
 
 The server does not add either attribute.
 
@@ -64,7 +66,7 @@ The server does not add either attribute.
 
 - A value written has to be given an explicit type: the schema declares `Value` without one, and a value
   without `xsi:type` is `E_BADTYPE`. This applies to any client generated from the WSDL.
-- It writes `nan`, `inf`, `-inf`, and `NAN` for a `float`.
+- For a `double` it writes `nan`, `inf` and `-inf`, for a `float` `NAN`, `INF` and `-INF`.
 
 ### The Haskell client at `8a49b61`
 
@@ -72,23 +74,23 @@ It sends SOAP 1.2 only. It reads the `Subcode` of a fault, `dateTime` with and w
 and `INF`.
 
 - In a `SubscriptionCancelResponse` it looks for `ClientRequestHandle` as a child element; it is an
-  attribute (§3.7.2), so the client reports none.
+  attribute (§3.7.2, p.68), so the client reports none.
 - It ignores what follows an integer or decimal, so its tests cannot show errors of that kind.
 - The server never sends `<Value xsi:nil="true"/>` for an item or names without a prefix, so the client's
   handling of them is not exercised.
 
 ## Microsoft .NET
 
-In a one-off probe with Microsoft's .NET stack, a fault with HTTP status 400 reached the application only as
-"(400) Bad Request". This is why every fault has status 500, see
+In a one-off probe with Microsoft's .NET SOAP stack, a fault with HTTP status 400 reached the application
+only as "(400) Bad Request". This is why every fault has status 500, see
 [limitations](limitations.md#every-soap-fault-has-http-status-500). This is not part of the test suites.
 
 ## Things to know when writing a client
 
 - Elements are in the namespace of OPC XML-DA, and result codes, property names and types are QNames:
   compare the namespace URI, not the prefix.
-- Replies use the SOAP version of the request. A request is recognized by its envelope, not by its
-  `Content-Type`.
+- Replies use the SOAP version of the request, which the server takes from the envelope. The `Content-Type`
+  has to be `text/xml`, `application/soap+xml`, `application/xml` or absent; others get 415.
 - A missing `Value` means that there is none.
 - `time`, `date` and `duration` arrive as `dateTime` or `string` with a `ValueTypeQualifier` (§2.7.1, p.24).
   Both forms are accepted in requests.

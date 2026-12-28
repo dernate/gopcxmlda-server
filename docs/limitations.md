@@ -10,9 +10,9 @@ here is a claim of compliance. Which clients it is tested with is in [interopera
 
 ### Every SOAP fault has HTTP status 500
 
-The HTTP binding of SOAP 1.2 (Part 2, §7.5.2.2, not part of the OPC specification) gives a `Sender` fault the
-status 400. The server sends 500 for it as well. Microsoft's .NET SOAP stack reports a 400 as
-"(400) Bad Request" without the fault, so that the OPC code would be lost. The fault itself is as SOAP 1.2
+A fault that the request caused (`Code/Value` `Sender`) has status 500 too, not a status of the 4xx class.
+In a one-off probe with Microsoft's .NET SOAP stack, a fault with status 400 reached the application only as
+"(400) Bad Request", so that the OPC code was lost. The fault itself is as SOAP 1.2
 prescribes: `Code/Value` is `Sender` or `Receiver` and the OPC code is in the `Subcode`. **What to do:** read
 the fault in the body of a 500 response.
 
@@ -29,8 +29,8 @@ makes it optional, and the server follows the schema. Inside an array of `anyTyp
 `boolean` is also accepted as `true` or `false` in any letter case (`True`), not as `T` or `F`. `float` and
 `double` also accept `nan`, `inf` and `infinity` in any letter case, the infinities with an optional sign.
 Client libraries write these. The server itself always sends `true`, `false`, `NaN`, `INF` and `-INF`.
-Every other value of a request has to be a literal of its type, or its item is `E_BADTYPE` and nothing is
-written.
+Every other value of a request has to be a literal of its type, or its item is `E_BADTYPE` and that item is
+not written.
 
 ### A missing `ReturnValuesOnReply` is accepted
 
@@ -38,13 +38,25 @@ The schema requires the attribute on `Write` and `Subscribe` (§3.4.1 p.51, §3.
 it counts as `false`. For a `Subscribe`, the first values then come with the first
 `SubscriptionPolledRefresh`.
 
+A missing `ItemName` is not refused either: the backend gets an empty name and answers for it. An `ItemPath`
+or `ReqType` that is present but blank on an item overrides the list's.
+
 ### `E_OUTOFMEMORY` also for one item, and for overload
 
-The operation tables list it for faults (for example §3.6.2, p.65). The server also uses it as the result
-code of an item, as §2.6 (p.21) does in an example: for a value that no reply has room for
-(`MaxResponseBytes`), and for values it did not look at because others that cannot be sent took too much
-work. A request refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means
-a concurrent refresh of the same subscription (§3.1.9, p.37). **What to do:** repeat later; raise the limit
+The operation tables list it for faults (for example §3.6.2, p.66). The server also uses it as the result
+code of an item, as §2.6 (p.21) does in an example. A value that no reply has room for (`MaxResponseBytes`)
+is treated by operation:
+
+- `SubscriptionPolledRefresh`: the item gets `E_OUTOFMEMORY`, once.
+- `Read`, `Subscribe`, `Browse`, `GetProperties`: the whole request is a fault `E_OUTOFMEMORY`.
+- `Write`: the items are written, and the reply leaves out all values.
+
+An item also gets the code if the server did not look at its value because values that cannot be sent had
+already taken too much work, and if its `ClientItemHandle` is longer than `MaxIdentifierLength`. A request
+refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means
+a concurrent refresh of the same subscription (§3.1.9, p.37). Such refusals for overload are in English
+(`ErrorText` is not asked); one given before the request is read has the SOAP version that the `Content-Type`
+names (`application/soap+xml` for 1.2, else 1.1). **What to do:** repeat later; raise the limit
 (see [server configuration](server-configuration.md)).
 
 A value within a few hundred bytes of `MaxResponseBytes` (more with long error texts or other items in the
@@ -59,7 +71,9 @@ with `E_INVALIDHOLDTIME`. **What to do:** set `StrictHoldTime` if the client is 
 ### Locale fallback within a language
 
 A request for `de-AT` to a server that lists `de-DE` is answered in `de-DE`, and `RevisedLocaleID` says so.
-Without a match the default locale is used (§2.4, p.11).
+Without a match the default locale is used (§2.4, p.11). If a client asks for another locale and gets the
+invariant one, the reply has `RevisedLocaleID=""`. A backend that returns no `SupportedLocaleIDs` is only
+logged, and the `GetStatus` reply then has no such element, although at least one is asked for (§3.2.2, p.45).
 
 ## Values and types
 
@@ -70,8 +84,15 @@ Without a match the default locale is used (§2.4, p.11).
   rounding to an integer goes to the nearest, ties to even. A time or date without a timezone stays without.
 - **`dateTime` values are sent in UTC with milliseconds.** The offset a value was written with, and finer
   fractions, are not kept.
-- **A `time` or `date` without a timezone** is sent as a `dateTime` without one (§2.7.1, p.24). Some clients
-  reject the whole reply then. **What to do:** give such values a timezone if they are read by such a client.
+- **Years** of a `dateTime` or `date` are read with four digits only: a negative year or one above 9999 is
+  refused from a client (`E_BADTYPE` for a value). A backend's value above 9999 is sent; one before the year
+  1 is `E_FAIL`.
+- **A `Write` with `ReturnValuesOnReply`** returns the value in the type that was written. A value that cannot
+  be converted to it is sent in the type the backend has, although §3.4.2 (p.54) asks for the written type.
+- **Enumerations have one representation.** The server does not map between the strings and the integers of
+  an enumeration by the requested type (§2.7.2, p.24); the backend returns one of them.
+- **A `time` or `date` without a timezone** is sent as a `dateTime` without one (§2.7.1, p.24). **What to
+  do:** give such values a timezone if a client needs one.
 - **Built-in XML Schema types** that are not part of OPC XML-DA are passed through if their content is a valid
   literal, except `ID`, `IDREF`, `IDREFS`, `ENTITY`, `ENTITIES` and `NOTATION`, which are refused, since
   their validity depends on a whole document. Names that XML Schema or OPC XML-DA do not define are
@@ -103,8 +124,8 @@ Without a match the default locale is used (§2.4, p.11).
   reported (§3.5.1, p.57).
 - **The revised sampling rate is as good as the backend's answer.** Without a `SamplingRateReviser` the
   server promises what the client asked for, within its limits, even if the device is slower.
-- In a `SubscribeResponse`, an item whose value the server did not look at, because the reply had no room,
-  has no error. With `ReturnValuesOnReply="true"` it is listed with the quality
+- In a `SubscribeResponse`, an item whose value the server did not look at, because values that cannot be
+  sent had taken too much work, has no error. With `ReturnValuesOnReply="true"` it is listed with the quality
   `badWaitingForInitialData`; the value comes with the first refresh.
 
 ## Requests
@@ -134,3 +155,12 @@ Without a match the default locale is used (§2.4, p.11).
   browse again on `E_INVALIDCONTINUATIONPOINT`. They can be replayed within their lifetime.
 - **No authentication of its own.** See [server configuration](server-configuration.md#tls-and-authentication).
 - OPC Alarms and Events is not part of this library.
+
+## Testing and tools
+
+- **Replies of the container tests are not validated** against the schema; those of the other tests are
+  ([interoperability](interoperability.md#running-the-tests)).
+- **Clients.** Which are tested, and that no .NET client is among them, is in
+  [interoperability](interoperability.md#tested-clients), with the few things the server does for a client's sake.
+- **The conformance kit writes to the backend** and cannot detect every breach of the contract
+  ([implementing a backend](backend-implementation.md#the-conformance-kit)).
