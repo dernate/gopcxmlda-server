@@ -1,7 +1,13 @@
 # Getting started
 
 This page builds the smallest useful server: one read-only item, served over HTTP. It needs Go 1.26 or
-newer and the module `github.com/dernate/gopcxmlda-server`.
+newer and the module `github.com/dernate/gopcxmlda-server`. There is no tagged version; to build against a
+clone of the repository that lies next to your project, run in the directory of your project:
+
+```sh
+go mod init example.com/myserver
+go mod edit -require=github.com/dernate/gopcxmlda-server@v0.0.0 -replace=github.com/dernate/gopcxmlda-server=../gopcxmlda-server
+```
 
 For writable items, Browse, GetProperties, pushed subscription changes and a controlled shutdown, see
 [`examples/basic-server`](../examples/basic-server/) with its `memorybackend` package.
@@ -54,10 +60,8 @@ func (b *myBackend) Read(ctx context.Context, items []backend.ReadRequestItem) (
 }
 
 func main() {
-	be := backend.Backend{
-		Status: &myBackend{start: time.Now()},
-		Reader: &myBackend{start: time.Now()}, // same value in practice; split here only for illustration
-	}
+	b := &myBackend{start: time.Now()}
+	be := backend.Backend{Status: b, Reader: b}
 
 	srv, err := server.NewServer(":8080", server.Deps{Backend: be}, server.Config{})
 	if err != nil {
@@ -135,7 +139,7 @@ Each of these is one more interface in `backend.Backend`:
 
 The example server has the items `Demo/Counter`, `Demo/Temperature`, `Demo/Switch`, `Demo/Message` and
 `Demo/Readings`. It accepts writes from anyone who can reach it, so by default it listens on the loopback
-interface only. From a clone of the repository:
+interface only. Stop the program of step 1 first, since both use port 8080. From a clone of the repository:
 
 ```sh
 go run ./examples/basic-server

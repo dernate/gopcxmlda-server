@@ -7,6 +7,9 @@ contract; this page explains it. To test an implementation, see [the conformance
 
 ## The interfaces
 
+`server.New` and `server.NewServer` check the `backend.Backend` with its `Validate` method and return
+`backend.ErrMissingStatus` or `backend.ErrMissingReader` if a required field is nil.
+
 ```go
 type Backend struct {
 	Status     StatusProvider // required
@@ -59,16 +62,30 @@ results := make([]backend.Result[backend.ItemSample], len(items))
 A slice that never changes may be returned as often as you like. An `xmlda.Value` cannot be changed at all
 and may be kept and shared; its constructors copy the slices they are given.
 
+**Items are named by an `ItemRef`**, the pair `ItemPath` and `ItemName`. The server has already applied an
+`ItemPath` that the request gives for a whole list or operation to each item.
+
 **What you are given is yours.** The slices passed to a method, and what pointers in them point to, are for
 this call only. The server neither reads nor changes them again, so the backend may keep and change them.
 (The `PropertyRequest`s of one call can share their `Names` slice among themselves.)
 
-**Honour the context.** The context of `Read`, `Write`, `Browse` and `GetProperties` ends after
-`server.Config.RequestTimeout` (30 s), and for `Read`, `Write` and `Subscribe` at the client's
-`RequestDeadline` if that is earlier. A call that ignores it is given up after `Config.BackendTimeout`
-(35 s by default) and its request answered; the call itself keeps running, because Go cannot stop it.
+**Honour the context.** The server stops waiting for a call made for a request when the call's context
+ends, and answers the request; the call itself keeps running, because Go cannot stop it.
+`server.Config.BackendTimeout` is a second bound on that wait, see
+[server configuration](server-configuration.md#calls-into-the-backend). The contexts differ:
 
-A panic in a method, and `runtime.Goexit`, are caught, logged and answered with `E_FAIL`.
+| Call | Its context ends |
+| --- | --- |
+| `Read`, `Write`, `Browse`, `GetProperties` for a request | after `Config.RequestTimeout` (30 s), and for `Read`, `Write` and `Subscribe` at an earlier `RequestDeadline` |
+| `GetStatus` for the `GetStatus` operation | after `Config.RequestTimeout`; the first call also at an earlier `RequestDeadline` |
+| `GetStatus` for the state check of other requests, kept for `StatusCacheTTL` | never: it has no deadline |
+| `Read` for a polled subscription | after `Config.PollTimeout` (30 s) |
+| `WatchItems` | with the subscription |
+
+**A panic in a method**, and `runtime.Goexit`, are caught and logged. In a call made for a request they fail
+the request with `E_FAIL`; after a `Write`, a panic of the `Read` that fetches the values only leaves them
+out. In a poll the items get `E_FAIL`. In `WatchItems` they lead to polling, in `ReviseSamplingRates` to the
+requested rates, and in the `GetProperties` for deadbands to ignored deadbands.
 
 ### Serial devices
 
@@ -100,7 +117,10 @@ func (d *device) release() { <-d.lock }
 
 There are two channels, and they are not interchangeable.
 
-- A method's **`error`** says that the whole operation failed. The client gets a SOAP fault.
+- A method's **`error`** says that the call failed. For `GetStatus`, `Read`, `Write`, `Browse` and
+  `GetProperties` made for a request, including the first `Read` of a `Subscribe`, the client gets a SOAP
+  fault. An error of `WatchItems`, `ReviseSamplingRates`, a poll or the `GetProperties` for deadbands is not
+  a fault; see [subscriptions](#subscriptions).
 - **`Result.ResultID`** is the condition of one item. The other items are answered as usual.
 
 An unknown item, a refused value or a device point that cannot be reached is a `ResultID`. Return an `error`
@@ -130,6 +150,9 @@ neither is treated like an `E_` code. The server adds some codes itself:
 - `S_CLAMP` where `WriteOutcome.Clamped` is set and the backend set no code,
 - `S_UNSUPPORTEDRATE` in a `SubscribeResponse` and `S_DATAQUEUEOVERFLOW` in a refresh. Each **replaces** an
   `S_` code of the backend on that entry.
+
+`Result.DiagnosticInfo` is free text about one item. It is sent to every client that sets
+`ReturnDiagnosticInfo`, so put no secrets into it.
 
 A vendor's code needs its own namespace (§3.1.9, p.38). A reply cannot carry every name: if the name is not
 one XML allows, or the namespace is not a URI or has `}` or U+FFFD in it, an `E_` code becomes `E_FAIL`, and
@@ -176,9 +199,13 @@ The [type mapping](specification/type-mapping.md) lists the XSD types.
 - **Text** has to be valid UTF-8 without characters that XML leaves out, such as most control characters
   (`xmlda.ValidText`). Text from a device in another encoding has to be converted, or is returned with
   `NewBytes`.
-- **Time and date** without a timezone are expressed with the location `xmlda.NoTimezone`. Some clients
-  cannot read them; see [interoperability](interoperability.md). A `dateTime` value is sent in UTC with
-  milliseconds.
+- **A `dateTime` value is always sent in UTC with milliseconds**, also one made with `NewDateTime` in the
+  location `xmlda.NoTimezone`, which gets a `Z`. A `dateTime` without a timezone cannot be sent.
+- **A `time` or `date`** without a timezone is made with the location `xmlda.NoTimezone`. Both are sent in an
+  `xsd:dateTime` with a `ValueTypeQualifier`; a `time` of 10:00 is `1899-12-30T10:00:00`, with the
+  qualifier `xsd:time`.
+- **Years.** A `dateTime` or `date` before the year 1 cannot be sent. One after the year 9999 is sent, but
+  the server refuses it when a client writes it.
 - A value that cannot be encoded costs its item `E_FAIL`; the others are sent.
 
 What a client receives depends on the quality (§3.1.5, p.32):
@@ -197,13 +224,15 @@ results[i].Value = backend.ItemSample{
 }
 ```
 
-A result with no value, no `E_` code and a good quality is a mistake: the client gets a bad quality and the
-server logs it.
+A sample that is left empty (the zero `xmlda.Value`) with a good or uncertain quality and no `E_` code is a
+mistake: the client gets a bad quality and the server logs it. `xmlda.NewNil` with a good quality is not
+caught: the client gets a good quality and no `Value`.
 
 ## Reading
 
 `ReadRequestItem.MaxAge` is the oldest cached value the client accepts; zero asks for the most accurate one,
-that is from the device. A client's `ReqType` is not the backend's concern: the server converts what `Read`
+that is from the device. The server also calls `Read` with a `MaxAge` of zero for polls, for the values of a
+`Subscribe` and to read back the values after a `Write`. A client's `ReqType` is not the backend's concern: the server converts what `Read`
 returns. An item whose name a client left out arrives with an empty `ItemName`; answer it as unknown.
 
 ## Writing
@@ -220,7 +249,7 @@ case errors.Is(err, xmlda.ErrValueOutOfRange):
 case err != nil:
 	results[i].ResultID = xmlda.ErrBadType
 default:
-	// write v
+	err = writeDevice(ctx, item.Ref, v) // your function
 }
 ```
 
@@ -244,6 +273,8 @@ have, as for `GetProperties`.
 
 - A `Ref` that is not part of the address space, or a filter or continuation point that cannot be used, is
   an `error` with its code. An empty result means that the level exists and has nothing to show.
+- The server cuts off elements beyond `MaxElementsReturned` and drops the cursor, so a client cannot reach
+  them: apply the limit yourself and return a `ContinuationPoint`.
 - A `BrowseElement` with a nil `Ref` is a hint node without an item identity. Report `HasChildren: true` if
   that is not cheap to find out.
 - `ContinuationPoint` is your own cursor; set `MoreElements` with it. The server sends it to the client in a
@@ -284,11 +315,17 @@ otherwise. Each event replaces the item's previous state, so an item recovers wi
 and no code. The channel's sends are copies; only what `Err` points to must not change.
 
 `WatchRequest.RequestedSamplingRate` is the rate the client was promised and is never zero. **Keeping it is
-the backend's job**: the server passes on every event it gets.
+the backend's job**: the server does not thin events out to that rate. It does not report an event that
+changes nothing or stays within the deadband, and without `EnableBuffering` it keeps only the latest change
+until the next refresh.
 
 **Deadband** is a percentage of the item's engineering unit range, `highEU - lowEU` (§3.5.1, p.57). The
 server asks for those two properties of an item subscribed with a deadband, and for an item without both it
-reports every change.
+reports every change. Deadbands need a `Backend.Properties` that answers within 2 s, or sooner if the
+request's deadline is near; if it does not, the server ignores all deadbands of that `Subscribe`.
+
+A refresh may ask to wait (`HoldTime`, `WaitTime`); the server shortens `WaitTime` so that both together stay
+within `Config.MaxPolledRefreshWait`.
 
 ### Sampling rates
 
@@ -301,6 +338,7 @@ achieve:
   sampling the item makes sense. Expect it often: some clients send 0 when no rate was set.
 - `Default` says that the client named no rate, and the request holds the server's default.
 - A returned value of zero or less means no opinion. An error leaves all requested rates.
+- A returned rate shorter than `Config.MinSamplingRate` is raised to it.
 
 The client gets the returned rate as `RevisedSamplingRate`, with `S_UNSUPPORTEDRATE` if it had asked for a
 certain other one. Without a
@@ -353,6 +391,8 @@ go test -race -v -timeout 30m ./...
 The function is called once for each check. Only `ReadableItem` is required. `WritableItem` and `WriteValue`
 belong together. `BrowseRoot` is the level a Browse starts at, and `Cleanup` runs after the checks. A check
 that needs what the fixture does not describe is skipped.
+
+A backend that passed an earlier conformance kit of this library may fail this one.
 
 **Cost and limits.** About nine checks write to `WritableItem`, and each takes about a second to see that the
 item keeps the value written back, or 5 to 6 seconds if its value changes by itself. With several calls of
