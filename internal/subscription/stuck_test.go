@@ -284,9 +284,9 @@ func TestStuck_BoundedPerSubscription(t *testing.T) {
 
 // TestStuck_OthersKeepTheirRate: the healthy subscriptions next to many
 // dead ones are neither refused nor reported as failing, nor slowed down.
-func TestStuck_OthersKeepTheirRate(t *testing.T) { synctest.Test(t, testStuck_OthersKeepTheirRate) }
+func TestStuck_OthersKeepTheirRate(t *testing.T) { synctest.Test(t, testStuckOthersKeepTheirRate) }
 
-func testStuck_OthersKeepTheirRate(t *testing.T) {
+func testStuckOthersKeepTheirRate(t *testing.T) {
 	const timeout, rate = 100 * time.Millisecond, 50 * time.Millisecond
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, timeout, 2)
@@ -337,9 +337,9 @@ func testStuck_OthersKeepTheirRate(t *testing.T) {
 // TestStuck_GlobalLimit fills the limit across all subscriptions with
 // distinct dead items. What cannot be read any more says so, the reason is
 // logged once, and everything recovers when the calls return.
-func TestStuck_GlobalLimit(t *testing.T) { synctest.Test(t, testStuck_GlobalLimit) }
+func TestStuck_GlobalLimit(t *testing.T) { synctest.Test(t, testStuckGlobalLimit) }
 
-func testStuck_GlobalLimit(t *testing.T) {
+func testStuckGlobalLimit(t *testing.T) {
 	const limit = 32
 	const timeout, rate = 50 * time.Millisecond, 50 * time.Millisecond
 	r, log := newStuckReader(), newLogCounter()
@@ -378,10 +378,10 @@ func testStuck_GlobalLimit(t *testing.T) {
 // TestStuck_RecoversWithinOnePeriod: the first stuck read that returns ends
 // the backoff, however long that has become.
 func TestStuck_RecoversWithinOnePeriod(t *testing.T) {
-	synctest.Test(t, testStuck_RecoversWithinOnePeriod)
+	synctest.Test(t, testStuckRecoversWithinOnePeriod)
 }
 
-func testStuck_RecoversWithinOnePeriod(t *testing.T) {
+func testStuckRecoversWithinOnePeriod(t *testing.T) {
 	const timeout, rate = 20 * time.Millisecond, 50 * time.Millisecond
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, timeout, 4)
@@ -546,9 +546,9 @@ func TestCallGate_RationsTheLastRepeats(t *testing.T) {
 // TestCreate_StuckReads: with no help from its caller, Create returns when
 // the backend does not. Repeating it for a dead item is refused in the end,
 // and neither that nor its stuck calls affect a Subscribe to another item.
-func TestCreate_StuckReads(t *testing.T) { synctest.Test(t, testCreate_StuckReads) }
+func TestCreate_StuckReads(t *testing.T) { synctest.Test(t, testCreateStuckReads) }
 
-func testCreate_StuckReads(t *testing.T) {
+func testCreateStuckReads(t *testing.T) {
 	const timeout = 50 * time.Millisecond
 	r, log := newStuckReader(), newLogCounter()
 	m := newStuckManager(t, r, log, timeout, 1)
@@ -591,9 +591,9 @@ func testCreate_StuckReads(t *testing.T) {
 // TestPoll_WithoutASlotIsReported: a sample that is not taken because all
 // MaxConcurrentPolls slots stay occupied must not leave the old value
 // looking good.
-func TestPoll_WithoutASlotIsReported(t *testing.T) { synctest.Test(t, testPoll_WithoutASlotIsReported) }
+func TestPoll_WithoutASlotIsReported(t *testing.T) { synctest.Test(t, testPollWithoutASlotIsReported) }
 
-func testPoll_WithoutASlotIsReported(t *testing.T) {
+func testPollWithoutASlotIsReported(t *testing.T) {
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, 20*time.Millisecond, 1)
 	m.pollSem <- struct{}{}

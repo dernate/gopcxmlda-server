@@ -60,7 +60,9 @@ func TestServer_TLS(t *testing.T) {
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 	srv, err := NewServer("unused", Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: r}},
-		Config{ReadHeaderTimeout: 300 * time.Millisecond})
+		// Short, for the peer below that never starts the handshake, but it
+		// covers the handshake of the others too, on a loaded machine.
+		Config{ReadHeaderTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

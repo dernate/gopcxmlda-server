@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"math/big"
 	"net/url"
 	"os"
@@ -83,7 +84,7 @@ func FuzzScanners(f *testing.F) {
 		}
 		if IsFloat(c) && c != "INF" && c != "-INF" && c != "NaN" {
 			// A range error is a number that is too large.
-			if _, err := strconv.ParseFloat(c, 64); err != nil && err.(*strconv.NumError).Err != strconv.ErrRange {
+			if _, err := strconv.ParseFloat(c, 64); err != nil && !errors.Is(err, strconv.ErrRange) {
 				t.Errorf("IsFloat(%q): %v", c, err)
 			}
 		}

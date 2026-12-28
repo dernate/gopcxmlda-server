@@ -569,10 +569,10 @@ func TestHandlePolledRefresh_OffsetlessHoldTime(t *testing.T) {
 // shorter ceiling used to fault on every single poll and never receive its
 // subscription's data at all.
 func TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault(t *testing.T) {
-	synctest.Test(t, testHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault)
+	synctest.Test(t, testHandlePolledRefreshHoldTimeBeyondMaxWaitClampsByDefault)
 }
 
-func testHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault(t *testing.T) {
+func testHandlePolledRefreshHoldTimeBeyondMaxWaitClampsByDefault(t *testing.T) {
 	be, _, r := newRWBackend(t)
 	r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, be, Config{MaxPolledRefreshWait: 150 * time.Millisecond}, bubbleClock{})

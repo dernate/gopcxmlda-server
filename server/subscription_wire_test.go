@@ -389,10 +389,10 @@ func (s *gatedStatus) GetStatus(ctx context.Context) (backend.ServerStatus, erro
 // is "the current state of the server" (§3.1.8 p. 36), but a long poll
 // answered with the one from before its hold, up to two minutes old.
 func TestHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
-	synctest.Test(t, testHandlePolledRefresh_ReportsTheStateAtReply)
+	synctest.Test(t, testHandlePolledRefreshReportsTheStateAtReply)
 }
 
-func testHandlePolledRefresh_ReportsTheStateAtReply(t *testing.T) {
+func testHandlePolledRefreshReportsTheStateAtReply(t *testing.T) {
 	for _, hang := range []bool{false, true} {
 		st := &gatedStatus{newTestStatus(), newHangGate(t)}
 		r := newTestReader()

@@ -208,10 +208,10 @@ func (h hangingStatus) GetStatus(context.Context) (backend.ServerStatus, error) 
 // request itself timed out and released its MaxConcurrentRequests slot,
 // so nothing bounded the growth and it scaled with the request RATE.
 func TestStatusCache_HangingBackendLeaksNoGoroutines(t *testing.T) {
-	synctest.Test(t, testStatusCache_HangingBackendLeaksNoGoroutines)
+	synctest.Test(t, testStatusCacheHangingBackendLeaksNoGoroutines)
 }
 
-func testStatusCache_HangingBackendLeaksNoGoroutines(t *testing.T) {
+func testStatusCacheHangingBackendLeaksNoGoroutines(t *testing.T) {
 	be := hangingStatus{release: make(chan struct{})}
 	h := newTestHandler(t, backend.Backend{Status: be, Reader: newTestReader()},
 		Config{RequestTimeout: 50 * time.Millisecond}, bubbleClock{})

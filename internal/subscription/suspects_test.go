@@ -702,10 +702,10 @@ func TestSuspects_WholePath(t *testing.T) {
 
 // TestSuspects_SlowReadAfterExhaustion is (d) once more, with real polls.
 func TestSuspects_SlowReadAfterExhaustion(t *testing.T) {
-	synctest.Test(t, testSuspects_SlowReadAfterExhaustion)
+	synctest.Test(t, testSuspectsSlowReadAfterExhaustion)
 }
 
-func testSuspects_SlowReadAfterExhaustion(t *testing.T) {
+func testSuspectsSlowReadAfterExhaustion(t *testing.T) {
 	const timeout, rate = 100 * time.Millisecond, 100 * time.Millisecond
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, timeout, 32)

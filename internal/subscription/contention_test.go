@@ -74,10 +74,10 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 // are tested singly, and reads are slow. A small subscription must not have
 // to wait until a large one has cleared all of its items.
 func TestSuspects_LongSearchLetsOthersIn(t *testing.T) {
-	synctest.Test(t, testSuspects_LongSearchLetsOthersIn)
+	synctest.Test(t, testSuspectsLongSearchLetsOthersIn)
 }
 
-func testSuspects_LongSearchLetsOthersIn(t *testing.T) {
+func testSuspectsLongSearchLetsOthersIn(t *testing.T) {
 	const timeout = 200 * time.Millisecond
 	r := newSlowDevice(false)
 	m := newSlowManager(t, r, timeout, 1)
@@ -107,10 +107,10 @@ func testSuspects_LongSearchLetsOthersIn(t *testing.T) {
 // all the time must give its slot to others between two tests, or one whose
 // device is back would never find that out.
 func TestSuspects_HungRetriesTakeTurns(t *testing.T) {
-	synctest.Test(t, testSuspects_HungRetriesTakeTurns)
+	synctest.Test(t, testSuspectsHungRetriesTakeTurns)
 }
 
-func testSuspects_HungRetriesTakeTurns(t *testing.T) {
+func testSuspectsHungRetriesTakeTurns(t *testing.T) {
 	const timeout = 100 * time.Millisecond
 	r := newSlowDevice(false)
 	r.honours = true
@@ -141,10 +141,10 @@ func testSuspects_HungRetriesTakeTurns(t *testing.T) {
 // TestSuspects_GroupsOnTheRealPath: with a backend that honours its context
 // and is slow, 200 items are cleared with far fewer reads than one for each.
 func TestSuspects_GroupsOnTheRealPath(t *testing.T) {
-	synctest.Test(t, testSuspects_GroupsOnTheRealPath)
+	synctest.Test(t, testSuspectsGroupsOnTheRealPath)
 }
 
-func testSuspects_GroupsOnTheRealPath(t *testing.T) {
+func testSuspectsGroupsOnTheRealPath(t *testing.T) {
 	const timeout = 200 * time.Millisecond
 	r := newSlowDevice(false)
 	r.honours = true
@@ -165,10 +165,10 @@ func testSuspects_GroupsOnTheRealPath(t *testing.T) {
 // TestSuspects_RetriesKeepTheSamplingRate: a dead item is not read more often
 // than the client asked for, even if nothing else limits its retries.
 func TestSuspects_RetriesKeepTheSamplingRate(t *testing.T) {
-	synctest.Test(t, testSuspects_RetriesKeepTheSamplingRate)
+	synctest.Test(t, testSuspectsRetriesKeepTheSamplingRate)
 }
 
-func testSuspects_RetriesKeepTheSamplingRate(t *testing.T) {
+func testSuspectsRetriesKeepTheSamplingRate(t *testing.T) {
 	const timeout, rate = 20 * time.Millisecond, 400 * time.Millisecond
 	r := newSlowDevice(false)
 	r.honours = true
@@ -274,10 +274,10 @@ func TestReadForPoll_TimeoutIsAHungRead(t *testing.T) {
 // of them are stuck than one subscription may have, but the healthy items
 // of every subscription are cleared, and none stays in error later.
 func TestSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
-	synctest.Test(t, testSuspects_ManySubscriptionsWithADeadItem)
+	synctest.Test(t, testSuspectsManySubscriptionsWithADeadItem)
 }
 
-func testSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
+func testSuspectsManySubscriptionsWithADeadItem(t *testing.T) {
 	const timeout = 50 * time.Millisecond
 	const subs = 25
 	r := newStuckReader()

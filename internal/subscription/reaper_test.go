@@ -245,10 +245,10 @@ func TestReaper_OnlyAbandonedSubscriptionsAreReaped(t *testing.T) {
 // MaxPolledRefreshWait — was destroyed mid-call. The call returned early
 // with an empty, formally successful response, and the handle was gone.
 func TestReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
-	synctest.Test(t, testReaper_DoesNotReapDuringPolledRefresh)
+	synctest.Test(t, testReaperDoesNotReapDuringPolledRefresh)
 }
 
-func testReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
+func testReaperDoesNotReapDuringPolledRefresh(t *testing.T) {
 	m := NewManager(
 		backend.Backend{Status: fixStatus{}, Reader: fixReader{}}, bubbleClock{}, nil, nil,
 		Config{
@@ -299,9 +299,9 @@ func testReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
 // TestReaper_StillReapsAbandoned is the counterpart: the fix must not
 // disable abandonment cleanup, only exempt a subscription that is
 // genuinely being polled right now.
-func TestReaper_StillReapsAbandoned(t *testing.T) { synctest.Test(t, testReaper_StillReapsAbandoned) }
+func TestReaper_StillReapsAbandoned(t *testing.T) { synctest.Test(t, testReaperStillReapsAbandoned) }
 
-func testReaper_StillReapsAbandoned(t *testing.T) {
+func testReaperStillReapsAbandoned(t *testing.T) {
 	m := NewManager(
 		backend.Backend{Status: fixStatus{}, Reader: fixReader{}}, bubbleClock{}, nil, nil,
 		Config{

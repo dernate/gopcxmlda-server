@@ -194,10 +194,10 @@ func waitForRefresh(t *testing.T, h *Handler, handle, what string, ok func(wire.
 // reads as there are slots ended polling for every subscription — even
 // after the backend answered new calls again.
 func TestHandlePolledRefresh_StuckPollsDoNotStarveOthers(t *testing.T) {
-	synctest.Test(t, testHandlePolledRefresh_StuckPollsDoNotStarveOthers)
+	synctest.Test(t, testHandlePolledRefreshStuckPollsDoNotStarveOthers)
 }
 
-func testHandlePolledRefresh_StuckPollsDoNotStarveOthers(t *testing.T) {
+func testHandlePolledRefreshStuckPollsDoNotStarveOthers(t *testing.T) {
 	g := newHangGate(t)
 	r := &hangingReader{testReader: newTestReader(), read: g}
 	ref := backend.ItemRef{ItemName: "Item1"}

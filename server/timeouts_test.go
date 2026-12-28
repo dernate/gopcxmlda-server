@@ -96,7 +96,7 @@ func TestSlowReader_ReleasesItsSlot(t *testing.T) {
 	both := &rendezvousReader{Reader: r}
 	both.waiting.Add(slots)
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: both},
-		Config{MaxConcurrentRequests: slots, RequestTimeout: eventually, ResponseWriteTimeout: 300 * time.Millisecond}, nil)
+		Config{MaxConcurrentRequests: slots, RequestTimeout: eventually, ResponseWriteTimeout: time.Second}, nil) // the client after them has to get through within it
 	addr := serveTCP(t, h)
 
 	for range slots {
@@ -164,7 +164,9 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
-		Config{BodyReadTimeout: 400 * time.Millisecond, ResponseWriteTimeout: 400 * time.Millisecond}, nil)
+		// Every exchange below has to get through within these, on a loaded
+		// machine too.
+		Config{BodyReadTimeout: time.Second, ResponseWriteTimeout: time.Second}, nil)
 	addr := serveTCP(t, h)
 	c := dialTCP(t, addr)
 	br := bufio.NewReader(c)
@@ -185,7 +187,7 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	}
 
 	handle := decodeResponseFrom[wire.SubscribeResponse](t, exchange(subscribeRequestBody("A", "h", true))).ServerSubHandle
-	const wait = 1200 * time.Millisecond
+	const wait = 2500 * time.Millisecond
 	start := time.Now()
 	hold := start.UTC().Format(time.RFC3339Nano) // a wait needs a HoldTime, here one that is over
 	exchange(polledRefreshRequestBody(handle, hold, int(wait/time.Millisecond), false))
@@ -194,7 +196,7 @@ func TestTimeouts_LeaveLongPollAlone(t *testing.T) {
 	}
 	// Idle for longer than both deadlines, then use the connection again:
 	// neither deadline may outlive the request it was set for.
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
 	exchange(getStatusRequestBody("c"))
 }
 

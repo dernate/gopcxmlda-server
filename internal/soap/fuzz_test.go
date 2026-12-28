@@ -39,8 +39,7 @@ func FuzzEnvelope(f *testing.F) {
 		}
 		if h := env.Header; h != nil {
 			for _, b := range h.Blocks {
-				b.ForUltimateReceiver()
-				b.MustUnderstand()
+				_, _ = b.ForUltimateReceiver(), b.MustUnderstand()
 			}
 		}
 		fault := env.Body.Fault
