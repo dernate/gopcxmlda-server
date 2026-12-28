@@ -1,140 +1,106 @@
 # Package Structure
 
+The library is the module `github.com/dernate/gopcxmlda-server`. It needs Go 1.26 or newer and the standard
+library only. [ADR-012](decisions/012-public-packages.md) has the reasons for what is public and what is
+internal.
+
+## Public packages
+
+| Package | What it is for |
+|---|---|
+| `server` | The HTTP handler and server, their configuration and dependencies. |
+| `backend` | The contract a data source implements. |
+| `backend/backendtest` | Conformance tests for a backend. |
+| `xmlda` | The vocabulary: values, qualities, result codes, names. No XML. |
+| `clock` | The time source `server.Deps` takes, and the real one. |
+| `clock/clocktest` | A fake clock for tests. |
+| `telemetry` | The `Logger` and `Metrics` interfaces, and no-op implementations. |
+| `examples/basic-server` | A runnable server (a program). |
+| `examples/basic-server/memorybackend` | The in-memory backend of that program. |
+
+[public-api.md](public-api.md) describes the exported names.
+
+## Internal packages
+
+Go refuses an import of these from outside the module.
+
+| Package | What it is for |
+|---|---|
+| `internal/wire` | The requests and responses of the 8 operations, operation dispatch, namespaces and character sets, and how values and qualities are read and written. |
+| `internal/soap` | SOAP 1.1 and 1.2 envelope and fault. No OPC vocabulary. |
+| `internal/subscription` | The subscription engine: see [subscription-model.md](subscription-model.md). |
+| `internal/element` | Which XML elements belong to a protocol. |
+| `internal/lexical` | Literals of the types of XML Schema: dates, times, numbers. |
+| `internal/quality` | Which qualities go without a value. |
+| `internal/valuecheck` | What `server`, `internal/wire` and `internal/subscription` may do with an `xmlda.Value` and an application may not. |
+| `internal/repeated` | Keeps a condition that repeats from flooding the log. |
+| `internal/capture` | Records responses in tests, for the schema check (build tag `gopcxmlda_capture`). |
+| `internal/schemacheck` | A program that validates the responses of the tests against the schemas. |
+| `internal/logtest` | A helper for tests that look at what is logged. |
+| `internal/layout` | Tests only: the rules below. |
+
+## Other modules
+
+Each has a `go.mod` of its own and is not part of `go test ./...` in the root.
+
+| Module directory | Packages | What it is for |
+|---|---|---|
+| `test/consumer` (module `example.com/consumer`) | the root package (a program and its tests) | Builds a server with the public packages alone, as a user does. |
+| `test/clientintegration` | the root package (tests only) | Drives the server with the client library `github.com/dernate/gopcxmlda`. |
+| `test/dockerintegration` | the root package (tests), `server`, `plantbackend` | Runs the server and foreign clients in containers. |
+
+## Who may import whom
+
+`internal/layout/layout_test.go` lists, for the non-test code of every package (with any build constraint),
+the packages of this repository it may import. A package that is not in the list fails the test.
+
+| Package | May import |
+|---|---|
+| `clock`, `telemetry`, `internal/capture`, `internal/element`, `internal/layout`, `internal/lexical`, `internal/logtest`, `internal/repeated`, `internal/soap`, `internal/valuecheck` | nothing of this repository |
+| `xmlda` | `internal/lexical`, `internal/valuecheck` |
+| `backend` | `xmlda` |
+| `backend/backendtest` | `backend`, `xmlda` |
+| `clock/clocktest` | `clock` |
+| `internal/quality` | `xmlda` |
+| `internal/schemacheck` | `internal/capture` |
+| `internal/wire` | `xmlda`, `internal/element`, `internal/lexical`, `internal/valuecheck` |
+| `internal/subscription` | `backend`, `clock`, `telemetry`, `xmlda`, `internal/quality`, `internal/repeated`, `internal/valuecheck` |
+| `server` | `backend`, `clock`, `telemetry`, `xmlda`, `internal/capture`, `internal/element`, `internal/quality`, `internal/repeated`, `internal/soap`, `internal/subscription`, `internal/valuecheck`, `internal/wire` |
+| `examples/basic-server` | `backend`, `server`, `telemetry`, `xmlda`, its `memorybackend` |
+| `examples/basic-server/memorybackend` | `backend`, `server`, `telemetry`, `xmlda` |
+| `test/dockerintegration/plantbackend` | `backend`, `server`, `telemetry`, `xmlda` |
+| `test/dockerintegration/server` | the same and `plantbackend` |
+
+The tests of the same package add these rules:
+
+- `xmlda`, `backend` and `backend/backendtest` do not import `encoding/xml`. `xmlda` does not depend on it
+  indirectly either, in any build configuration.
+- No exported declaration of a public package has a type of an internal package. The declarations that
+  mention `any` are on a list.
+- No public way makes a value of a vendor's type: only `xmlda.Value.Raw` mentions `xmlda.RawValue`, every
+  exported declaration that mentions `Value` or `Array` is on a list, and `Value` and `Array` have no
+  exported fields and no methods with a pointer receiver.
+- The functions of `internal/valuecheck` that reach into a `Value` have a list of the packages that use them.
+
+## Files
+
 ```
-gopcxmlda-server/
-  xmlda/                   OPC XML-DA 1.0 vocabulary: values, qualities, result codes, names. No XML.
-  backend/                 Small composable backend interfaces + domain types.
-  clock/                   Clock/Timer abstraction + real implementation.
-  clock/clocktest/         Fake clock for deterministic tests.
-  telemetry/               Logger/Metrics interfaces + no-op defaults.
-  server/                  http.Handler + Server wrapper, Config, Deps, orchestration.
-  internal/wire/           The 8 operations' requests and responses + dispatch.
-  internal/soap/           SOAP 1.1/1.2 envelope + fault. No OPC vocabulary.
-  internal/subscription/   Subscription Manager (storage, scheduling, Hold+Wait, reaper).
-  internal/quality/        Which qualities go without a value, for server and subscription.
-  internal/lexical/        Literals of the types of XML Schema, for xmlda and wire.
-  internal/valuecheck/     What server, wire and subscription may do with an xmlda.Value and an application may not.
-  internal/layout/         Test of which package may import which.
-  examples/basic-server/   In-memory reference backend + runnable example.
-  test/consumer/           Module of a user: shows that the public packages are enough.
-  testdata/                Real and synthetic SOAP fixtures (requests/, responses/, faults/, invalid/, golden/).
-```
-
-Dependency graph (no cycles):
-
-```
-xmlda ←── backend ←── internal/subscription ←── server
-xmlda ←── internal/wire ←── server ──→ internal/soap
-clock, telemetry ←── internal/subscription, server
-```
-
-`internal/layout` has the complete list, as a test.
-
-## Why this split and no finer
-
-ADR-012 has the reasons for what is public and what is internal, and supersedes what this section says about
-`xmlda` as one package with the operations.
-
-**`soap` vs. `xmlda` as two packages, not one.** SOAP envelope/fault handling (SOAP 1.1 vs. 1.2 shapes, plus
-tolerant parsing of the two non-conformant legacy fault shapes actually observed in `testdata/faults/`) is
-substantial, self-contained complexity with nothing to do with OPC semantics — it deserves its own tests
-independent of any OPC-XML-DA round-trip test, and is genuinely reusable if this codebase or another ever
-needs another document/literal SOAP protocol. `soap` never imports `xmlda`; `server` instantiates
-`soap.Envelope[T]` generically for each of its 8 operations, avoiding boilerplate duplication without
-coupling the dependency the wrong way.
-
-**`Value`/`OPCQuality`/`ErrorCode` stay inside `xmlda`, not a separate "vocabulary" package.** These types
-have no independent existence outside an OPC XML-DA message — a `Value` outside that context means nothing.
-Splitting them out would buy no real isolation (Go does not penalize a package for importing symbols it
-doesn't use, so `backend` importing all of `xmlda` for these three types costs nothing at compile time or
-at the API-stability level that actually matters: `Value`/`OPCQuality`/`ErrorCode` are stable regardless of
-future churn in the operation-request/response structs) and would only add `xmlda.opcvalue.Value{...}`
-stutter and import-graph noise. This was one explicit point of disagreement between the two original design
-passes — the backend-focused pass initially wanted a hard split purely for import-direction hygiene — and
-the resolution favors the mega-prompt's own instruction to avoid artificially fine-grained package structure
-over a split that defends against a risk (accidental instability propagation) Go's own compiler behavior
-doesn't actually create.
-
-**`backend` has no HTTP/XML/SOAP awareness.** It depends only on `xmlda`'s vocabulary types and the standard
-library. This is the one split that *is* worth enforcing: a third-party server implementation's backend code
-should never need to know about `net/http`, `encoding/xml`, or SOAP envelopes — only about items, values,
-quality, and OPC result codes.
-
-**`subscription` has no HTTP/SOAP awareness either.** It is independently unit-testable and reusable if this
-engine were ever fronted by a non-HTTP transport (not a near-term goal, but a natural consequence of the
-split, not something built for its own sake).
-
-**`clock`/`clock/clocktest` are split from each other** so production code can never accidentally import
-test-only helpers — a real risk if the fake clock lived in the same package as `clock.Real`.
-
-**`telemetry` is its own leaf package**, not folded into `server`, specifically to avoid an import cycle:
-both `server` and `subscription` need to log/emit metrics, so the interfaces must live somewhere both can
-depend on without either depending on the other.
-
-**No umbrella package.** `server.New`/`server.NewServer` already are the library's single entry point; a
-further wrapping package would be indirection without benefit.
-
-## Package-by-package file layout (initial; grows as needed, not upfront)
-
-```
-xmlda/
-  value.go          Value, ScalarType, Kind, Array, RawValue, Decimal, constructors, accessors
-  convert.go        Value.ConvertTo
-  encodable.go      Value.CheckEncodable
-  checked.go        what other packages of the module may do with a Value (internal/valuecheck)
-  quality.go        OPCQuality, QualityField, LimitField
-  errors.go         ErrorCode, standard code vars
-  qname.go          QName, namespaces
-  property.go       PropertyID constants, StandardPropertyName
-  browsefilter.go, serverstate.go
-
-internal/wire/
-  namespace.go      Document, Decode, resolveQName, decoderScopes
-  valuecodec.go     ValueElement: an xmlda.Value as an element
-  qualitycodec.go   QualityElement
-  rawvalue.go, literals.go, charset.go, clienttext.go
-  opcerrors.go      OPCError, Errors, DedupeErrors
-  replybase.go      ReplyBase
-  requestoptions.go RequestOptions
-  itemparams.go     ItemParams, MergeItemParams
-  itemvalue.go, itemproperty.go
-  getstatus.go, read.go, write.go, subscribe.go, subscriptionpolledrefresh.go,
-  subscriptioncancel.go, browse.go, getproperties.go
-  dispatch.go       Operation registry, IdentifyOperation
-
-internal/soap/
-  envelope.go       Envelope[T], Header, Body[T], package-local QName
-  fault.go          Fault, tolerant UnmarshalXML for all 4 observed shapes, consistent MarshalXML
-                    (no separate action.go: SOAPAction is trivial string concatenation, built where
-                    server/dispatch needs it in WP-5/WP-9 rather than given its own file)
-
-backend/
-  backend.go        StatusProvider, Reader, Writer, Browser, PropertyReader, ChangeNotifier,
-                     Backend, domain types (ItemRef, ItemSample, Result[T], Error)
-
-clock/
-  clock.go          Clock, Timer, Real
-clock/clocktest/
-  clocktest.go      Fake
-
-telemetry/
-  telemetry.go      Logger, Metrics, no-op defaults
-
-internal/subscription/
-  manager.go        Manager, subState, storage, shutdown sequencing
-  poll.go           poll-mode scheduling
-  push.go           push-mode (ChangeNotifier) draining
-  refresh.go        SubscriptionPolledRefresh Hold+Wait blocking
-  reaper.go         abandonment sweep
-
-server/
-  server.go         Server (net/http wrapper), Start/Shutdown
-  handler.go        Handler (http.Handler), dispatch/orchestration
-  config.go         Config, defaults
-  deps.go           Deps
-  requiresfault.go  DefaultRequiresFault
-
-examples/basic-server/
-  main.go
-  memorybackend/     in-memory Backend implementation, including ChangeNotifier (push mode)
+server/                  handler.go (request path, faults), server.go (Server), config.go, deps.go,
+                         getstatus.go read.go write.go readback.go browse.go continuation.go
+                         getproperties.go subscribe.go refresh.go cancel.go,
+                         itemvalue.go replyvalues.go coerce.go opcontext.go (locale) deadline.go
+                         limits.go budget.go errors.go texts.go origin.go health.go requiresfault.go
+                         repeatedlog.go capture_on.go capture_off.go
+internal/wire/           one file per operation, dispatch.go doc.go namespace.go charset.go,
+                         valuecodec.go derivedtype.go literals.go rawvalue.go qualitycodec.go,
+                         itemvalue.go itemparams.go itemproperty.go requestoptions.go replybase.go
+                         opcerrors.go clienttext.go
+internal/soap/           envelope.go fault.go
+internal/subscription/   manager.go create.go poll.go suspects.go calls.go push.go refresh.go
+                         reduce.go reaper.go
+xmlda/                   value.go checked.go encodable.go convert.go quality.go errors.go qname.go
+                         property.go browsefilter.go serverstate.go doc.go
+backend/                 backend.go
+backend/backendtest/     backendtest.go rules.go restore.go order.go guard.go
+testdata/                requests/ responses/ faults/ golden/ schema/ literals.json
 ```
