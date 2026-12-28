@@ -122,6 +122,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"WriteKeepsTheItemsType", testWriteKeepsType, false},
 		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted, false},
 		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel, false},
+		{"BrowseElementsAreAsAsked", testBrowseElements, false},
 		{"BrowseHonorsMaxElementsReturned", testBrowseLimit, false},
 		{"GetPropertiesResultShape", testGetPropertiesResultShape, false},
 		{"GetPropertiesUnknownItemIsPerItem", testGetPropertiesUnknownItem, false},

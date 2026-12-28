@@ -412,3 +412,11 @@ func TestSuite_CatchesAnOutcomeThatCannotBeSent(t *testing.T) {
 		"write outcome with a value of nothing",
 	)
 }
+
+// TestSuite_CatchesWrongBrowseElements - the server passes them on as they are.
+func TestSuite_CatchesWrongBrowseElements(t *testing.T) {
+	catches(t,
+		"ignores the browse filter",
+		"element without a name",
+	)
+}

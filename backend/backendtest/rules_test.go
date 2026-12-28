@@ -289,6 +289,9 @@ func (b *flawed) Browse(ctx context.Context, req backend.BrowseRequest) (backend
 	default:
 		return backend.BrowseResult{}, nil
 	}
+	if req.Filter == xmlda.BrowseFilterBranch {
+		return backend.BrowseResult{}, nil // there are only items
+	}
 	var all []backend.BrowseElement
 	for _, name := range []string{"ok", "b", "c"} {
 		el := backend.BrowseElement{Name: name, Ref: &backend.ItemRef{ItemName: name}, IsItem: true}

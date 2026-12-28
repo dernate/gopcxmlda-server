@@ -556,3 +556,37 @@ func checkOutcome(t *testing.T, r backend.Result[backend.WriteOutcome]) {
 		}
 	}
 }
+
+// testBrowseElements checks that every element has a name, and that the filter
+// is obeyed: "item" asks for items only, "branch" for what has children
+// (§3.8.1, p.70).
+func testBrowseElements(t *testing.T, f Fixture) {
+	if f.Backend.Browser == nil {
+		t.Skip("Backend has no Browser")
+	}
+	levels := []backend.ItemRef{f.BrowseRoot}
+	if level, ok := levelOf(f, f.ReadableItem); ok && level != f.BrowseRoot {
+		levels = append(levels, level)
+	}
+	for _, level := range levels {
+		for _, filter := range []xmlda.BrowseFilter{xmlda.BrowseFilterAll, xmlda.BrowseFilterItem, xmlda.BrowseFilterBranch} {
+			res, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{Ref: level, Filter: filter})
+			if err != nil {
+				t.Fatalf("Browse of %+v with the filter %v: %v", level, filter, err)
+			}
+			for _, el := range res.Elements {
+				switch {
+				case el.Name == "":
+					t.Errorf("Browse of %+v returns an element without a Name (%+v)", level, el.Ref)
+				case filter == xmlda.BrowseFilterItem && !el.IsItem:
+					t.Errorf("Browse of %+v for items only returns %q, which is none", level, el.Name)
+				case filter == xmlda.BrowseFilterBranch && !el.HasChildren:
+					t.Errorf("Browse of %+v for branches only returns %q, which has no children", level, el.Name)
+				default:
+					continue
+				}
+				return
+			}
+		}
+	}
+}
