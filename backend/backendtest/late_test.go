@@ -162,3 +162,12 @@ func TestSuite_WaitsForASlowScan(t *testing.T) {
 	d.scan = 700 * time.Millisecond
 	accepts(t, "a push that scans slowly", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), true) })
 }
+
+// TestSuite_AcceptsAnItemWhoseTypeFollowsItsValue: it takes any type, and its
+// property dataType says which it has at present.
+func TestSuite_AcceptsAnItemWhoseTypeFollowsItsValue(t *testing.T) {
+	shortWaits(t)
+	d := newDev()
+	d.anyTyp = true
+	accepts(t, "a variant item", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), true) })
+}
