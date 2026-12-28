@@ -33,10 +33,10 @@ func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.Writ
 	return func(accepted []backend.WriteRequestItem) {
 		t.Helper()
 		done := false
-		// Also if a call does not return, which ends this.
+		// Also if a call does not return or panics, which ends this.
 		defer func() {
 			if !done {
-				t.Errorf("%+v was NOT restored, or that could not be checked: a call did not return. It had %s before "+
+				t.Errorf("%+v was NOT restored, or that could not be checked: a call did not return or panicked. It had %s before "+
 					"the Write; check it, and set it back by hand.", ref, show(had.Value))
 			}
 		}()
