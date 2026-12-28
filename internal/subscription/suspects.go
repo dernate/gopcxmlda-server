@@ -49,9 +49,10 @@ import (
 //	    it is good again after at most T plus the length of the outage so
 //	    far, while there are retries left. They are not without limit,
 //	    because each may stay stuck. If one item is dead or all are, they
-//	    last for 32000 T (11 days at 30 s); with 10 dead items among
-//	    healthy ones for 140 T, and with more for no longer than the
-//	    search. After that, only the return of a call helps.
+//	    last for at least 32000 T (11 days at 30 s), and up to four times
+//	    that in a small subscription; with 10 dead items among healthy ones
+//	    for 140 T, and with more for no longer than the search. After that,
+//	    only the return of a call helps.
 //	(f) At most maxCallsPerSubscription calls are inside the backend.
 //
 // What this does not give, with times as measured. For every backend:
