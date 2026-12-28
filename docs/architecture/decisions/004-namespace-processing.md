@@ -1,7 +1,7 @@
 # ADR-004: Namespace processing by URI everywhere; tolerant fault parsing, consistent fault emission
 
 ## Status
-Accepted
+Superseded by [ADR-014](014-namespace-processing.md)
 
 ## Context
 REQ-NS-002 requires namespace identity to be resolved by URI, never by prefix. Real captured traffic

@@ -5,8 +5,8 @@ Accepted. Supersedes ADR-006.
 
 ## Context
 ADR-006 kept one package, `xmlda`, for the values an application works with and for the structures of all
-requests and responses, because `server` needs both. So everything was public: of the 60 types of `xmlda`, an
-application needs 16. The other ones, and the packages `soap` and `subscription`, are details of how the
+requests and responses, because `server` needs both. So everything was public, although an application needs only a
+small part of `xmlda`. The other types, and the packages `soap` and `subscription`, are details of how the
 server does its work. With the first release each of them would become a promise, and every change to how a
 message is read or written a breaking one.
 
@@ -17,12 +17,15 @@ Public is what an application needs to implement a backend and to run a server:
 - `backend` and `backend/backendtest`: the contract, and tests for those who implement it.
 - `server`, and what its `Deps` take: `clock` (with `clock/clocktest`) and `telemetry`.
 
-Everything else is below `internal/`:
+The rest of the library is below `internal/` (the example program under `examples/` is neither):
 
 - `internal/wire`: the requests and responses of the 8 operations, and how values and qualities are read and
   written. A value is written as a `wire.ValueElement`; `xmlda.Value` has no methods for `encoding/xml`.
 - `internal/soap`, `internal/subscription`: as before, but not public.
-- `internal/lexical`, `internal/valuecheck`, `internal/quality`: what more than one of these packages needs.
+- `internal/lexical`, `internal/valuecheck`, `internal/quality`, `internal/element`, `internal/repeated`: what
+  more than one package needs.
+- `internal/capture`, `internal/schemacheck`, `internal/logtest`, `internal/layout`: for the tests of this
+  module (ADR-019).
 
 There is still no second set of structures that mirrors the first, which is what ADR-006 decided against:
 `server` works with the structures of `internal/wire`, and a backend never sees them.
