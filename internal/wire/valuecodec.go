@@ -975,9 +975,7 @@ func textInArray(tok xml.Token) error {
 // be nil: ArrayOfString is the only one here for which the schema of the
 // specification (Appendix A) has nillable="true".
 //
-// The element names their type. An xsi:type is redundant, and if it names
-// another type, even one derived from it, it is not known as what the client
-// meant the value.
+// The element names their type. For an xsi:type see elementType.
 func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, parse func(string) (T, error)) ([]T, error) {
 	var out []T
 	for {
@@ -1006,7 +1004,8 @@ func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, 
 				return nil, fmt.Errorf("array %s: unexpected child element %s, want %s", tn, xmlda.QName{Space: t.Name.Space, Local: t.Name.Local}, xmlda.QName{Space: xmlda.Namespace, Local: wantLocal})
 			}
 			nilled, nilErr := isNilled(t.Attr)
-			attrErr := errors.Join(nilErr, checkElementType(d, t.Attr, wantLocal))
+			typ, typeErr := elementType(d, t.Attr, wantLocal)
+			attrErr := errors.Join(nilErr, typeErr)
 			if nilled {
 				err := noContent(d, errNilContent)
 				if err == nil && wantLocal != string(xmlda.TypeString) {
@@ -1023,6 +1022,9 @@ func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, 
 			if err = errors.Join(attrErr, err); err != nil {
 				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
 			}
+			if text, err = typedText(typ, wantLocal, text); err != nil {
+				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
+			}
 			val, err := parse(text)
 			if err != nil {
 				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
@@ -1036,20 +1038,6 @@ func decodeScalarArray[T any](d *xml.Decoder, tn xmlda.QName, wantLocal string, 
 			}
 		}
 	}
-}
-
-// checkElementType checks the xsi:type of an element of a typed array, if it
-// has one.
-func checkElementType(d *xml.Decoder, attrs []xml.Attr, want string) error {
-	raw, ok := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "type"})
-	if !ok {
-		return nil
-	}
-	qn, err := resolveQNameIn(d, attrs, raw)
-	if err == nil && qn != (xmlda.QName{Space: xmlda.XSDNamespace, Local: want}) {
-		err = fmt.Errorf("it has the type %s", qn)
-	}
-	return err
 }
 
 // decodeAnyTypeArray reads child elements of an ArrayOfAnyType value,

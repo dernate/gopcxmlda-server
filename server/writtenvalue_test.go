@@ -131,7 +131,7 @@ func TestWrite_NothingIsLeftOutOfAValue(t *testing.T) {
 		for elem, literal := range arrays {
 			other := "string"
 			if elem == other {
-				other = "token"
+				other = "anyURI"
 			}
 			all = append(all, typed(arrayOf(elem), "<"+elem+` xsi:type="xsd:`+other+`">`+literal+"</"+elem+">"))
 		}
