@@ -60,7 +60,7 @@ those in the page footer of the PDF.
 | `GetStatus` | State, times, versions and locales of the server | `backend.StatusProvider` |
 | `Read` | Values of items, once | `backend.Reader` |
 | `Write` | Set values, with quality and timestamp; optionally read back | `backend.Writer` (optional) |
-| `Subscribe` | Register items for polled refresh | `backend.Reader`, optionally `backend.SubscriptionSource` and `backend.SamplingRateReviser` |
+| `Subscribe` | Register items for polled refresh | `backend.Reader`, optionally `backend.ChangeNotifier` and `backend.SamplingRateReviser` |
 | `SubscriptionPolledRefresh` | Fetch changes; long poll with `HoldTime` and `WaitTime` | - |
 | `SubscriptionCancel` | End a subscription | - |
 | `Browse` | One level of the address space; an empty level is a success | `backend.Browser` (optional) |
