@@ -13,9 +13,11 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// The schema requires ReturnValuesOnReply of Write (p.51) and Subscribe (p.56).
-// That a request without it is answered all the same, as if it were false, is a
-// decision of this library's owner, after p.21 on what a server may tolerate.
+// The schema requires ReturnValuesOnReply of Write (p.51) and Subscribe (p.56),
+// and p.21 names "missing required attributes" as what a SOAP fault "would
+// occur" for. That a request without it is answered all the same, as if it were
+// false, deviates from that by a decision of this library's owner; these tests
+// pin the deviation.
 
 func TestWrite_WithoutReturnValuesOnReply(t *testing.T) {
 	be, _, r := newRWBackend(t)
@@ -59,8 +61,9 @@ func TestSubscribe_WithoutReturnValuesOnReply(t *testing.T) {
 
 // TestItemWithoutItemName_ReachesTheBackend: §3.1.4 (p.30) calls ItemName a
 // "Required attribute", the schema beside it has it optional. An item without
-// one is not refused: the backend gets an empty name, and the ItemPath as
-// given, and says what that is.
+// one is not refused with a fault, as p.21 would have it for a missing required
+// attribute: by a decision of this library's owner the backend gets an empty
+// name, and the ItemPath as given, and says what that is.
 func TestItemWithoutItemName_ReachesTheBackend(t *testing.T) {
 	const item = `<Items ItemPath="P" ClientItemHandle="h"/>`
 	for name, body := range map[string]string{
