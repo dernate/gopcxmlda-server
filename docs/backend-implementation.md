@@ -78,7 +78,7 @@ ends, and answers the request; the call itself keeps running, because Go cannot 
 | --- | --- |
 | `Read`, `Write`, `Browse`, `GetProperties` for a request | after `Config.RequestTimeout` (30 s), and for `Read`, `Write` and `Subscribe` at an earlier `RequestDeadline` |
 | `GetStatus` for the `GetStatus` operation | after `Config.RequestTimeout`; the first call also at an earlier `RequestDeadline` |
-| `GetStatus` for the state check of other requests, kept for `StatusCacheTTL` | never: it has no deadline |
+| `GetStatus` for the state check of other requests, kept for `StatusCacheTTL` | never: it has no deadline. With a negative `StatusCacheTTL` each request calls it, with the context of that request |
 | `Read` for a polled subscription | after `Config.PollTimeout` (30 s) |
 | `WatchItems` | with the subscription |
 
@@ -237,8 +237,22 @@ returns. An item whose name a client left out arrives with an empty `ItemName`; 
 
 ## Writing
 
-`Value` is always a value, but can be nil (`Value.IsNil`): the client wants the item to have none. A backend
-that has no such state answers `E_BADTYPE`. The server converts nothing on the way in; a backend that
+Two rules of §3.4.1 (p.52) are the backend's to keep; `go doc ./backend WriteRequestItem` states them
+([ADR-023](architecture/decisions/023-writing-qualifiers.md)):
+
+- **Quality and timestamp, both or neither, per item.** If `Quality` or `Timestamp` is set, apply all that
+  are given together with the value, or reject the whole item with `E_NOTSUPPORTED`. An item that takes a
+  quality takes a timestamp, and both at once.
+- **A quality other than good replaces no value.** If `Quality` is set and `!Quality.IsGood()`, and the item
+  takes a quality, set the quality, and the timestamp if one is given, and leave the item's value as it was:
+  "the value should be some client specific default item value (typically 0 or a Null string), and will be
+  ignored by the server". Do not store `Value`, and do not check its type or range. The server passes it on as
+  the client sent it.
+
+A write that is refused changes nothing, and a write does not change the item's type.
+
+In every other write `Value` is what the item is to get. It is always a value, but can be nil (`Value.IsNil`):
+the client wants the item to have none. A backend that has no such state answers `E_BADTYPE`. The server converts nothing on the way in; a backend that
 accepts several types uses `Value.ConvertTo` for the item's type:
 
 ```go
@@ -254,10 +268,6 @@ default:
 ```
 
 `go doc ./xmlda Value.ConvertTo` lists which conversions exist. Its strings are the same for every locale.
-
-If `Quality` or `Timestamp` is set, write value, quality and timestamp **together or not at all**: apply all
-three, or reject the item with `E_NOTSUPPORTED`. A write that is refused changes nothing, and a write does
-not change the item's type.
 
 A `WriteOutcome` reports what was stored where it differs: `Clamped` for a value limited to the item's range,
 and `Value`, `Quality`, `Timestamp`. Point them at copies, never at the live state of an item. For a client
@@ -361,8 +371,9 @@ Package [`backend/backendtest`](../backend/backendtest/) checks an implementatio
 page that a test can check.
 
 > **The kit writes to your backend.** It writes to the item that `Fixture.WritableItem` names: the value of
-> `Fixture.WriteValue`, also with a quality and timestamp, and a value of the **wrong type**. After a check
-> that wrote, it writes back the previous value, and the quality as far as the backend lets it. It cannot
+> `Fixture.WriteValue`, also with a quality and timestamp, a quality that is **not good** next to another value,
+> and a value of the **wrong type**. After a check that wrote, it writes back the previous value, and the
+> quality and the timestamp as far as the backend lets it; a `NOTE` says what it could not restore. It cannot
 > restore everything, and nothing is restored if the test process is killed. Run it against a test instance,
 > or against items reserved for it, **never against setpoints of a live plant**. Give `WritableItem` a value
 > that can be written before the run.
@@ -394,7 +405,7 @@ that needs what the fixture does not describe is skipped.
 
 A backend that passed an earlier conformance kit of this library may fail this one.
 
-**Cost and limits.** About nine checks write to `WritableItem`, and each takes about a second to see that the
+**Cost and limits.** About eleven checks write to `WritableItem`, and each takes about a second to see that the
 item keeps the value written back, or 5 to 6 seconds if its value changes by itself. With several calls of
 `Run` or a slow device, a run can exceed the 10 minutes that `go test` allows by default, so give a longer
 `-timeout`. No call is waited for longer than 30 seconds (a `Read` of several items: one second more for

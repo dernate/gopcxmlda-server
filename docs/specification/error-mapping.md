@@ -95,14 +95,23 @@ Both are logged.
 
 Every fault has HTTP status 500
 ([limitations](../limitations.md#every-soap-fault-has-http-status-500)). The reply is in the SOAP version
-of the request.
+of the request, except for `VersionMismatch`.
 
 | | SOAP 1.1 | SOAP 1.2 |
 |---|---|---|
 | OPC or vendor code | `faultcode` is the code (`q0:E_FAIL`) | `Code/Value` is `Sender` or `Receiver`, the code is in `Code/Subcode/Value` |
 | Request that cannot be read | `faultcode` `Client` | `Code/Value` `Sender` |
 | Header block with `mustUnderstand` | `faultcode` `MustUnderstand` | `Code/Value` `MustUnderstand` |
+| Envelope of an unknown namespace | `faultcode` `VersionMismatch`, unless `Content-Type` is `application/soap+xml` | `Code/Value` `VersionMismatch`, if `Content-Type` is `application/soap+xml` |
 | Text | `faultstring` | `Reason/Text` with `xml:lang` |
+
+A request that cannot be read has a text that begins with `malformed request:` or
+`invalid <Operation> request:` and says what is wrong. Among the texts after `malformed request:` are these:
+
+- `a document type declaration (DOCTYPE) is not allowed in a SOAP message`
+- `a markup declaration (<!…>) is not allowed in a SOAP message`
+- `the Envelope has no Body in its namespace`
+- `the Envelope holds an element that is neither its Header nor its Body`
 
 In SOAP 1.2 the code is the sender's (`Sender`) for `E_ACCESS_DENIED`, `E_BADTYPE`,
 `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDHOLDTIME`, `E_INVALIDITEMID`,

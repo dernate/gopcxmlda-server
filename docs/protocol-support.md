@@ -24,6 +24,17 @@ All eight operations are implemented.
 Requests in SOAP 1.1 and 1.2 are accepted, told apart by the namespace of the envelope. The reply uses the
 same version.
 
+- Envelope: the namespace of SOAP 1.1 or of SOAP 1.2, or none, which is read as SOAP 1.1. Any other namespace
+  is a `VersionMismatch` fault, in the form that the `Content-Type` names and without an `Upgrade` header block
+  ([limitations](limitations.md#the-form-of-a-versionmismatch-fault)).
+- `Header` and `Body` are those in the namespace of the envelope. A request without such a `Body` is a fault.
+  Any other element in the envelope is a fault in SOAP 1.2; in SOAP 1.1 and without a namespace it is a fault
+  before the `Body`, and after it it is ignored, its `mustUnderstand` included.
+- A document type declaration (DOCTYPE) or another markup declaration is a fault. Comments, CDATA sections and
+  processing instructions are accepted.
+- These refusals are `Client` (SOAP 1.2: `Sender`) faults without an OPC code, apart from `VersionMismatch`
+  ([ADR-022](architecture/decisions/022-envelope-and-markup.md)).
+
 - Method: `POST`; others get 405. The preflight `OPTIONS` of an allowed web origin gets 204, and a request
   from another origin or for an unlisted host 403, whatever its method.
 - `Content-Type`: `text/xml`, `application/soap+xml`, `application/xml` or none; others get 415. The

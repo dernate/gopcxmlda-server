@@ -23,17 +23,35 @@ specification whenever possible, but none of them says that a request cannot be 
 
 - a body that is no well-formed XML, is empty, or nests elements deeper than `MaxElementDepth`;
 - XML in which the server finds no operation: no SOAP envelope, no body, or an empty one;
+- a document with a document type declaration or another markup declaration, and an envelope that holds
+  something other than it may (see [requests](#requests));
 - a request for a known operation that cannot be decoded, for example with a `RequestDeadline` that is no
   `dateTime`.
 
 The code is `Client` in SOAP 1.1 and `Sender` in SOAP 1.2, without a `Subcode`. The text begins with
 `malformed request:` or `invalid <Operation> request:` and says what is wrong. The HTTP status is 500. The
-reply has the SOAP version of the envelope, and SOAP 1.1 if there is none to see. A header block with
+reply has the SOAP version of the envelope, and SOAP 1.1 if there is none to see. An envelope of an unknown
+namespace is a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault) fault. A header block with
 `mustUnderstand` that the server does not know is a `MustUnderstand` fault, also without an OPC code. **What
 to do:** do not expect an OPC code in every fault; correct the request before sending it again.
 
 Other refusals are different: an operation that does not exist is `E_NOTSUPPORTED`, a request over another
 limit is `E_OUTOFMEMORY`, and 403, 405, 408 and 415 are plain HTTP errors without a SOAP fault.
+
+### The form of a `VersionMismatch` fault
+
+An `Envelope` whose namespace is neither that of SOAP 1.1 nor that of SOAP 1.2 is answered with a
+`VersionMismatch` fault, and nothing of it is processed. Such an envelope does not say which form the fault is
+to have: it is that of SOAP 1.2 for `Content-Type: application/soap+xml`, and that of SOAP 1.1 otherwise. The
+fault has no `Upgrade` header block.
+
+This departs from both versions of SOAP. SOAP 1.1 §4.1.2 says: "the application MUST respond with a SOAP
+VersionMismatch faultcode message (see section 4.4) using the SOAP
+"http://schemas.xmlsoap.org/soap/envelope/" namespace", so the SOAP 1.2 form is not what it asks for. SOAP 1.2
+Part 1 §5.4.7 says: "When a SOAP node generates a fault with a Value of Code set to "env:VersionMismatch", it
+SHOULD provide an Upgrade SOAP header block in the generated fault message."
+([ADR-022](architecture/decisions/022-envelope-and-markup.md)). **What to do:** send the envelope in the
+namespace of SOAP 1.1 or 1.2; a client does not get a list of the supported versions from the fault.
 
 ### A nil value is sent by leaving out `Value`
 
@@ -54,10 +72,12 @@ not written.
 ### A missing `ReturnValuesOnReply` is accepted
 
 The schema requires the attribute on `Write` and `Subscribe` (§3.4.1 p.51, §3.5.1 p.56). If it is missing,
-it counts as `false`. For a `Subscribe`, the first values then come with the first
+it counts as `false`. This departs from §2.6 (p.21), which says of a SOAP fault: "This would occur, for
+instance, in response to a badly formatted request (e.g., missing required attributes).". For a `Subscribe`, the first values then come with the first
 `SubscriptionPolledRefresh`.
 
-A missing `ItemName` is not refused either: the backend gets an empty name and answers for it. An `ItemPath`
+A missing `ItemName`, which §3.1.4 (p.30) calls a required attribute, is not refused either, in departure
+from the same sentence: the backend gets an empty name and answers for it. An `ItemPath`
 or `ReqType` that is present but blank on an item overrides the list's.
 
 ### `E_OUTOFMEMORY` also for one item, and for overload
@@ -124,6 +144,11 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 - **`xml.Unmarshal` into an `xmlda.Value` does not work**: it yields no value and no error, and `xml.Marshal`
   writes an empty element. Only the server reads and writes the message form.
 - **Writing a quality or a timestamp without a value** is `E_NOTSUPPORTED` (§3.4.1, p.52).
+- **The server passes a written value on whatever the quality.** That the value of a write is ignored if the
+  quality is not good (§3.4.1, p.52), and that an item takes a quality and a timestamp both or neither, is up
+  to the backend, by [its contract](backend-implementation.md#writing). The server still refuses a value that
+  is no literal of its type (`E_BADTYPE`), also next to such a quality. What the conformance kit cannot detect
+  of this is in `go doc ./backend/backendtest`.
 
 ## Result codes and names
 
@@ -154,6 +179,19 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 - A request with a character reference to a code point XML forbids, or that redefines the reserved prefixes
   or namespaces `xml` and `xmlns`, is refused as a whole.
 - A written value that declares a namespace prefix which is no XML name is `E_BADTYPE`.
+- **A document type declaration (DOCTYPE) is refused**, as is any other `<!` construct that is no comment and
+  no CDATA section, wherever it stands, inside a value too. The whole request is a fault and the backend is not
+  called (SOAP 1.1 §3; SOAP 1.2 Part 1 §5).
+- **Processing instructions are accepted and ignored.** SOAP 1.1 §3 and SOAP 1.2 Part 1 §5 say that a message
+  must not contain them; SOAP 1.2 says in addition that a receiver should answer one with a fault, which the
+  server does not do. An XML declaration anywhere but at the start is refused.
+- **`Header` and `Body` are those in the namespace of the `Envelope`.** A request without such a `Body` is
+  refused. Another element beside them is refused anywhere in SOAP 1.2; in SOAP 1.1 it is refused before the
+  `Body`, and after it, where SOAP 1.1 allows further elements, it is not read, its `mustUnderstand` included.
+- **An `Envelope` without a namespace is read as SOAP 1.1**, since there are clients that send one. Its
+  `Header` and `Body` have none either, and for elements beside them the rule of SOAP 1.1 holds.
+- Not enforced: that elements after the `Body` of a SOAP 1.1 envelope are namespace-qualified, and the order
+  of `Header` and `Body`.
 - **Not every breach of XML namespace well-formedness is refused**, for example an unused `xmlns:p=""`. This
   is planned for after the first public beta.
 - A `RequestDeadline` that passes while a request is processed gives the remaining items `E_TIMEDOUT` for
@@ -162,12 +200,15 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 ## Transport and operation
 
 - **HTTP only**, with a SOAP envelope; `server.Server` speaks HTTP/1.1 only. SOAP 1.1 and 1.2 are understood,
-  and the reply uses the version of the request. No WSDL is served.
+  and the reply uses the version of the request
+  ([except for an unknown one](#the-form-of-a-versionmismatch-fault)). No WSDL is served.
 - **A client that closes its sending side before it has the reply may get none, or `E_FAIL`.** `net/http`
   takes the end of the request stream for the end of the client and cancels the calls into the backend.
-- **Calls of `Read`, `Write`, `Browse` and `GetProperties` that are given up have no limit.** They go on
-  running if the backend ignores its context. **What to do:** honour the context, and bound access to the
-  device in the backend.
+- **Calls of `Read`, `Write`, `Browse`, `GetProperties` and of the `GetStatus` operation that are given up
+  have no limit.** They go on running if the backend ignores its context. The same holds for the `GetStatus` of
+  the state check: while `GetStatus` ignores its context and does not return, requests leave behind one more
+  call for each `BackendTimeout` ([server configuration](server-configuration.md#device-load)). **What to do:**
+  honour the context, and bound access to the device in the backend.
 - **`Browse` and `GetProperties` are optional**: without the interface the operation is a fault,
   `E_NOTSUPPORTED`. Without a `Writer` every write is `E_ACCESS_DENIED`.
 - **Continuation points** do not survive a restart and are not valid at another instance. A client starts the

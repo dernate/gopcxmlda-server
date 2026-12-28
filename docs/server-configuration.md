@@ -18,7 +18,8 @@ own.
 `server.Config{}` is a usable configuration: a field left at zero has its default. The specification sets no
 numeric limits; all of them are this library's. The column "Negative" of the tables says what a negative
 value does: "off" switches the limit off, "refused" means that `New` and `NewServer` return an error.
-`Config.WithDefaults()` returns the effective values.
+`Config.WithDefaults()` returns the effective values. A test
+([`server/defaults_test.go`](../server/defaults_test.go)) pins the defaults of these tables.
 
 ### Sizes of requests and replies
 
@@ -85,12 +86,24 @@ item. Without a `SamplingRateReviser` such items are read ten times a second.
 | `StatusCacheTTL` | 250 ms | no caching | How long a status is reused for the state check of other requests. `GetStatus` always asks |
 | `ContinuationPointTTL` | 10 min | no expiry | Lifetime of a `Browse` continuation point. None survives a restart |
 
-The server stops waiting for a call made for a request when the context of the call ends, and answers the
-request. `BackendTimeout` ends the wait earlier where it is shorter than that, and it is the only bound for
-the `GetStatus` of the state check, whose context has no deadline. With a negative `BackendTimeout`, the
-server waits for `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` made for a request until they
-return, whatever their context says. `Subscribe` and polls stop waiting with their context in every case; a
-`BackendTimeout` shorter than the context lowers their bound.
+The calls a request makes (`Read`, `Write`, `Browse`, `GetProperties`, `GetStatus`, and those of
+`Subscribe`) are given up after `BackendTimeout` or when the request's context ends, whichever comes first:
+after `RequestTimeout`, at its `RequestDeadline`, or when the client is gone. With the default it is
+therefore the request that ends the wait; only a value below `RequestTimeout` gives up sooner.
+`Subscribe`'s `GetProperties` for the ranges of deadbands is given up earlier still, after 2 seconds, or a
+quarter of the time the request has left if that is less. The reads of polling and `WatchItems` get
+`PollTimeout`, or `BackendTimeout` if that is less.
+
+The server state that operations other than `GetStatus` need is, while `StatusCacheTTL` is not negative,
+fetched apart from any request: `BackendTimeout` ends that fetch, and each request stops waiting for it when
+its own context ends. With a negative `StatusCacheTTL` there is no such fetch: every operation calls
+`GetStatus` for itself, like the calls above.
+
+With a negative `BackendTimeout`, the calls of `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus`
+are waited for until they return, whatever their context says, and so is the fetch of the state; `Subscribe`
+still gives its calls up with the request, and polling after `PollTimeout`. If `StatusCacheTTL` is negative
+as well, nothing bounds the `GetStatus` before an operation: one that does not return holds the request, and
+its `MaxConcurrentRequests` slot, for ever.
 
 ### Device load
 
@@ -102,9 +115,12 @@ A call that is given up keeps running, since Go cannot stop it.
 - Reads of subscriptions that go on after their context has ended come on top: up to 24 for one
   subscription, and altogether 4096 or 128 times `MaxConcurrentPolls`, whichever is more.
 - `Subscribe` can leave behind up to 1024 reads, 1024 calls for sampling rates and watches, and 128 for
-  engineering unit ranges. Abandoned calls of `Read`, `Write`, `Browse`, `GetProperties` and of the
-  `GetStatus` operation have no limit; with `StatusCacheTTL` above zero the state check has at most one
-  `GetStatus` under way.
+  engineering unit ranges.
+- Abandoned calls of `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` that requests leave behind
+  have no limit.
+- Nor have those of the fetch of the state: while `GetStatus` ignores its context and does not return,
+  requests leave behind one more call for each `BackendTimeout` (35 s by default). With a negative
+  `BackendTimeout` there is never more than one fetch.
 
 **No setting limits all calls to a device.** A backend for a device that takes one request at a time locks
 it itself, see [serial devices](backend-implementation.md#serial-devices).
