@@ -117,7 +117,7 @@ func TestValueCost_IsBoundedByTheReply(t *testing.T) {
 		fault   bool // or else no item has a value
 	}{
 		"string":     {value: xmlda.NewString(digits), fault: true},
-		"duration":   {value: xmlda.NewDuration("P" + digits + "Y"), fault: true},
+		"duration":   {value: xmlda.NewDuration("P" + digits + "1Y"), fault: true},
 		"decimal":    {value: xmlda.NewDecimalValue(xmlda.Decimal(digits)), fault: true},
 		"gYear":      {value: decodedValue(t, "xsd:gYear", digits), fault: true},
 		"hexBinary":  {value: decodedValue(t, "xsd:hexBinary", digits), fault: true},
@@ -228,12 +228,13 @@ func TestValueCost_PolledRefresh(t *testing.T) {
 // TestValueCost_CheckedOnce: the encoder does not check again what has been
 // checked for the reply.
 func TestValueCost_CheckedOnce(t *testing.T) {
-	digits := strings.Repeat("9", costSize)
+	// xmllint has to understand the replies, and has no large numbers.
+	digits := strings.Repeat("0", costSize)
 	for name, v := range map[string]xmlda.Value{
 		"string":        xmlda.NewString(digits),
 		"decimal":       xmlda.NewDecimalValue(xmlda.Decimal(digits)),
 		"duration":      xmlda.NewDuration("P" + digits + "Y"), // goes out as a string, with a ValueTypeQualifier
-		"gYear":         decodedValue(t, "xsd:gYear", digits),
+		"hexBinary":     decodedValue(t, "xsd:hexBinary", digits),
 		"array of any":  decodedValue(t, "opc:ArrayOfAnyType", `<opc:anyType xsi:type="xsd:token">`+digits+`</opc:anyType>`),
 		"array":         xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits})),
 		"with a prefix": decodedValue(t, "xsd:token", digits+"&lt;"),

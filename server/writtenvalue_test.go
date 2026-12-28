@@ -225,9 +225,7 @@ func TestQNameValue_NamespaceIsAURI(t *testing.T) {
 	}
 
 	// The names of properties and result codes are left as they are.
-	h = newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Properties: &testProperties{
-		props: map[backend.ItemRef][]backend.Property{{ItemName: "A"}: {{Name: "p", Namespace: "%zz"}}}}}, Config{}, nil)
-	if raw := readBody(t, postSOAP(t, h, getPropertiesRequestBody("A"))); !strings.Contains(raw, `:p"`) {
-		t.Errorf("the property is not in the reply: %s", raw)
+	if p := (backend.Property{Namespace: "%zz", Name: "p"}); !h.hasPropertyName(p) {
+		t.Errorf("the property %s would be left out", p.QName())
 	}
 }

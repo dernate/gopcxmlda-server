@@ -7,8 +7,9 @@
 //
 // It fails if a response is invalid for another reason than those listed in
 // known.go, if a test fails, if xmllint is missing or accepts a document
-// known to be invalid, and if one of the eight operations got no valid reply
-// at all. Among the tests are those of this package that compare the library's
+// known to be invalid, if a response is neither SOAP with a reply or a fault in
+// it nor of a kind listed in check.go, and if one of the eight operations got
+// no valid reply at all. Among the tests are those of this package that compare the library's
 // idea of a valid value with that of xmllint (literals_test.go).
 //
 // It is a command, not a test, because it has to run the tests of several

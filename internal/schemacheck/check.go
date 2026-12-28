@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"mime"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,15 +207,24 @@ func check(ctx context.Context, dir string, l *ledger) (*report, error) {
 
 	var docs []document
 	recordsOf := map[string][]capture.Record{}
+	variants := map[string]int{} // media types with which a document was sent
 	for _, key := range slices.Sorted(maps.Keys(byBody)) {
 		rs := byBody[key]
 		r := rs[0]
-		if !isSOAP(r.ContentType) {
-			add(rep.other, otherKind(r), len(rs))
-			continue
-		}
 		fail := func(kind, message string) {
 			rep.invalid = append(rep.invalid, failure{records: rs, kind: kind, message: message})
+		}
+		if !isSOAP(r.ContentType) {
+			kind := otherKind(r)
+			add(rep.other, kind, len(rs))
+			problem, err := unexpected(dir, kind, rs)
+			if err != nil {
+				return nil, err
+			}
+			if problem != "" {
+				fail(kind, problem)
+			}
+			continue
 		}
 		if r.Body == "" {
 			fail("no body", "a response of type "+r.ContentType+" without a body")
@@ -230,8 +240,19 @@ func check(ctx context.Context, dir string, l *ledger) (*report, error) {
 			fail(doc.soap+" "+doc.kind, "a "+doc.soap+" envelope sent as "+r.ContentType)
 			continue
 		}
-		docs = append(docs, doc)
-		recordsOf[doc.path] = rs
+		if !slices.Contains(append(replies(), "Fault"), doc.kind) {
+			// The schema has nothing against these: it declares the requests,
+			// too, and leaves open whether there is anything in the Body.
+			fail(doc.soap+" "+doc.kind, "the content of the Body is neither the response of an operation nor a Fault")
+			continue
+		}
+		// The same envelope can have been sent with two spellings of the media
+		// type. That is one document and one failure, of all who got it.
+		if recordsOf[doc.path] == nil {
+			docs = append(docs, doc)
+		}
+		recordsOf[doc.path] = append(recordsOf[doc.path], rs...)
+		variants[doc.path]++
 	}
 	verdicts, err := validate(ctx, docs)
 	if err != nil {
@@ -248,7 +269,7 @@ func check(ctx context.Context, dir string, l *ledger) (*report, error) {
 			}
 			continue
 		}
-		rep.soap[doc.soap+" "+doc.kind].valid++
+		rep.soap[doc.soap+" "+doc.kind].valid += variants[doc.path]
 	}
 	return rep, nil
 }
@@ -278,6 +299,46 @@ func otherKind(r capture.Record) string {
 	return fmt.Sprintf("%d %s", r.Status, mt)
 }
 
+// notSOAP are the kinds of responses that need not be SOAP, and whether that
+// can be the answer to a POST, by which SOAP requests come. A new kind has to
+// be entered here, so that no reply gets out of the validation unnoticed by
+// having the wrong media type, or none.
+var notSOAP = map[string]struct{ toPOST bool }{
+	"200 application/json":                 {}, // the health check, as is 503
+	"200 without a body (HEAD request)":    {},
+	"503 application/json":                 {},
+	"204 without a body (OPTIONS request)": {},             // CORS preflight
+	"403 text/plain":                       {toPOST: true}, // from another site
+	"405 text/plain":                       {toPOST: true}, // also by the health check
+	"408 text/plain":                       {toPOST: true},
+	"415 text/plain":                       {toPOST: true},
+}
+
+// unexpected returns what is wrong with a response of this kind, which is not
+// said to be SOAP, or "".
+func unexpected(dir, kind string, rs []capture.Record) (string, error) {
+	expected, ok := notSOAP[kind]
+	if !ok {
+		return "not a SOAP response, nor of another expected kind (notSOAP)", nil
+	}
+	for _, r := range rs {
+		if r.Method == http.MethodPost && !expected.toPOST {
+			return "not a SOAP response, but the answer to a POST", nil
+		}
+	}
+	if rs[0].Body == "" {
+		return "", nil
+	}
+	body, err := os.ReadFile(filepath.Join(dir, rs[0].Body))
+	if err != nil {
+		return "", err
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("<")) {
+		return "an XML document sent as " + rs[0].ContentType, nil
+	}
+	return "", nil
+}
+
 // examples is how many bytes of a request and a response are printed.
 const examples = 3000
 
@@ -289,7 +350,7 @@ func (r *report) print(out io.Writer) {
 		c := r.soap[k]
 		fmt.Fprintf(out, "   %-46s %9d %9d %9d\n", k, c.responses, c.distinct, c.valid)
 	}
-	fmt.Fprintf(out, "   not SOAP, only counted:\n")
+	fmt.Fprintf(out, "   not SOAP, of an expected kind unless listed as invalid:\n")
 	for _, k := range slices.Sorted(maps.Keys(r.other)) {
 		c := r.other[k]
 		fmt.Fprintf(out, "   %-46s %9d %9d\n", k, c.responses, c.distinct)

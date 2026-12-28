@@ -30,11 +30,12 @@ var known = []finding{
 	{
 		// The tests write or return values of a made-up vendor's type. The
 		// namespaces in the pattern are theirs, so that an undefined type in
-		// that of OPC XML-DA or XML Schema is not covered.
+		// that of OPC XML-DA or XML Schema is not covered. Nor is a type on any
+		// other element than those that have a value.
 		name: "vendor type",
 		reason: "\"Servers may support values of a type other than those specified above\" (§2.7.1, p.24). " +
 			"A value of a vendor's type is passed on as it is, and only the vendor's schema could say whether it is valid.",
-		message: regexp.MustCompile(`type': The QName value '\{(urn:(v|own|vendor)|n+)\}[A-Za-z]+' of the xsi:type attribute does not resolve to a type definition\.$`),
+		message: regexp.MustCompile(`: Element '\{http://opcfoundation\.org/webservices/XMLDA/1\.0/\}(Value|anyType)', attribute '\{http://www\.w3\.org/2001/XMLSchema-instance\}type': The QName value '\{(urn:(v|own|vendor)|n+)\}[A-Za-z]+' of the xsi:type attribute does not resolve to a type definition\.$`),
 		tests: []string{
 			"server.TestReqType_ItemsOwnType",
 			"server.TestTypesOfValues",
