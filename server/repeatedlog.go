@@ -96,7 +96,9 @@ func isPossibleCode(code xmlda.ErrorCode) bool {
 		}
 		return r
 	}, code.Local)
-	return xmlda.ValidText(code.Space) && code.Space != "http://www.w3.org/2000/xmlns/" &&
+	// The namespace of xml: is one that no other prefix may be bound to, as a
+	// fault does (Namespaces in XML 1.0 §3), and it defines no code.
+	return xmlda.ValidText(code.Space) && code.Space != "http://www.w3.org/2000/xmlns/" && code.Space != "http://www.w3.org/XML/1998/namespace" &&
 		xmlda.NewQNameValue(xmlda.QName{Local: sent}).CheckEncodable() == nil
 }
 

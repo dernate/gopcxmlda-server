@@ -91,6 +91,7 @@ func TestImpossibleCode_IsReplaced(t *testing.T) {
 		"control character in the namespace": {Space: "urn:bad\x01", Local: "E_V"},
 		"namespace that is not UTF-8":        {Space: "urn:K\xF6ln", Local: "E_V"},
 		"reserved namespace":                 {Space: "http://www.w3.org/2000/xmlns/", Local: "E_V"},
+		"namespace of the prefix xml":        {Space: "http://www.w3.org/XML/1998/namespace", Local: "E_V"},
 		"blank in the name":                  {Space: "urn:v", Local: "E_V V"},
 		"blank and control character":        {Space: "urn:v", Local: "E_V \x01"},
 		"no name":                            {Space: "urn:v"},
@@ -301,7 +302,13 @@ func TestCode_WithAReplacementCharacterInItsName(t *testing.T) {
 // TestImpossibleCode_InAFault: the same for a code that is for the whole
 // operation, from the backend or from Config.RequiresFault.
 func TestImpossibleCode_InAFault(t *testing.T) {
-	impossible := xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:bad\x01", Local: "E_V"}}
+	for _, space := range []string{"urn:bad\x01", "http://www.w3.org/2000/xmlns/", "http://www.w3.org/XML/1998/namespace"} {
+		testImpossibleFault(t, xmlda.ErrorCode{QName: xmlda.QName{Space: space, Local: "E_V"}})
+	}
+}
+
+func testImpossibleFault(t *testing.T, impossible xmlda.ErrorCode) {
+	t.Helper()
 	failing, failingLog := codeBackend{err: &backend.Error{Code: impossible}}.handler(t, Config{})
 	refusing, refusingLog := codeBackend{}.handler(t, Config{
 		RequiresFault: func(string, xmlda.ServerState) (bool, xmlda.ErrorCode) { return true, impossible }})
@@ -318,8 +325,8 @@ func TestImpossibleCode_InAFault(t *testing.T) {
 	} {
 		before := len(tt.log.Lines())
 		raw := readBody(t, postSOAP(t, tt.h, tt.request))
-		if strings.Contains(raw, "\uFFFD") || !strings.Contains(raw, ":E_FAIL<") {
-			t.Errorf("%s: want a fault with E_FAIL:\n%s", name, raw)
+		if strings.Contains(raw, "\uFFFD") || strings.Contains(raw, "E_V") || !strings.Contains(raw, ":E_FAIL<") {
+			t.Errorf("%s: want a fault with E_FAIL for %v:\n%s", name, impossible, raw)
 		}
 		if lines := strings.Join(tt.log.Lines()[before:], "\n"); !strings.Contains(lines, "field fault code ") {
 			t.Errorf("%s: not logged:\n%s", name, lines)
