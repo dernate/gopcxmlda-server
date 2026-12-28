@@ -534,6 +534,9 @@ func equalOrBothNaN[F float32 | float64](a, b F) bool {
 // (§3.1.5 p.32) has no row for good without a value. A client can tell it from a
 // value only by the missing element. If there is no value because something is
 // wrong, say so by the quality or a result code.
+// The conformance kit, package backend/backendtest, fails a backend that reads
+// a nil value of good quality, or of an uncertain one, for an item of its
+// fixture, or sends it in an event: those items are declared to have a value.
 //
 // A client may write a nil value, although the schema does not allow it
 // either: the backend gets it like any other, and it asks for the item to have
