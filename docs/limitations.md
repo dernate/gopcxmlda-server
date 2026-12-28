@@ -103,6 +103,15 @@ internally inconsistent. Full rationale for each is in `docs/specification/open-
   previous behavior: the revised rate is exactly what the client requested, which for a device with a fixed
   scan cycle is a promise the server cannot keep. There is no way for this library to detect that on the
   backend's behalf.
+- **`E_OUTOFMEMORY` is also used as the result code of an item.** §3.6.2 (p.65) lists it for faults only;
+  §2.6 (p.21) has it as an example of an item's error in an operation that succeeds as a whole. An item gets it
+  for a value that no reply has room for (`Config.MaxResponseBytes`), and for one that the server did not look at
+  because others that cannot be sent took too much work. A value within a few hundred bytes of
+  `MaxResponseBytes` (more with long error texts or other subscriptions in the reply) can get it although it
+  would just have fitted.
+- **A client that closes its sending side before it has the reply may get none, or `E_FAIL`.** `net/http`
+  takes the end of the request stream for the end of the client and cancels the request, and the calls into
+  the backend with it.
 - **SOAP Fault `QName` resolution is element-local, not whole-document** (OQ-13): a fault code's namespace
   prefix must be declared on the `<faultcode>`/`<Code>` element itself (matching the specification's own
   worked example) — a prefix declared only on a remote ancestor (e.g. the `Envelope` root) will not resolve.

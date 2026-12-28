@@ -354,13 +354,17 @@ func (c *pendingCall) hasReturned() bool {
 	return c.finished || !c.givenUp
 }
 
+// errGoexit describes a call that did not return and did not panic.
+var errGoexit = errors.New("the backend ended the goroutine it was called on (runtime.Goexit)")
+
 // callBackend runs call on its own goroutine and waits for it until ctx is
 // done, whether or not the backend respects ctx. The call must have been
 // admitted (beginCall).
 //
 // If the backend panics, so does callBackend, on the caller's goroutine. It
 // does so with a string that includes the stack of the panic itself, which
-// nobody could see otherwise, and which any logger can print.
+// nobody could see otherwise, and which any logger can print. Ending the
+// goroutine (runtime.Goexit) counts as a panic: the call has no result.
 func callBackend[T any](ctx context.Context, c *pendingCall, operation string, call func() (T, error)) (T, error) {
 	type result struct {
 		v        T
@@ -372,16 +376,20 @@ func callBackend[T any](ctx context.Context, c *pendingCall, operation string, c
 	done := make(chan result, 1)
 	go func() {
 		var r result
+		returned := false
 		defer func() { c.finish(operation, r.panicked) }()
 		defer func() {
 			if rec := recover(); rec != nil {
 				r = result{panicked: fmt.Sprintf("%v\n%s", rec, debug.Stack())}
+			} else if !returned {
+				r = result{panicked: fmt.Sprintf("%v\n%s", errGoexit, debug.Stack())}
 			}
 			done <- r // before finish, so that giveUp's "false" means it is there
 		}()
 		if r.err = ctx.Err(); r.err == nil {
 			r.v, r.err = call()
 		}
+		returned = true
 	}()
 
 	var r result

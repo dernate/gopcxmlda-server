@@ -217,8 +217,8 @@ func TestRoomForItems_HoldsNothing(t *testing.T) {
 	mem := &requestMemory{budget: &memoryBudget{limit: 1 << 20}}
 	w := &deadlineWriter{ResponseWriter: httptest.NewRecorder(), mem: mem}
 	text := func(xmlda.ErrorCode) string { return strings.Repeat("t", 200<<10) }
-	first := h.roomForItems(w, soap.Version11, wire.SubscriptionPolledRefreshResponse{}, text)
-	if again := h.roomForItems(w, soap.Version11, wire.SubscriptionPolledRefreshResponse{}, text); mem.held != 0 || again != first || first < 500<<10 {
+	first, _ := h.roomForItems(w, soap.Version11, wire.SubscriptionPolledRefreshResponse{}, text)
+	if again, _ := h.roomForItems(w, soap.Version11, wire.SubscriptionPolledRefreshResponse{}, text); mem.held != 0 || again != first || first < 500<<10 {
 		t.Errorf("room for %d bytes, then for %d, with %d held", first, again, mem.held)
 	}
 }

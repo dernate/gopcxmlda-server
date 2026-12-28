@@ -42,6 +42,7 @@ func init() {
 	valuecheck.Check = func(value any) error { return value.(*Value).checkOnce() }
 	valuecheck.Size = func(value any) (sent, content int64) { return value.(*Value).size() }
 	valuecheck.SharedContent = func(value any) any { return value.(*Value).sharedContent() }
+	valuecheck.ElementsOf = func(value any) any { return value.(*Value).array.first() }
 	valuecheck.SetRaw = func(value, raw any) {
 		r := raw.(RawValue)
 		*value.(*Value) = Value{kind: KindUnknown, typeName: r.TypeName, raw: r}

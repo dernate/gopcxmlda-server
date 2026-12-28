@@ -37,7 +37,8 @@ var (
 // Those items get E_OUTOFMEMORY, and the others are answered as usual:
 // "individual items may encounter critical or non-critical exceptions even when
 // an operation as a whole succeeds", and E_OUTOFMEMORY is the example of the
-// code for a critical one (§2.6, p.21).
+// code for a critical one (§2.6, p.21). In a SubscriptionPolledRefresh their
+// changes wait for the next one, see Handler.refreshResponse.
 //
 // Every operation that returns values has one: Read, Write, Subscribe,
 // SubscriptionPolledRefresh, Browse and GetProperties. It belongs to the
@@ -55,6 +56,9 @@ type replyValues struct {
 	// exhausted says that no more must be read of what is not in the reply. It
 	// does not change during an item.
 	exhausted bool
+	// skipped is set when a value is not looked at for that reason. Who wants to
+	// know it of an item has to reset it before.
+	skipped bool
 }
 
 // newReplyValues also has encodeResponse stop when ctx ends by its deadline.
@@ -86,7 +90,8 @@ func timedOut(ctx context.Context) bool {
 func (r *replyValues) next() error {
 	if !r.exhausted && r.unsent > r.limit {
 		r.exhausted = true
-		r.h.log.Warn("values that cannot be sent take too much work; the rest of the items get E_OUTOFMEMORY instead of a value",
+		r.h.log.Warn("values that cannot be sent take too much work; the rest of the items get E_OUTOFMEMORY instead of a value, "+
+			"or wait for the next refresh",
 			"limit", "Config.MaxResponseBytes", "value", r.limit)
 	}
 	switch {
@@ -102,6 +107,7 @@ func (r *replyValues) next() error {
 // is xmlda.Value.CheckEncodable's or errNotLookedAt.
 func (r *replyValues) check(v *xmlda.Value) error {
 	if r.exhausted {
+		r.skipped = true
 		return errNotLookedAt
 	}
 	sent, content := valuecheck.Size(v)
@@ -133,6 +139,7 @@ func (r *replyValues) mayConvert(v *xmlda.Value, typ xmlda.QName) bool {
 		return true
 	}
 	if r.exhausted {
+		r.skipped = true
 		return false
 	}
 	_, content := valuecheck.Size(v)

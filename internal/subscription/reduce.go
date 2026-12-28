@@ -5,14 +5,14 @@ import (
 	"container/heap"
 	"slices"
 
+	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 // Reduce makes r smaller for a reply that has no room for all of it: the
-// entries it keeps take at most room, as measured by size, or are the last
-// one of each item, which is never left out. It reports false, leaving r as
-// it is, if there is nothing to leave out, or if nothing would be left. It is
-// for use by the function passed to PolledRefreshFunc only.
+// entries it keeps take at most room, as measured by size. It reports false if
+// it has changed nothing. It is for use by the function passed to
+// PolledRefreshFunc only.
 //
 // This is what the specification provides for changes that cannot all be
 // kept "due to resource limitations" (§3.6.2 p. 65): the most recent change
@@ -25,31 +25,42 @@ import (
 // others, so whatever fits into its part loses nothing, however large the
 // rest is.
 //
-// Items whose value the client was not given when it subscribed, and has not
-// got since, are different. All of them have something to report at once, and
-// no client asked for that much in one reply. What does not fit waits for the
-// next refresh. It is not lost, and is no overflow, but for one case below.
+// An item of which not even the most recent change fits next to those of the
+// others waits: all it has to report is kept for the next refresh. So do items
+// whose value the client was not given when it subscribed, and has not got
+// since. That is not lost, and is no overflow.
 //
 // What waits goes first: one entry, the oldest, of each such item, those that
 // have waited longest before the others. Only then come the changes of the rest,
 // and an item that gets no room for any then waits as well, instead of keeping
 // others waiting. So one of n items gets an entry in one of the next n replies
 // that are delivered, whatever the others do: every reply has at least the
-// first in line that can be delivered, who goes to the end, and nobody gets in
-// ahead.
+// first in line, who goes to the end, and nobody gets in ahead.
 //
-// An entry that takes more than all of the room cannot be delivered. Once its
-// item has a newer one, it is left out for good like any other that there are no
-// resources for, which the next entry of the item that is sent says. As long as
-// it is the item's only one, the others go ahead of it. If there is nothing else
-// that fits, it is what is left in r, and the caller must answer with a fault.
+// An entry that takes more than all of the room, and more than Alone, can never
+// be delivered:
 //
-// That is for items that wait. Where none does, the last entry of each is never
-// left out, and one that takes more than all of the room keeps those of the
-// others from the client until the item has another.
+//   - If its item has a newer one, it is left out for good, like any other that
+//     there are no resources for, which the next entry of the item says.
+//   - If not, the client gets E_OUTOFMEMORY for the item instead of the value
+//     ("an operation as a whole succeeds", §2.6 p. 21). It has been told then, and
+//     the value does not wait. The item goes on with its next change.
+//
+// A ReturnAllItems refresh has to have all items, so that none can wait. One
+// whose value has no room says E_OUTOFMEMORY as well, and unless the value can
+// never be delivered, it is reported again by the next refresh, like after a
+// Postpone. Those that have waited longest get their values first.
+//
+// Room 0 is for a caller whose estimate was wrong: nothing is known about the
+// size of an entry then. What is kept is the first in line, or the most recent
+// change of each item if none waits, or for ReturnAllItems all items without values.
+// With less than 0 it is a single entry, except for ReturnAllItems.
+//
+// The caller can still have too much only if not even an entry without a value
+// fits, or for ReturnAllItems not all of them.
 func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) bool {
 	items := make([][]*portion, len(r.Subscriptions)) // in their order
-	var waiting []*portion
+	var waiting, others []*portion
 	for i, s := range r.Subscriptions {
 		for first := 0; first < len(s.Items); {
 			end := first + 1
@@ -60,6 +71,8 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 			items[i] = append(items[i], it)
 			if it.waits() {
 				waiting = append(waiting, it)
+			} else {
+				others = append(others, it)
 			}
 			first = end
 		}
@@ -67,48 +80,57 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 	slices.SortStableFunc(waiting, func(a, b *portion) int {
 		return cmp.Compare(a.entries[0].waitsSince, b.entries[0].waitsSince)
 	})
+	f := fitting{size: size, whole: r.Whole(room), left: room, textRoom: r.TextRoom}
 	served := false
 	inLine := waiting // not all of them had their turn
-	for whole := room; len(inLine) > 0; inLine = inLine[1:] {
+	for ; len(inLine) > 0; inLine = inLine[1:] {
 		it := inLine[0]
-		n := size(it.entries[0])
-		// Without any room at all, nothing is known about this entry.
-		for n > whole && whole > 0 && len(it.entries) > 1 {
-			it.entries = it.entries[1:]
-			it.purged++
-			markOverflow(it.entries)
-			n = size(it.entries[0])
+		n := f.oldest(it)
+		if n > f.whole {
+			continue // not even without its value
 		}
-		if n > whole {
-			continue
-		}
-		if n > room {
+		if n > f.left && !served {
+			n = f.left // it fits if it is the only one
+		} else if n > f.left {
 			break
 		}
-		room -= n
+		f.left -= n
 		it.kept = 1
 		served = true
+	}
+
+	if r.all {
+		f.allItems(others)
+		served = true
+	} else {
+		latest := room == 0 && len(waiting) == 0
+		for _, it := range others {
+			if n := f.newest(it); n <= f.left || latest {
+				f.left -= n
+				it.kept, it.total = 1, n
+				served = true
+			}
+		}
+	}
+	for i := 0; i < len(others) && !served && f.whole > 0; i++ {
+		if it := others[i]; f.oldest(it) <= f.whole { // as if it had waited already
+			it.kept, it.first, served = 1, true, true
+		}
+	}
+	if !served { // nothing fits, and the caller will see that
+		if line := append(waiting[:len(waiting):len(waiting)], others...); len(line) > 0 {
+			line[0].kept = 1
+		}
 	}
 
 	var subs portions
 	for i := range items {
 		sub := &portion{}
 		for _, it := range items[i] {
-			if it.waits() {
+			if it.waits() || it.kept == 0 {
 				continue
 			}
-			newest := []RefreshItemResult{it.entries[len(it.entries)-1]}
-			if len(it.entries) > 1 {
-				markOverflow(newest) // for the room that the mark takes
-			}
-			n := size(newest[0])
-			if n > room && len(waiting) > 0 {
-				continue
-			}
-			room -= n
-			served = true
-			it.kept, it.total = 1, n
-			sub.total += n
+			sub.total += it.total
 			if len(it.entries) > 1 {
 				sub.parts = append(sub.parts, it)
 			}
@@ -131,12 +153,22 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 			heap.Pop(&sub.parts)
 			continue
 		}
-		n := size(it.entries[len(it.entries)-1-it.kept])
-		if n > room {
+		at := len(it.entries) - 1 - it.kept
+		n := size(it.entries[at])
+		if f.never(n) {
+			// Those before it may still fit.
+			n = -size(it.entries[at+1])
+			it.entries = slices.Delete(slices.Clone(it.entries), at, at+1)
+			it.purged++
+			markLoss(it.entries[at:])
+			f.left -= n + size(it.entries[at])
+			continue
+		}
+		if n > f.left {
 			heap.Pop(&sub.parts)
 			continue
 		}
-		room -= n
+		f.left -= n
 		it.kept++
 		it.total += n
 		heap.Fix(&sub.parts, 0)
@@ -148,16 +180,12 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 		for _, it := range waiting {
 			for ; it.kept < len(it.entries); it.kept++ {
 				n := size(it.entries[it.kept])
-				if n > room {
+				if n > f.left {
 					break
 				}
-				room -= n
+				f.left -= n
 			}
 		}
-	}
-
-	if !served && len(waiting) > 0 {
-		waiting[0].kept = 1
 	}
 
 	type outcome struct {
@@ -178,8 +206,8 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 				later = true
 			default:
 				sent = it.entries[left:]
-				markOverflow(sent)
-				o.purged = left
+				markLoss(sent)
+				o.purged += left
 			}
 			o.marked = slices.ContainsFunc(sent, isMarked)
 			kept = append(kept, sent...)
@@ -205,7 +233,163 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 		r.DataBufferOverflow = slices.ContainsFunc(r.sending, func(si sendingItem) bool { return si.lost() && !si.lostLater() })
 		r.Subscriptions = slices.DeleteFunc(r.Subscriptions, func(s RefreshSubscriptionResult) bool { return len(s.Items) == 0 })
 	}
-	return purged > 0 || later
+	if r.all {
+		r.Postpone(nil)
+	}
+	return purged > 0 || later || f.changed
+}
+
+// Whole returns the most that an entry can take in a reply that has room for all
+// the items together, and 0 if room is, for which that is not known.
+func (r *RefreshResult) Whole(room int64) int64 {
+	if room <= 0 {
+		return 0
+	}
+	return max(room, r.Alone)
+}
+
+// fitting finds out for Reduce what of an item can be in a reply.
+type fitting struct {
+	size func(RefreshItemResult) int64
+	// whole is the most that an entry can take, and 0 if that is not known.
+	whole int64
+	left  int64 // of the room
+	// textRoom is what the first entry without a value takes in addition.
+	textRoom int64
+	changed  bool // an entry has been changed
+}
+
+func (f *fitting) reserveText() {
+	f.left -= f.textRoom
+	f.textRoom = 0
+}
+
+// never reports whether an entry that takes n does not fit into any reply.
+func (f *fitting) never(n int64) bool { return n > f.whole && f.whole > 0 }
+
+// oldest returns the size of the oldest entry of it that a reply can have.
+func (f *fitting) oldest(it *portion) int64 {
+	n := f.size(it.entries[0])
+	for f.never(n) && len(it.entries) > 1 {
+		it.entries = it.entries[1:]
+		it.purged++
+		markLoss(it.entries)
+		n = f.size(it.entries[0])
+	}
+	if f.never(n) {
+		return f.shorten(&it.entries[0], n)
+	}
+	return n
+}
+
+// newest returns the size of the newest entry of it, with the mark that it needs
+// if the others are left out.
+func (f *fitting) newest(it *portion) int64 {
+	last := &it.entries[len(it.entries)-1]
+	marked := func() int64 {
+		e := []RefreshItemResult{*last}
+		if len(it.entries) > 1 {
+			markOverflow(e)
+		}
+		return f.size(e[0])
+	}
+	n := marked()
+	if f.never(n) {
+		if n = f.shorten(last, n); last.HaveSample {
+			n = marked()
+		}
+	}
+	return n
+}
+
+// shorten takes from e, which takes n, what makes it too large for any reply: the
+// text, or else the value. It returns the size of what is left.
+func (f *fitting) shorten(e *RefreshItemResult, n int64) int64 {
+	short := *e
+	short.DiagnosticInfo = ""
+	tries := []RefreshItemResult{short}
+	if e.HaveSample {
+		tries = append(tries, withoutValue(*e, valueTooLarge), withoutValue(*e, ""))
+	}
+	for _, t := range tries {
+		if m := f.size(t); m <= f.whole {
+			if t.TooLarge = e.HaveSample && !t.HaveSample; t.TooLarge {
+				f.reserveText()
+			}
+			*e, f.changed = t, true
+			return m
+		}
+	}
+	return n
+}
+
+// allItems gives each of items its newest entry, as every reply to a
+// ReturnAllItems refresh has them, if need be without the value. If there is no
+// room for that either, the caller finds out.
+func (f *fitting) allItems(items []*portion) {
+	order := slices.SortedStableFunc(slices.Values(items), func(a, b *portion) int {
+		return compareInLine(&a.entries[len(a.entries)-1], &b.entries[len(b.entries)-1])
+	})
+	total := int64(0)
+	for _, it := range items {
+		it.kept = 1
+	}
+	for _, it := range order {
+		if f.whole > 0 {
+			it.total = f.newest(it)
+			total += it.total
+		}
+	}
+	if total <= f.left && f.whole > 0 {
+		f.left -= total
+		return
+	}
+	// Not all values fit next to each other.
+	f.reserveText()
+	least := make([]RefreshItemResult, len(order))
+	for i, it := range order {
+		last := it.entries[len(it.entries)-1]
+		least[i] = last
+		if least[i].DiagnosticInfo = ""; last.HaveSample {
+			least[i] = withoutValue(last, "")
+			least[i].owed = true
+		}
+		if f.whole > 0 {
+			f.left -= f.size(least[i])
+		}
+	}
+	for i, it := range order {
+		if f.whole > 0 {
+			n := f.size(least[i])
+			if more := it.total - n; more <= f.left {
+				f.left -= more
+				continue
+			}
+			it.total = n
+		}
+		it.entries[len(it.entries)-1], f.changed = least[i], true
+	}
+}
+
+// valueTooLarge is the DiagnosticInfo of an item whose value no reply can have.
+const valueTooLarge = "the value is too large for a reply of this server and is not sent; the next change of the item is reported as usual"
+
+// withoutValue returns e as the entry of an item of which the client does not get
+// the value.
+func withoutValue(e RefreshItemResult, text string) RefreshItemResult {
+	e.Sample, e.HaveSample = backend.ItemSample{}, false
+	e.ResultID, e.DiagnosticInfo = xmlda.ErrOutOfMemory, text
+	return e
+}
+
+// markLoss marks entries, which follow one that is left out for good. If a later
+// one is marked already, that is for another loss.
+func markLoss(entries []RefreshItemResult) {
+	if entries[0].ResultID.IsZero() {
+		entries[0].ResultID = xmlda.SuccessDataQueueOverflow
+		return
+	}
+	markOverflow(entries)
 }
 
 // markOverflow marks one of an item's entries with S_DATAQUEUEOVERFLOW: the
@@ -233,11 +417,12 @@ type portion struct {
 	entries []RefreshItemResult
 	kept    int
 	purged  int
+	first   bool // it goes first although it did not wait before
 	parts   portions
 }
 
 // waits reports whether p is an item with entries that go first.
-func (p *portion) waits() bool { return p.entries[0].waitsSince != 0 }
+func (p *portion) waits() bool { return p.first || p.entries[0].waitsSince != 0 }
 
 // portions is a heap.Interface with the smallest portion on top.
 type portions []*portion

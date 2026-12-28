@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -120,23 +119,79 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 // connectionLog passes on what net/http reports about connections, which
 // would go to standard error. Failed TLS handshakes are limited: every port
 // scan and every health check that only connects causes one. They are told
-// apart by the reason, so that these do not hide a certificate that clients
-// do not accept.
+// apart by the reason (handshakeReason).
 type connectionLog struct{ h *Handler }
-
-// addresses finds the parts of net/http's messages that differ from one
-// connection to the next.
-var addresses = regexp.MustCompile(`\S*:\d+`)
 
 func (l connectionLog) Write(p []byte) (int, error) {
 	const msg = "net/http reports a problem with a connection"
 	text := strings.TrimSpace(string(p))
-	if strings.Contains(text, "TLS handshake error") {
-		l.h.logItemProblem(l.h.log.Warn, "TLS handshake", addresses.ReplaceAllString(text, ""), msg, "problem", text)
-	} else {
+	rest, ok := strings.CutPrefix(text, "http: TLS handshake error from ")
+	if !ok {
 		l.h.log.Warn(msg, "problem", text)
+		return len(p), nil
 	}
+	_, reason, _ := strings.Cut(rest, ": ") // the address has a colon, but no space
+	kind, subject := handshakeReason(reason)
+	l.h.logItemProblem(l.h.log.Warn, kind, subject, msg, "problem", text)
 	return len(p), nil
+}
+
+const (
+	noiseOfClients    = "TLS handshake"
+	certificateServer = "TLS handshake, certificate of the server"
+	certificateClient = "TLS handshake, certificate of a client"
+	otherHandshake    = "TLS handshake, other"
+)
+
+// handshakeReasons are the beginnings of reasons for a failed handshake, of
+// which the first that fits counts.
+var handshakeReasons = []struct{ start, kind string }{
+	{"EOF", noiseOfClients},
+	{"read ", noiseOfClients},
+	{"write ", noiseOfClients},
+	{"tls: first record does not look like a TLS handshake", noiseOfClients},
+	{"tls: client requested unsupported application protocols", noiseOfClients},
+	{"tls: client offered only unsupported versions", noiseOfClients},
+	{"tls: no cipher suite supported by both client and server", noiseOfClients},
+	{"tls: failed to verify certificate: x509: certificate signed by unknown authority", certificateClient},
+	{"tls: failed to verify certificate: x509: certificate has expired or is not yet valid", certificateClient},
+	{"tls: failed to verify certificate", certificateClient},
+	{"tls: failed to parse client certificate", certificateClient},
+	{"tls: invalid signature by the client certificate", certificateClient},
+	{"tls: client certificate", certificateClient},
+	{"tls: client sent certificate", certificateClient},
+	{"tls: client didn't provide a certificate", certificateClient},
+	{"tls: ", otherHandshake},
+	{"", otherHandshake}, // such as an error of a callback in TLSConfig
+}
+
+// handshakeReason returns what a reason counts as in the log: a kind and a
+// subject of repeated.Events. Those about a certificate are kinds by
+// themselves, so that nothing else a client can cause hides that clients do not
+// accept the server's, or that theirs is not accepted.
+//
+// Clients can make up much of a reason, such as the protocols they offer or the
+// names in their certificate. So only its beginning counts, up to where that is
+// fixed, and neither result ever has any text but that of this function or an
+// alert's name in crypto/tls.
+func handshakeReason(reason string) (kind, subject string) {
+	// Such a reason is an alert that the client has sent, which is a number. TLS
+	// has ten about certificates.
+	if alert, ok := strings.CutPrefix(reason, "remote error: tls: "); ok {
+		switch {
+		case strings.HasPrefix(alert, "alert("): // it has no name
+			return noiseOfClients, "remote error: tls: alert"
+		case strings.Contains(alert, "certificate"):
+			return certificateServer, reason
+		}
+		return noiseOfClients, reason
+	}
+	for _, r := range handshakeReasons {
+		if strings.HasPrefix(reason, r.start) {
+			return r.kind, r.start
+		}
+	}
+	return otherHandshake, ""
 }
 
 // sendBuffer is the size of each connection's send buffer, in bytes.

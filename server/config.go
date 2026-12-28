@@ -83,10 +83,10 @@ type Config struct {
 	// not once for each use: of the Writes of 4 MiB that were tried, with
 	// 900 items or an array of 20,000 values of a type whose namespace fills
 	// the rest, each took 0.5 to 0.9 seconds. A Subscribe does go through
-	// the namespace of a ReqType once for each item that has one: 4 MiB took
-	// 1 second with 900 items, and 14 with 20,000, which the default limits
-	// on items do not allow. What the backend does with it is another
-	// matter. What a subscription keeps of its request can reach
+	// the ReqType of an item if the one before has a different one: with
+	// 20,000 items, which the default limits do not allow, and types that
+	// take turns, that can be 14 seconds. What the backend does with it is
+	// another matter. What a subscription keeps of its request can reach
 	// MaxRequestBodyBytes for each of MaxConcurrentSubscriptions.
 	MaxIdentifierLength int
 	// MaxResponseBytes bounds the size of an encoded response, enforced
@@ -103,9 +103,10 @@ type Config struct {
 	// it is to return do, it is answered without them. A
 	// SubscriptionPolledRefresh over the limit is first reduced by leaving out
 	// the oldest changes, down to the latest value of each item, with
-	// DataBufferOverflow set; if it is answered with the fault even so, no
-	// buffered change is lost. A single change over the limit makes that
-	// happen at every refresh until its item changes again. Zero applies the
+	// DataBufferOverflow set. What does not fit even so comes with the next
+	// refresh, and a value over the limit on its own is replaced by the result
+	// code E_OUTOFMEMORY for its item, once. The fault is left for a limit too
+	// small for the items without their values, and loses no change. Zero applies the
 	// built-in default (32 MiB); a negative value explicitly requests no
 	// limit, which New accepts only if MaxBufferedBytes is negative too:
 	// every response counts towards that.
@@ -203,7 +204,9 @@ type Config struct {
 	// With this set, the call runs on its own goroutine and the handler
 	// stops waiting when the timeout elapses. The abandoned goroutine
 	// still runs — Go cannot cancel it — but it no longer holds the
-	// request, so the server stays answerable. Zero applies the built-in
+	// request, so the server stays answerable. How many such
+	// goroutines there can be, MaxConcurrentPolls says: those of Read,
+	// Write, Browse and GetProperties have no limit. Zero applies the built-in
 	// default (RequestTimeout plus a small grace); a negative value
 	// restores the previous cooperative-only behavior. A client's
 	// RequestDeadline ends the waiting in the same way, and with a negative
@@ -611,7 +614,10 @@ func (c Config) validate() error {
 	}
 
 	d := c.WithDefaults()
-	if polls, requests := d.MaxConcurrentPolledRefresh, d.MaxConcurrentRequests; polls > 0 && requests > 0 && polls >= requests {
+	if polls, requests := d.MaxConcurrentPolledRefresh, d.MaxConcurrentRequests; polls > 0 && c.MaxConcurrentPolledRefresh == 0 && requests == 1 {
+		add("Config.MaxConcurrentRequests is 1, which leaves no slot for other operations while a long poll waits; " +
+			"raise it, or set Config.MaxConcurrentPolledRefresh to a negative value if long polls may take the only one")
+	} else if polls > 0 && requests > 0 && polls >= requests {
 		add("Config.MaxConcurrentPolledRefresh (%d) leaves other operations nothing of Config.MaxConcurrentRequests (%d); "+
 			"raise the latter, or set the former to a negative value if long polls may take every slot", polls, requests)
 	}

@@ -95,6 +95,9 @@ type CreateItemResult struct {
 	// RequestOptions.ReturnDiagnosticInfo on Subscribe exactly as it does
 	// on Read and Write.
 	DiagnosticInfo string
+
+	item  *itemState // nil if there is none
+	first update     // its value, or what its read returned instead
 }
 
 // CreateResult is the outcome of Create. Handle is "" iff no item was
@@ -138,6 +141,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 		for i := range results {
 			results[i].ResultID = backend.ErrorCodeFor(errResultCount)
 		}
+	} else {
+		// The results are used after more calls into the backend, which can
+		// take long. Everywhere else they are copied or used at once.
+		results = slices.Clone(results)
 	}
 
 	pingRate := req.SubscriptionPingRate
@@ -183,7 +190,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 			DiagnosticInfo:      res.DiagnosticInfo,
 		}
 		if usable {
-			items = append(items, &itemState{
+			itemResult.item = &itemState{
 				ref:                 it.Ref,
 				clientItemHandle:    it.ClientItemHandle,
 				revisedSamplingRate: rate,
@@ -199,7 +206,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				// answers the Subscribe and says nothing about the value.
 				lastResultID:       res.ResultID,
 				lastDiagnosticInfo: res.DiagnosticInfo,
-			})
+			}
+			itemResult.first = update{sample: res.Value, haveSample: true, resultID: res.ResultID, diagnosticInfo: res.DiagnosticInfo}
+			items = append(items, itemResult.item)
 			if req.ReturnValuesOnReply {
 				itemResult.Sample = res.Value
 				itemResult.HaveSample = true
@@ -298,6 +307,17 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 
 	out.Handle = s.handle
 	return out, nil
+}
+
+// Owe has the next refresh report the values of items, which are from a
+// CreateResult of a request with ReturnValuesOnReply, but were left out of the
+// reply. It is for use before the client gets the handle.
+func (m *Manager) Owe(items []CreateItemResult) {
+	for _, r := range items {
+		if r.item != nil {
+			r.item.oweFirst(r.first, m.waits.Add(1), m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics)
+		}
+	}
 }
 
 // Cancel cancels the subscription identified by handle, freeing its
