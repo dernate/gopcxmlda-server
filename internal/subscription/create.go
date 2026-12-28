@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -375,9 +376,10 @@ func (m *Manager) reviseSamplingRates(ctx context.Context, items []CreateItemReq
 	if !ok {
 		return nil
 	}
+	forBackend := slices.Clone(reqs) // which may change them; reqs is needed again
 	rates, err := createCall(ctx, m, newCallKey("ReviseSamplingRates", items), m.optionalGate,
 		func(ctx context.Context) ([]time.Duration, error) {
-			return reviser.ReviseSamplingRates(ctx, reqs)
+			return reviser.ReviseSamplingRates(ctx, forBackend)
 		})
 	if err != nil {
 		m.log.Warn("subscription: ReviseSamplingRates failed, honoring the requested rates",

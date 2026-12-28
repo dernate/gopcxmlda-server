@@ -318,6 +318,28 @@ func TestCreate_BackendRevisesSamplingRate(t *testing.T) {
 	}
 }
 
+// changingReviser changes the requests it gets, and has no opinion.
+type changingReviser struct{ *fakeReader }
+
+func (changingReviser) ReviseSamplingRates(_ context.Context, reqs []backend.RateRequest) ([]time.Duration, error) {
+	n := len(reqs)
+	for i := range reqs {
+		reqs[i].RequestedSamplingRate = time.Hour
+	}
+	return make([]time.Duration, n), nil
+}
+
+// TestGrantedRates_DoNotDependOnTheBackendsList: the requested rates are needed
+// again once the backend has answered, or has not in time and goes on.
+func TestGrantedRates_DoNotDependOnTheBackendsList(t *testing.T) {
+	m := NewManager(backend.Backend{Reader: changingReviser{newFakeReader()}}, clocktest.New(testEpoch), nil, nil, Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	items := []CreateItemRequest{{Ref: backend.ItemRef{ItemName: "A"}, RequestedSamplingRate: time.Second}}
+	if got := m.negotiateSamplingRates(t.Context(), items); got[0].granted != time.Second || got[0].unsupported {
+		t.Errorf("got %+v, want the second that was asked for", got[0])
+	}
+}
+
 // TestCreate_RateUnchangedReportsNoCondition pins that a backend agreeing
 // with the requested rate produces no result code at all — S_UNSUPPORTED
 // RATE on every item would make the code meaningless.
