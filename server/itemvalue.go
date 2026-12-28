@@ -287,9 +287,13 @@ type backendPanic struct {
 	stack []byte
 }
 
+// errGoexit is what is logged as the panic of a call that did not return and
+// did not panic.
+var errGoexit = errors.New("the backend ended the goroutine it was called on (runtime.Goexit)")
+
 // callBounded runs call and stops waiting for it once ctx is done or
 // timeout elapses, whichever comes first. A timeout of zero or less waits
-// indefinitely (the previous, purely cooperative behavior).
+// for call alone (the previous, purely cooperative behavior).
 //
 // This exists because a context deadline is a request to stop, not a
 // mechanism that stops anything. A backend that reaches a device through
@@ -305,10 +309,11 @@ type backendPanic struct {
 // so nothing is retained beyond the call itself. If it panics by then, there
 // is no caller left to raise the panic at; latePanic is called instead, on
 // that goroutine.
+//
+// A call that ends its goroutine (runtime.Goexit, which testing.T.Fatal uses)
+// has not answered either. It is treated as a panic: there are no results, and
+// the zero values must not pass for some.
 func callBounded[T any](ctx context.Context, timeout time.Duration, call func() (T, error), latePanic func(backendPanic)) (T, error) {
-	if timeout <= 0 {
-		return call()
-	}
 	type result struct {
 		v        T
 		err      error
@@ -324,9 +329,12 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, call func() 
 		// exactly what it was: a recovered panic, logged with its stack,
 		// counted, and answered with a fault.
 		var r result
+		returned := false
 		defer func() {
 			if rec := recover(); rec != nil {
 				r = result{panicked: &backendPanic{value: rec, stack: debug.Stack()}}
+			} else if !returned {
+				r = result{panicked: &backendPanic{value: errGoexit, stack: debug.Stack()}}
 			}
 			done <- r
 			if !settled.CompareAndSwap(false, true) && r.panicked != nil {
@@ -334,10 +342,16 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, call func() 
 			}
 		}()
 		r.v, r.err = call()
+		returned = true
 	}()
 
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	var ctxDone <-chan struct{}
+	var expired <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		ctxDone, expired = ctx.Done(), timer.C
+	}
 	var gaveUp error
 	select {
 	case r := <-done:
@@ -345,9 +359,9 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, call func() 
 			panic(*r.panicked)
 		}
 		return r.v, r.err
-	case <-ctx.Done():
+	case <-ctxDone:
 		gaveUp = ctx.Err()
-	case <-timer.C:
+	case <-expired:
 		gaveUp = fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout)
 	}
 	if !settled.CompareAndSwap(false, true) {

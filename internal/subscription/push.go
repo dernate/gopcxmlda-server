@@ -62,26 +62,32 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 	// it, and Manager.Wait must still know about it. call covers only the
 	// time inside WatchItems.
 	tracked := m.goTracked(func() {
-		res := watchResult{err: errWatchPanicked}
-		func() {
-			defer call.finish("", "") // a panic has been logged by then
-			// WatchItems is third-party backend code on a bare goroutine —
-			// no net/http per-request recover exists here, so an
-			// unrecovered panic would take the whole process down.
-			defer m.recoverBackgroundPanic("WatchItems")
-			res.ch, res.err = cn.WatchItems(watchCtx, watchItems)
-		}()
-		select {
-		case resCh <- res:
-		case <-watchCtx.Done():
-			// Nobody is waiting any more. The backend may already be
-			// sending, and a send nobody receives would block it: take
-			// everything until it closes the channel, as watchCtx tells it
-			// to, or until the subscription ends.
-			if res.err == nil {
-				discardEvents(s.ctx, res.ch)
+		res := watchResult{err: errGoexit}
+		// Deferred, so that it is done also if WatchItems ends the goroutine.
+		defer func() {
+			select {
+			case resCh <- res:
+			case <-watchCtx.Done():
+				// Nobody is waiting any more. The backend may already be
+				// sending, and a send nobody receives would block it: take
+				// everything until it closes the channel, as watchCtx tells
+				// it to, or until the subscription ends.
+				if res.err == nil {
+					discardEvents(s.ctx, res.ch)
+				}
 			}
-		}
+		}()
+		defer call.finish("", "") // a panic has been logged by then
+		// WatchItems is third-party backend code on a bare goroutine — no
+		// net/http per-request recover exists here, so an unrecovered panic
+		// would take the whole process down.
+		defer func() {
+			if rec := recover(); rec != nil {
+				m.reportPanic("WatchItems", rec)
+				res.err = errWatchPanicked
+			}
+		}()
+		res.ch, res.err = cn.WatchItems(watchCtx, watchItems)
 	})
 	if !tracked { // shutting down
 		stopWatch()
