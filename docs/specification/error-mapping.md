@@ -43,7 +43,7 @@ are missing from the table of §3.1.9.
 | `E_INVALIDITEMID` (`ErrInvalidItemID`) | never | item | Write |
 | `E_INVALIDITEMNAME` (`ErrInvalidItemName`) | An `ItemName` longer than `Config.MaxIdentifierLength` | item; fault for Browse | Read, Write, Subscribe, Browse, GetProperties |
 | `E_INVALIDITEMPATH` (`ErrInvalidItemPath`) | An `ItemPath` longer than `Config.MaxIdentifierLength` | item; fault for Browse | Read, Write, Subscribe, Browse, GetProperties |
-| `E_INVALIDPID` (`ErrInvalidPID`) | A property name that the server cannot take | property | GetProperties |
+| `E_INVALIDPID` (`ErrInvalidPID`) | A property that was asked for and that the backend did not return | property | GetProperties, Browse |
 | `E_NOSUBSCRIPTION` (`ErrNoSubscription`) | A refresh without any valid handle | fault; in `Errors` if only some handles are invalid | SubscriptionPolledRefresh |
 | `E_NOTSUPPORTED` (`ErrNotSupported`) | An unknown operation; `Browse` or `GetProperties` without that backend interface; a write of quality or timestamp without a value | fault; item for the write | Write |
 | `E_OUTOFMEMORY` (`ErrOutOfMemory`) | A configured limit or overload, see below | fault; also item and property | all, as a fault |
