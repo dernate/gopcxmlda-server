@@ -101,7 +101,7 @@ var protocolNamespaces = map[string]bool{
 	xmlda.XSDNamespace:     true,
 	XSINamespace:           true,
 	xmlNamespace:           true,
-	lexical.XMLNSNamespace: true, // refused where it is used
+	lexical.XMLNSNamespace: true, // refused by checkReservedNames
 	"http://schemas.xmlsoap.org/soap/envelope/": true,
 	"http://schemas.xmlsoap.org/soap/encoding/": true,
 	"http://www.w3.org/2003/05/soap-envelope":   true,
@@ -300,6 +300,9 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			if !ok {
 				continue
 			}
+			if err := checkReservedNames(prefix, a.Value); err != nil {
+				return nil, head, err
+			}
 			b := prefixBinding{offset: d.InputOffset(), uri: a.Value, bound: true, noURI: isLongNoURI(a.Value)}
 			inScope[prefix] = append(inScope[prefix], b)
 			table.bindings[prefix] = append(table.bindings[prefix], b)
@@ -314,6 +317,24 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 		return nil, head, errors.New("xmlda: the document has no root element")
 	}
 	return table, head, nil
+}
+
+// checkReservedNames returns an error if a declaration of prefix, "" for the
+// default namespace, as uri redefines a reserved name (Namespaces in XML 1.0 §3,
+// "Reserved Prefixes and Namespace Names"): xml stands for its namespace, which it
+// may be declared as, and no other prefix for that; xmlns must not be declared, and
+// nothing as its namespace. encoding/xml does not mind. Such a document is not
+// namespace-well-formed. What its names mean is not defined, those that do not
+// have the prefix included, so it is refused as a whole.
+func checkReservedNames(prefix, uri string) error {
+	if prefix != "xmlns" && uri != lexical.XMLNSNamespace && (prefix == "xml") == (uri == xmlNamespace) {
+		return nil
+	}
+	name := "the default namespace"
+	if prefix != "" {
+		name = fmt.Sprintf("the prefix %q", lexical.Shortened(prefix))
+	}
+	return fmt.Errorf("xmlda: %s must not be declared as %q", name, lexical.Shortened(uri))
 }
 
 // checkUniqueAttrs refuses a start tag that has two attributes of the same

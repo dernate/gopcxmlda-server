@@ -26,11 +26,11 @@ import (
 // checkDeclaration reports whether a document may declare prefix, "" for
 // the default namespace, as uri (Namespaces in XML 1.0 §3 and §5).
 func checkDeclaration(prefix, uri string) error {
-	switch {
-	case prefix == "xmlns", uri == lexical.XMLNSNamespace, (prefix == "xml") != (uri == xmlNamespace):
-		return fmt.Errorf("xmlda: prefix %q must not be bound to %q", prefix, uri)
-	case prefix != "" && uri == "":
-		return fmt.Errorf("xmlda: prefix %q is bound to the empty namespace", prefix)
+	if err := checkReservedNames(prefix, uri); err != nil {
+		return err
+	}
+	if prefix != "" && uri == "" {
+		return fmt.Errorf("xmlda: prefix %q is bound to the empty namespace", lexical.Shortened(prefix))
 	}
 	return nil
 }
