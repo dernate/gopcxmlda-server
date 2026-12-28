@@ -46,7 +46,7 @@ func sendersFault(f *soap.Fault) *soap.Fault {
 // (faultWriter) — so backend implementation details never reach a client
 // (docs/specification/error-mapping.md).
 func (h *Handler) backendErrorFault(opName string, err error) *soap.Fault {
-	code, _ := h.sendableCode("fault code", opName, backend.ErrorCodeFor(err))
+	code := h.sendableFaultCode(opName, backend.ErrorCodeFor(err))
 	return fault(code, xmlda.StandardErrorText(code))
 }
 

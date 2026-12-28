@@ -84,7 +84,8 @@ const (
 // TestImpossibleCode_IsReplaced: a result code that is no qualified name, or has
 // a namespace XML cannot contain, used to be sent with U+FFFD in it, which made
 // the reply one that a strict parser or a validating client refuses, with all of
-// its items.
+// its items. An error is E_FAIL instead. A success has a value and leaves the
+// item written or subscribed, so there the code is left out and all else stays.
 func TestImpossibleCode_IsReplaced(t *testing.T) {
 	for name, code := range map[string]xmlda.QName{
 		"control character in the namespace": {Space: "urn:bad\x01", Local: "E_V"},
@@ -94,6 +95,7 @@ func TestImpossibleCode_IsReplaced(t *testing.T) {
 		"blank and control character":        {Space: "urn:v", Local: "E_V \x01"},
 		"no name":                            {Space: "urn:v"},
 		"success":                            {Space: "urn:bad\x01", Local: "S_V"},
+		"success with a blank":               {Space: "urn:v", Local: "S_V V"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			success := strings.HasPrefix(code.Local, "S_")
@@ -122,6 +124,15 @@ func TestImpossibleCode_IsReplaced(t *testing.T) {
 					t.Errorf("%s: the other item: %+v", op, good)
 				}
 				bad := itemByHandle(t, all, "bad")
+				if success {
+					if !bad.ResultID.IsZero() || bad.Value == nil || !bad.Value.Equal(xmlda.NewInt32(7)) || bad.Quality == nil || !bad.Quality.IsGood() || deref(bad.DiagnosticInfo) == "" {
+						t.Errorf("%s: %+v, want the value without the code, and the reason", op, bad)
+					}
+					if len(errs) != 0 {
+						t.Errorf("%s: Errors = %+v, want none", op, errs)
+					}
+					return
+				}
 				if bad.ResultID != xmlda.ErrFail || bad.Value != nil || bad.Quality == nil || !bad.Quality.IsBad() || deref(bad.DiagnosticInfo) == "" {
 					t.Errorf("%s: %+v, want E_FAIL without a value and the reason", op, bad)
 				}
@@ -153,20 +164,28 @@ func TestImpossibleCode_IsReplaced(t *testing.T) {
 			// Without values on the reply only the item with a code is in it.
 			var plain soap.Envelope[wire.SubscribeResponse]
 			decode(post("Subscribe", "", codeItems), &plain)
-			if got := plain.Body.Content.RItemList.Items; len(got) != 1 || got[0].ItemValue.ResultID != xmlda.ErrFail || got[0].ItemValue.Quality == nil || !got[0].ItemValue.Quality.IsBad() {
+			if got := plain.Body.Content.RItemList.Items; success {
+				if len(got) != 0 || len(plain.Body.Content.Errors) != 0 || plain.Body.Content.ServerSubHandle == "" {
+					t.Errorf("Subscribe without values: %+v, want a subscription and nothing about its items", plain.Body.Content)
+				}
+			} else if len(got) != 1 || got[0].ItemValue.ResultID != xmlda.ErrFail || got[0].ItemValue.Quality == nil || !got[0].ItemValue.Quality.IsBad() {
 				t.Errorf("Subscribe without values: %+v", got)
 			}
 
 			var props soap.Envelope[wire.GetPropertiesResponse]
 			decode(post("GetProperties", allProperties, codeItemIDs), &props)
 			lists := props.Body.Content.PropertyLists
-			if lists[1].ResultID != xmlda.ErrFail {
+			wantCode := xmlda.ErrFail
+			if success {
+				wantCode = xmlda.ErrorCode{}
+			}
+			if lists[1].ResultID != wantCode || success && len(lists[1].Properties) != 2 {
 				t.Errorf("GetProperties: %+v for the item with the code", lists[1])
 			}
 			property := func(op string, got []wire.ItemProperty) {
 				t.Helper()
-				if len(got) != 2 || !got[0].ResultID.IsZero() || got[0].Value == nil || got[1].ResultID != xmlda.ErrFail || got[1].Value != nil {
-					t.Errorf("%s: properties %+v, want the value of the first and E_FAIL for the second", op, got)
+				if len(got) != 2 || !got[0].ResultID.IsZero() || got[0].Value == nil || got[1].ResultID != wantCode || (got[1].Value != nil) != success {
+					t.Errorf("%s: properties %+v, want the value of the first and the code %v for the second", op, got, wantCode)
 				}
 			}
 			property("GetProperties", lists[0].Properties)
@@ -177,12 +196,8 @@ func TestImpossibleCode_IsReplaced(t *testing.T) {
 			var write soap.Envelope[wire.WriteResponse]
 			decode(post("Write", "", writtenItems), &write)
 			// Whether an item was written is what the client has to know.
-			want := xmlda.ErrFail
-			if success {
-				want = xmlda.ErrorCode{}
-			}
-			if got := itemByHandle(t, write.Body.Content.RItemList.Items, "bad"); got.ResultID != want || deref(got.DiagnosticInfo) == "" {
-				t.Errorf("Write: %+v, want the code %v and the reason", got, want)
+			if got := itemByHandle(t, write.Body.Content.RItemList.Items, "bad"); got.ResultID != wantCode || deref(got.DiagnosticInfo) == "" {
+				t.Errorf("Write: %+v, want the code %v and the reason", got, wantCode)
 			}
 			for _, field := range []string{"item ResultID", "property ResultID"} {
 				if lines := strings.Join(log.Lines(), "\n"); !strings.Contains(lines, "field "+field+" ") {
@@ -200,14 +215,74 @@ func TestImpossibleCode_ReadBackLeavesTheWriteASuccess(t *testing.T) {
 		h, log := codeBackend{read: xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:bad\x01", Local: local}}}.handler(t, Config{})
 		resp := decodeResponse[wire.WriteResponse](t, postSOAP(t, h, opElement("Write", `ReturnValuesOnReply="true"`, writtenItems)))
 		got := itemByHandle(t, resp.RItemList.Items, "bad")
-		if !got.ResultID.IsZero() || got.Value != nil || deref(got.DiagnosticInfo) == "" || len(resp.Errors) != 0 {
-			t.Errorf("%s: %+v, Errors %v; want a success without a value, and the reason", local, got, resp.Errors)
+		if !got.ResultID.IsZero() || (got.Value != nil) != (local == "S_V") || deref(got.DiagnosticInfo) == "" || len(resp.Errors) != 0 {
+			t.Errorf("%s: %+v, Errors %v; want a success, with the value unless reading it failed, and the reason", local, got, resp.Errors)
 		}
 		if good := itemByHandle(t, resp.RItemList.Items, "good"); !good.ResultID.IsZero() || good.Value == nil {
 			t.Errorf("%s: the other item: %+v", local, good)
 		}
 		if lines := strings.Join(log.Lines(), "\n"); !strings.Contains(lines, "field item ResultID ") {
 			t.Errorf("%s: not logged:\n%s", local, lines)
+		}
+	}
+}
+
+// TestImpossibleCode_OfTheOnlyItem: "If all items are rejected", there is no
+// subscription and no handle (§3.5.2, p.60). So with a handle none may look
+// rejected.
+func TestImpossibleCode_OfTheOnlyItem(t *testing.T) {
+	const list = `<ItemList><Items ItemName="bad"/></ItemList>`
+	h, _ := codeBackend{read: xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:bad\x01", Local: "S_V"}}}.handler(t, Config{})
+	for _, attr := range []string{`ReturnValuesOnReply="true"`, ""} {
+		resp := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", attr, list)))
+		if resp.ServerSubHandle == "" || len(resp.Errors) != 0 || len(resp.RItemList.Items) > 0 && resp.RItemList.Items[0].ItemValue.Quality.IsBad() {
+			t.Errorf("%q: %+v", attr, resp)
+		}
+	}
+}
+
+// eventBackend is a codeBackend that reports changes by itself.
+type eventBackend struct {
+	codeBackend
+	events chan backend.ChangeEvent
+}
+
+func (b eventBackend) WatchItems(context.Context, []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	return b.events, nil
+}
+
+// TestImpossibleCode_InAChangeEvent: the same for what a backend pushes.
+func TestImpossibleCode_InAChangeEvent(t *testing.T) {
+	impossible := func(local string) xmlda.ErrorCode {
+		return xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:bad\x01", Local: local}}
+	}
+	for name, tc := range map[string]struct {
+		event backend.ChangeEvent
+		code  xmlda.ErrorCode
+	}{
+		"success":      {backend.ChangeEvent{ResultID: impossible("S_V")}, xmlda.ErrorCode{}},
+		"error":        {backend.ChangeEvent{ResultID: impossible("E_V")}, xmlda.ErrFail},
+		"broken watch": {backend.ChangeEvent{Err: &backend.Error{Code: impossible("E_V")}}, xmlda.ErrFail},
+	} {
+		be, _, _ := newMinimalBackend()
+		b := eventBackend{events: make(chan backend.ChangeEvent)}
+		be.Reader = b
+		h := newTestHandler(t, be, Config{}, clock.Real{})
+		sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`, `<ItemList><Items ItemName="A" ClientItemHandle="A"/></ItemList>`)))
+		tc.event.Ref = backend.ItemRef{ItemName: "A"}
+		tc.event.Sample = backend.ItemSample{Value: xmlda.NewInt32(8), Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}
+		b.events <- tc.event
+		b.events <- backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "none"}} // accepted once the first one is done
+		resp := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, opElement("SubscriptionPolledRefresh", "",
+			`<Options ReturnDiagnosticInfo="true"/><ServerSubHandles>`+sub.ServerSubHandle+`</ServerSubHandles>`)))
+		if len(resp.RItemList) != 1 || len(resp.RItemList[0].Items) != 1 {
+			t.Errorf("%s: %+v, want one change", name, resp)
+			continue
+		}
+		got := resp.RItemList[0].Items[0]
+		if got.ResultID != tc.code || deref(got.DiagnosticInfo) == "" ||
+			tc.code.IsZero() != (got.Value != nil && got.Value.Equal(xmlda.NewInt32(8)) && got.Quality.IsGood()) {
+			t.Errorf("%s: %+v, want the code %v and the reason, and the value if there is none", name, got, tc.code)
 		}
 	}
 }

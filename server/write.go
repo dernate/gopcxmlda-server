@@ -246,17 +246,15 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 }
 
 // withSendableCode returns the result of a write with a code that a reply can
-// carry. If the code said that the item was written, it is none, because E_FAIL
-// would make the client write the item again.
+// carry.
 func (h *Handler) withSendableCode(ref backend.ItemRef, res backend.Result[backend.WriteOutcome]) backend.Result[backend.WriteOutcome] {
 	code, replaced := h.sendableCode("item ResultID", ref.ItemName, res.ResultID)
 	if !replaced {
 		return res
 	}
 	res.DiagnosticInfo = joinDiagnostics(impossibleCode, res.DiagnosticInfo)
-	if hasUsableValue(res.ResultID) {
+	if code.IsZero() {
 		res.DiagnosticInfo = joinDiagnostics("the item was written", res.DiagnosticInfo)
-		code = xmlda.ErrorCode{}
 	}
 	res.ResultID = code
 	return res

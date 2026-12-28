@@ -19,7 +19,8 @@ type writtenValue struct {
 	// the write takes precedence over, or E_WRITEONLY, which replaces that
 	// result.
 	code xmlda.ErrorCode
-	// problem says why there is no value although there should be one.
+	// problem says why there is no value although there should be one, or what
+	// else the client does not get.
 	problem string
 }
 
@@ -97,9 +98,13 @@ func (h *Handler) readBack(ctx context.Context, reqs []backend.ReadRequestItem) 
 	failed := 0
 	var first xmlda.ErrorCode
 	for i, res := range checkedResults(h, "Write", results, len(reqs)) {
-		res.ResultID, _ = h.sendableCode("item ResultID", reqs[i].Ref.ItemName, res.ResultID)
+		code, replaced := h.sendableCode("item ResultID", reqs[i].Ref.ItemName, res.ResultID)
+		res.ResultID = code
 		if hasUsableValue(res.ResultID) {
 			values[i] = writtenValue{sample: res.Value, have: true, code: res.ResultID}
+			if replaced {
+				values[i].problem = impossibleCode
+			}
 			continue
 		}
 		if res.ResultID == xmlda.ErrWriteOnly {

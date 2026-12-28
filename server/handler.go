@@ -223,7 +223,7 @@ func (h *Handler) requiresFault(op string, state xmlda.ServerState) (bool, xmlda
 	if h.cfg.RequiresFault != nil {
 		refuse, code := h.cfg.RequiresFault(op, state)
 		if refuse {
-			code, _ = h.sendableCode("fault code", op, code)
+			code = h.sendableFaultCode(op, code)
 		}
 		return refuse, code
 	}

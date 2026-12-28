@@ -373,6 +373,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 		}
 		iv := values.buildItemValue(refs[i], itemRes.ClientItemHandle, sample, haveSample, resultID,
 			itemRes.DiagnosticInfo, req.Options)
+		if !keepValueless && iv.ResultID.IsZero() {
+			continue // it was a success code that cannot be sent
+		}
 		if !haveSample && iv.ResultID.IsSuccess() {
 			// The entry has no value because none was asked for, not
 			// because the item has none: an S_ code leaves it healthy
