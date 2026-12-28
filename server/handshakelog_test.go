@@ -105,7 +105,7 @@ func TestConnectionLog_Reasons(t *testing.T) {
 		func(i int) string {
 			return fmt.Sprintf("tls: client requested unsupported application protocols ([%q])", fmt.Sprint("a ] \" certificate remote error ", strings.Repeat("c", i)))
 		},
-		func(i int) string { return fmt.Sprintf("remote error: tls: alert(%d)", i) },
+		func(i int) string { return fmt.Sprintf("remote error: tls: alert(%d)", 200+i) }, // those have no name
 		func(i int) string {
 			return fmt.Sprintf("tls: handshake message of length %d bytes exceeds maximum of 65536 bytes", i)
 		},
@@ -131,10 +131,12 @@ func TestConnectionLog_Reasons(t *testing.T) {
 		report("remote error: tls: " + alert)
 	}
 	// Neither does the application's own callback, whose errors may name what the
-	// client asked for.
+	// client asked for, also at the beginning.
 	entries := 0
 	for i := range 40 {
 		entries += report("no such host remote error: tls: certificate " + strings.Repeat("g", i+1))
+		entries += report("remote error: tls: certificate " + strings.Repeat("g", i+1) + ": no such host")
+		entries += report("remote error: tls: bad certificate: no such host " + strings.Repeat("g", i+1))
 	}
 	if entries != 1 {
 		t.Errorf("%d entries about errors of the application, want 1", entries)
@@ -203,6 +205,51 @@ func TestServer_ClientsHideNoConfigurationProblem(t *testing.T) {
 				waitFor(t, "an entry about "+tc.want, eventually, func() bool { return logged(tc.want) })
 			})
 		}
+	}
+}
+
+// TestServer_ServerNameIsNoAlert: a callback's error may begin with the name that
+// the client asks for, which can look like an alert about a certificate. It
+// must not take the entries of those.
+func TestServer_ServerNameIsNoAlert(t *testing.T) {
+	cert, _ := testCertificate(t)
+	logger := &recordingLogger{}
+	srv, err := NewServer("unused", Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, Logger: logger}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.TLSConfig = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if hello.ServerName != "known" {
+			return nil, fmt.Errorf("%s: no certificate", hello.ServerName)
+		}
+		return &cert, nil
+	}}
+	addr, _ := serve(t, srv)
+	entries := func(what string) (n int) {
+		for _, line := range logger.Lines() {
+			if strings.Contains(line, "TLS handshake error") && strings.Contains(line, what) {
+				n++
+			}
+		}
+		return n
+	}
+	for i := range 40 {
+		name := "remote error: tls: certificate " + strings.Repeat("a", i+1)
+		if i%2 == 0 {
+			name = "remote error: tls: alert(" + strings.Repeat("a", i+1)
+		}
+		if c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, ServerName: name}); err == nil { //nolint:gosec // the server refuses
+			_ = c.Close()
+			t.Fatal("the name was accepted")
+		}
+	}
+	if c, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: x509.NewCertPool(), ServerName: "known"}); err == nil {
+		_ = c.Close()
+		t.Fatal("the certificate was accepted")
+	}
+	waitFor(t, "an entry about the certificate", eventually, func() bool { return entries("remote error: tls: bad certificate") > 0 })
+	if n := entries(": no certificate"); n != 1 {
+		t.Errorf("%d entries about names, want 1", n)
 	}
 }
 

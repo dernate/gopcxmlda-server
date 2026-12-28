@@ -185,26 +185,37 @@ var handshakeReasons = []struct{ start, kind string }{
 	{"", handshakeCallback},
 }
 
+// alertsOfClients has the reasons that are an alert which the client has sent,
+// with what handshakeReason returns for them. Ten alerts are about certificates.
+var alertsOfClients = func() map[string][2]string {
+	reasons := map[string][2]string{}
+	for i := range 256 {
+		reason := "remote error: " + tls.AlertError(i).Error()
+		switch {
+		case strings.Contains(reason, "alert("): // it has no name
+			reasons[reason] = [2]string{noiseOfClients, "remote error: tls: alert"}
+		case strings.Contains(reason, "certificate"):
+			reasons[reason] = [2]string{certificateServer, reason}
+		default:
+			reasons[reason] = [2]string{noiseOfClients, reason}
+		}
+	}
+	return reasons
+}()
+
 // handshakeReason returns what a reason counts as in the log: a kind and a
 // subject of repeated.Events. Those about a certificate are kinds by
 // themselves, so that nothing else a client can cause hides that clients do not
 // accept the server's, or that theirs is not accepted.
 //
 // Clients can make up much of a reason, such as the protocols they offer or the
-// names in their certificate. So only its beginning counts, up to where that is
-// fixed, and neither result ever has any text but that of this function or an
-// alert's name in crypto/tls.
+// names in their certificate, and a callback's error may even begin with the name
+// they ask for. So an alert has to be one as a whole, and of everything else only
+// the beginning counts, up to where that is fixed. Neither result ever has any
+// text but that of this function or an alert's name in crypto/tls.
 func handshakeReason(reason string) (kind, subject string) {
-	// Such a reason is an alert that the client has sent, which is a number. TLS
-	// has ten about certificates.
-	if alert, ok := strings.CutPrefix(reason, "remote error: tls: "); ok {
-		switch {
-		case strings.HasPrefix(alert, "alert("): // it has no name
-			return noiseOfClients, "remote error: tls: alert"
-		case strings.Contains(alert, "certificate"):
-			return certificateServer, reason
-		}
-		return noiseOfClients, reason
+	if alert, ok := alertsOfClients[reason]; ok {
+		return alert[0], alert[1]
 	}
 	for _, r := range handshakeReasons {
 		if strings.HasPrefix(reason, r.start) {
