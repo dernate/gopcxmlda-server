@@ -602,7 +602,7 @@ func checkOutcome(t *testing.T, r backend.Result[backend.WriteOutcome]) {
 	}
 }
 
-// testBrowseElements checks that every element has a name, and that the filter
+// testBrowseElements notes elements without a name, and checks that the filter
 // is obeyed: "item" asks for items only, "branch" for everything but the items
 // without children (§3.8.1, p.71).
 func testBrowseElements(t *testing.T, f Fixture) {
@@ -620,9 +620,12 @@ func testBrowseElements(t *testing.T, f Fixture) {
 				t.Fatalf("Browse of %+v with the filter %v: %v", level, filter, err)
 			}
 			for _, el := range res.Elements {
+				// The Name is optional in the schema (p.73).
+				if el.Name == "" && filter == xmlda.BrowseFilterAll {
+					t.Logf("NOTE: Browse of %+v returns an element without a Name (%+v), which a client has nothing to "+
+						"show for", level, el.Ref)
+				}
 				switch {
-				case el.Name == "":
-					t.Errorf("Browse of %+v returns an element without a Name (%+v)", level, el.Ref)
 				case filter == xmlda.BrowseFilterItem && !el.IsItem:
 					t.Errorf("Browse of %+v for items only returns %q, which is none", level, el.Name)
 				// The table of §3.8.1 (p.71): an empty branch, which is no

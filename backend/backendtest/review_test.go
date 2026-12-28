@@ -420,7 +420,6 @@ func TestSuite_CatchesAnOutcomeThatCannotBeSent(t *testing.T) {
 func TestSuite_CatchesWrongBrowseElements(t *testing.T) {
 	catches(t,
 		"ignores the browse filter",
-		"element without a name",
 	)
 }
 
@@ -465,6 +464,7 @@ func TestSuite_Notes(t *testing.T) {
 		"stores something else than was written":                 "does not have the value written",
 		"a wrong-typed write is reported as success and ignored": "reports success and changes nothing",
 		"timestamp zero with good quality":                       "has no Timestamp",
+		"element without a name":                                 "nothing to show for",
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestSuite_Notes$", "-test.v")
 		cmd.Env = append(os.Environ(), noteFlaw+"="+flaw)

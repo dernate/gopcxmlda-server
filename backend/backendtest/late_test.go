@@ -117,3 +117,13 @@ func TestSuite_AcceptsACommandThatResetsItself(t *testing.T) {
 	d.v, d.reset, d.scan = xmlda.NewBool(false), 30*time.Millisecond, 200*time.Millisecond
 	accepts(t, "a command that resets itself", func() Fixture { return d.fix(xmlda.NewBool(true), true) })
 }
+
+// TestSuite_AcceptsAnElementWithoutAName: the schema has Name as optional.
+func TestSuite_AcceptsAnElementWithoutAName(t *testing.T) {
+	shortWaits(t)
+	d := newDev()
+	nameless := devElement("w")
+	nameless.Name = ""
+	d.els = []backend.BrowseElement{devElement("r"), nameless}
+	accepts(t, "an element without a Name", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), false) })
+}
