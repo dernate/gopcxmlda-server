@@ -50,6 +50,7 @@ work towards the first beta. Code that uses the library: read
 - `Browse` returning more than `MaxElementsReturned`: the list is cut, the cursor dropped, an error logged.
 - A `Browse` of an unknown branch, or with an unusable filter or cursor, is expected to return an `*backend.Error`, not an empty result.
 - `runtime.Goexit` in a backend call counts as a panic.
+- A `Writer` supports a quality and a timestamp for an item both or neither (§3.4.1, p.52). With a quality other than good the value written is ignored: quality and timestamp are set and the item keeps its value. The example backend does so.
 - The `backendtest` conformance suite checks much more, so a backend that passed before may fail. See *Added*.
 
 ### Changed — behaviour on the wire
@@ -61,7 +62,7 @@ work towards the first beta. Code that uses the library: read
 - A request beyond `MaxConcurrentRequests` or `MaxConcurrentPolledRefresh` gets `E_OUTOFMEMORY` instead of `E_BUSY`, which now only refers to a concurrent polled refresh.
 - A `Read` or `Write` without items is an `E_FAIL` fault instead of an empty success.
 - Every fault and vendor code has a text: that of `Config.ErrorText` for the request's locale, else a built-in English one. Refusals for lack of capacity do not ask `Config.ErrorText`.
-- A request is answered in the SOAP version of its envelope, also if it is refused while being read. One refused before that, for lack of a free slot, is answered as its `Content-Type` says.
+- A request is answered in the SOAP version of its envelope, also if it is refused while being read. One refused before that, for lack of a free slot, and one whose envelope is in an unknown namespace are answered as the `Content-Type` says.
 - A number that does not fit the requested or written type is `E_RANGE` instead of `E_BADTYPE`.
 - An empty `Body` is a malformed request, not `E_NOTSUPPORTED`.
 - The server says when a failed or late `Write` may have taken effect.
@@ -86,7 +87,10 @@ work towards the first beta. Code that uses the library: read
 - A blank numeric, boolean, time or enumeration attribute counts as missing. A blank `ItemPath` or `ReqType` overrides the one from the level above; a blank `LocaleID` asks for the invariant locale.
 - Types that XML Schema and OPC XML-DA do not define, and `ENTITY`, `ENTITIES`, `NOTATION`, `ID`, `IDREF`, `IDREFS`, are `E_BADTYPE`.
 - Refused as a whole: duplicate attributes, several root elements, repeated `Options` or `ItemList`, redefined `xml` or `xmlns` prefixes, character references to characters XML forbids.
-- Elements of a foreign namespace are skipped, never taken for the protocol's elements of the same name. So a foreign operation is `E_NOTSUPPORTED`, a foreign `ItemList` leaves no items, and a foreign `Value` is `E_BADTYPE`.
+- Also refused as a whole: a document type declaration (DOCTYPE), and any other `<!` construct that is no comment and no CDATA section, wherever it stands, inside a value too.
+- An `Envelope` in a namespace that is neither that of SOAP 1.1 nor that of SOAP 1.2 is a `VersionMismatch` fault. One without a namespace is read as SOAP 1.1.
+- `Header` and `Body` are those in the namespace of the `Envelope`. A request without such a `Body` is refused. Another element beside them is refused anywhere in SOAP 1.2; in SOAP 1.1 and without a namespace it is refused before the `Body` and not read after it.
+- In the `Body`, elements of a foreign namespace are skipped, never taken for the protocol's elements of the same name. So a foreign operation is `E_NOTSUPPORTED`, a foreign `ItemList` leaves no items, and a foreign `Value` is `E_BADTYPE`.
 - A written value that declares a namespace prefix which is no XML name is refused.
 - A SOAP 1.2 `MustUnderstand` fault names the header blocks in `NotUnderstood`.
 - The charset of `Content-Type` (ISO-8859-1, Windows-1252) now counts if the document declares no encoding.
@@ -148,7 +152,7 @@ work towards the first beta. Code that uses the library: read
 - `server.Server`: `TLSConfig`, `Middleware`, `Serve`, `Stats`, `HealthHandler`. With `TLSConfig`, `ReadHeaderTimeout` also bounds the TLS handshake.
 - `backend`: `LocaleFromContext`, `RequestedLocaleFromContext` (and `ContextWith…` for tests), `ChangeEvent.ResultID`, `Property.QName`, `RateRequest.Default`.
 - `xmlda`: `Value.ConvertTo` with `ConversionError`, `ErrNotConvertible` and `ErrValueOutOfRange`; `NoTimezone`; `CheckEncodable` on `Value` and `OPCQuality`; `ValidText`; `NewNullableStringArray` and `Array.NullableStrings`.
-- `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and filters, push, cancellation and modified results. **It writes to `Fixture.WritableItem`**, also a value of the wrong type, and restores it only as far as the backend allows: run it against a test instance, never a live plant.
+- `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and filters, push, cancellation and modified results. Among the checks of writes, `WriteBadQualityKeepsTheValue` and `WriteQualityAndTimestampAlike` check the two rules for a quality and a timestamp, and `WriteKeepsTheItemsType` also sees a type that changes with a write applied up to 2 s late. **It writes to `Fixture.WritableItem`**, also a quality that is not good and a value of the wrong type. It restores value, quality and timestamp only as far as the backend allows, with a `NOTE` where it cannot: run it against a test instance, never a live plant.
 - `backendtest` waits at most 30 s for a backend call (longer for large reads), with no setting to change it. With large fixtures or slow devices, give `go test` a longer `-timeout`.
 - The example backend keeps an item's type and range on `Write`, understands DA name filters, and falls back to polling when a watcher lags.
 
