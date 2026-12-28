@@ -99,14 +99,14 @@ func inboundLiteral(st ScalarType, text string) (string, error) {
 	}
 	if !isLiteral(text) {
 		reason := "not in the format XML Schema defines"
-		switch {
-		case st == TypeBoolean:
+		switch st {
+		case TypeBoolean:
 			reason = "not a boolean"
-		case st == TypeFloat || st == TypeDouble || st == TypeDecimal:
+		case TypeFloat, TypeDouble, TypeDecimal:
 			reason = "not a number"
-		case isInteger(st):
+		case TypeLong, TypeInt, TypeShort, TypeByte, TypeUnsignedLong, TypeUnsignedInt, TypeUnsignedShort, TypeUnsignedByte:
 			reason = "not an integer"
-		case st == TypeDateTime || st == TypeDate || st == TypeTime:
+		case TypeDateTime, TypeDate, TypeTime:
 			reason += ", or there is no such date or time"
 		}
 		return "", fmt.Errorf("xmlda: invalid xsd:%s literal %q: %s", st, lexical.Shortened(text), reason)

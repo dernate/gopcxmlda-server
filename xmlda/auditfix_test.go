@@ -2,7 +2,6 @@ package xmlda
 
 import (
 	"encoding/xml"
-	"math"
 	"strings"
 	"testing"
 )
@@ -92,84 +91,6 @@ func TestValueTypeQualifier_RejectsAnInvalidLiteral(t *testing.T) {
 	if _, err := xml.Marshal(ValueElement{Value: *good.Value}); err != nil {
 		t.Errorf("a value accepted at decode time failed to encode: %v", err)
 	}
-}
-
-// TestValueEqual_NaNComparesEqual pins change detection for a failed
-// analog input. IEEE-754 says NaN != NaN, but Equal answers "is this the
-// same value as before", and two consecutive NaN readings are. Comparing
-// them with == reported a change on every poll: every long-poll returned
-// immediately, the buffer filled, DataBufferOverflow was raised, and one
-// broken sensor turned a subscription into a busy loop between client and
-// server.
-func TestValueEqual_NaNComparesEqual(t *testing.T) {
-	if !NewFloat64(math.NaN()).Equal(NewFloat64(math.NaN())) {
-		t.Error("two float64 NaN readings compare unequal, so a constant NaN reads as a change on every poll")
-	}
-	if !NewFloat32(float32(math.NaN())).Equal(NewFloat32(float32(math.NaN()))) {
-		t.Error("two float32 NaN readings compare unequal")
-	}
-	// A transition into or out of NaN is still a change.
-	if NewFloat64(math.NaN()).Equal(NewFloat64(1)) {
-		t.Error("NaN and 1.0 compare equal")
-	}
-	if NewFloat64(1).Equal(NewFloat64(math.NaN())) {
-		t.Error("1.0 and NaN compare equal")
-	}
-	// Infinities were never affected and must stay comparable.
-	if !NewFloat64(math.Inf(1)).Equal(NewFloat64(math.Inf(1))) {
-		t.Error("+Inf no longer compares equal to itself")
-	}
-	if NewFloat64(math.Inf(1)).Equal(NewFloat64(math.Inf(-1))) {
-		t.Error("+Inf compares equal to -Inf")
-	}
-}
-
-// TestArrayAccessors_ReturnACopy pins Value's value semantics. The
-// constructors copy their input and Value.Bytes already copied, but the
-// typed array accessors handed out the internal slice — so a caller could
-// mutate a Value it merely read from. In the subscription engine that
-// backing array is shared by an item's last reported sample, every
-// buffered update referring to it, and the encoder writing the response.
-func TestArrayAccessors_ReturnACopy(t *testing.T) {
-	v := NewArrayValue(NewFloat64Array([]float64{1, 2, 3}))
-	got, err := mustArray(t, v).Float64s()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got[0] = 99
-	again, err := mustArray(t, v).Float64s()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again[0] != 1 {
-		t.Errorf("mutating an accessor's result changed the Value: got %v, want [1 2 3]", again)
-	}
-
-	// Same for the other element shapes a subscription actually carries.
-	sv := NewArrayValue(NewStringArray([]string{"a", "b"}))
-	ss, _ := mustArray(t, sv).Strings()
-	ss[0] = "mutated"
-	ss2, _ := mustArray(t, sv).Strings()
-	if ss2[0] != "a" {
-		t.Errorf("Strings() aliases internal storage: %v", ss2)
-	}
-
-	av := NewArrayValue(NewAnyArray([]Value{NewInt32(1)}))
-	as, _ := mustArray(t, av).Any()
-	as[0] = NewInt32(42)
-	as2, _ := mustArray(t, av).Any()
-	if n, err := as2[0].Int32(); err != nil || n != 1 {
-		t.Errorf("Any() aliases internal storage: got %v (err=%v), want 1", n, err)
-	}
-}
-
-func mustArray(t *testing.T, v Value) Array {
-	t.Helper()
-	a, err := v.Array()
-	if err != nil {
-		t.Fatalf("Array(): %v", err)
-	}
-	return a
 }
 
 // TestDecodeArray_NilledElementWithoutType pins the two element types the

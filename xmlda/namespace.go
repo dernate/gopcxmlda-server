@@ -1,19 +1,3 @@
-// Package xmlda implements the OPC XML-DA 1.0 wire protocol: the eight SOAP
-// operations, the generic Value container, quality and error models, and the
-// cross-cutting structures shared by every operation.
-//
-// Receivers on the wire types in this package are deliberately mixed:
-// MarshalXML takes a value receiver and UnmarshalXML a pointer receiver.
-// Neither half is a free choice. UnmarshalXML must be a pointer method to
-// populate the receiver at all, and MarshalXML must be a value method
-// because encoding/xml only consults the custom marshaler when the value
-// it holds implements xml.Marshaler or is addressable — a Value reached
-// through xml.Marshal, or as a field of a struct passed by value, is
-// neither. Moving MarshalXML to a pointer receiver does not fail loudly:
-// the encoder silently falls back to default struct encoding and emits
-// <Value></Value> with no xsi:type. Static analysis flags the mix
-// (staticcheck does not, GoLand's "mixed value and pointer receivers"
-// does); it is correct that the mix exists and wrong that it is a defect.
 package xmlda
 
 import (
@@ -34,43 +18,10 @@ import (
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
-// Namespace is the single XML namespace used by every OPC XML-DA 1.0
-// request, response, and standard result code, per §2.2 of the
-// specification.
-const Namespace = "http://opcfoundation.org/webservices/XMLDA/1.0/"
-
-// XSDNamespace and XSINamespace are the standard XML Schema namespaces used
-// for scalar Value types (XSDNamespace) and the xsi:type/xsi:nil attributes
-// (XSINamespace).
-const (
-	XSDNamespace = "http://www.w3.org/2001/XMLSchema"
-	XSINamespace = "http://www.w3.org/2001/XMLSchema-instance"
-)
+// XSINamespace is the namespace of the attributes xsi:type and xsi:nil.
+const XSINamespace = "http://www.w3.org/2001/XMLSchema-instance"
 
 const xmlNamespace = "http://www.w3.org/XML/1998/namespace"
-
-// QName is a namespace URI plus a local name. Unlike a "prefix:local"
-// string, a QName's identity never depends on which prefix a particular
-// document happened to bind to a namespace — see
-// docs/architecture/decisions/004-namespace-processing.md.
-type QName struct {
-	Space string
-	Local string
-}
-
-// IsZero reports whether q is the zero QName (no namespace, no local name).
-func (q QName) IsZero() bool { return q.Space == "" && q.Local == "" }
-
-// String returns a Clark-notation representation ("{space}local") suitable
-// for logging and error messages. It is never used for equality checks: a
-// namespace of more than 256 bytes is shortened, because one declaration in
-// a request can turn up in the message about each of its items.
-func (q QName) String() string {
-	if q.Space == "" {
-		return q.Local
-	}
-	return "{" + lexical.Shortened(q.Space) + "}" + q.Local
-}
 
 // prefixScope is one decoded document's namespace-prefix context, used
 // when a QName's prefix is not declared on the element the value itself

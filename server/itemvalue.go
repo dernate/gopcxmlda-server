@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/quality"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -37,7 +38,7 @@ var checkEncodable = func(v *xmlda.Value) error { return valuecheck.Check(v) }
 // asked before anything else is done with the value, because one that is not
 // sent must not be the reason for a result code either.
 func valueIsSent(sample backend.ItemSample) bool {
-	return sample.Value.IsValid() && !sample.Value.IsNil() && xmlda.ResolveValuePresence(sample.Quality, true)
+	return sample.Value.IsValid() && !sample.Value.IsNil() && quality.ResolveValuePresence(sample.Quality, true)
 }
 
 // buildItemValue is the function of the same name for an outcome that came

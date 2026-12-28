@@ -63,3 +63,56 @@ func TestShortened(t *testing.T) {
 		t.Errorf("a text of 256 bytes became %q", got)
 	}
 }
+
+// TestParseXSDDateTime_AcceptsFullLexicalSpace pins the forms
+// encoding/xml's own time.Time handling rejects. xsd:dateTime (XSD Part 2
+// §3.2.7) makes the timezone offset OPTIONAL and admits the end-of-day
+// form T24:00:00; time.Time.UnmarshalText accepts only RFC 3339, so every
+// dateTime that reached a plain time.Time field used to fault the whole
+// request.
+func TestParseXSDDateTime_AcceptsFullLexicalSpace(t *testing.T) {
+	cases := []struct {
+		in   string
+		want time.Time
+	}{
+		{"2026-08-30T12:00:00Z", time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)},
+		{"2026-08-30T12:00:00.500Z", time.Date(2026, 8, 30, 12, 0, 0, 500000000, time.UTC)},
+		// No offset at all: legal xsd:dateTime, rejected by RFC 3339.
+		{"2026-08-30T12:00:00", time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)},
+		{"2026-08-30T12:00:00.250", time.Date(2026, 8, 30, 12, 0, 0, 250000000, time.UTC)},
+		// Surrounding whitespace: XSD collapses it for a dateTime.
+		{"  2026-08-30T12:00:00Z  ", time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)},
+		// End-of-day: a synonym for midnight the next day.
+		{"2026-08-30T24:00:00Z", time.Date(2026, 8, 31, 0, 0, 0, 0, time.UTC)},
+		{"2026-08-30T24:00:00.000Z", time.Date(2026, 8, 31, 0, 0, 0, 0, time.UTC)},
+		{"2026-08-30T24:00:00", time.Date(2026, 8, 31, 0, 0, 0, 0, time.UTC)},
+		// A date alone, and a date with an offset.
+		{"2026-08-30", time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		got, err := ParseDateTime(c.in)
+		if err != nil {
+			t.Errorf("ParseDateTime(%q): %v", c.in, err)
+			continue
+		}
+		if !got.Equal(c.want) {
+			t.Errorf("ParseDateTime(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+
+	// An offset is still honored where present, rather than silently
+	// treated as UTC.
+	got, err := ParseDateTime("2026-08-30T12:00:00+02:00")
+	if err != nil {
+		t.Fatalf("offset form: %v", err)
+	}
+	if !got.Equal(time.Date(2026, 8, 30, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("offset was not applied: %v", got)
+	}
+
+	for _, bad := range []string{"", "junk", "2026-13-01T00:00:00Z", "2026-08-30T25:00:00Z", "2026-08-30T24:30:00Z"} {
+		if _, err := ParseDateTime(bad); err == nil {
+			t.Errorf("ParseDateTime(%q) unexpectedly succeeded", bad)
+		}
+	}
+}

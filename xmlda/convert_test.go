@@ -1,11 +1,15 @@
 package xmlda
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 var conversionTargets = []ScalarType{
@@ -20,11 +24,27 @@ func literalOf(t *testing.T, v Value) string {
 	if v.Type() == TypeQName || v.Kind() != KindScalar {
 		return "?"
 	}
-	text, err := formatScalar(v.Type(), v.scalar)
-	if err != nil {
-		t.Fatal(err)
+	switch val := v.scalar.(type) {
+	case string:
+		return val
+	case Decimal:
+		return string(val)
+	case float32:
+		return lexical.FormatFloat(float64(val), 32)
+	case float64:
+		return lexical.FormatFloat(val, 64)
+	case []byte:
+		return base64.StdEncoding.EncodeToString(val)
+	case time.Time:
+		switch v.typ {
+		case TypeTime:
+			return lexical.FormatTime(val)
+		case TypeDate:
+			return lexical.FormatDate(val)
+		}
+		return lexical.FormatDateTime(val)
 	}
-	return text
+	return fmt.Sprint(v.scalar) // a boolean or an integer
 }
 
 // TestConvertTo_Matrix has every source type of §2.7.1 and, for each target

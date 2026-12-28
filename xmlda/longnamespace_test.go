@@ -3,10 +3,8 @@ package xmlda
 import (
 	"encoding/xml"
 	"io"
-	"math/rand/v2"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
@@ -110,40 +108,5 @@ func TestLongNamespace_OfAQNameIsAURI(t *testing.T) {
 		if err := doc.Decode(into(&v)); (err == nil) != tc.ok {
 			t.Errorf("%s: %v, accepted should be %v", name, err, tc.ok)
 		}
-	}
-}
-
-// TestValidText_IsWhatXMLAllows compares it with the plain definition, for
-// texts in which every kind of character comes at every offset.
-func TestValidText_IsWhatXMLAllows(t *testing.T) {
-	plain := func(s string) bool {
-		for _, r := range s {
-			if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
-				return false
-			}
-		}
-		return utf8.ValidString(s)
-	}
-	pieces := []string{"a", "a", "a", "a", " ", "~", "\x7f", "\t", "\n", "é", "€", "😀", "\ufffd", "\x1f", "\x00", "\x80", "\xff", "\ufffe", "\xe2\x82"}
-	rnd := rand.New(rand.NewPCG(1, 2))
-	valid := 0
-	for range 200_000 {
-		var b strings.Builder
-		usable := len(pieces)
-		if rnd.IntN(2) == 0 {
-			usable = 13 // only the valid ones
-		}
-		for range rnd.IntN(24) {
-			b.WriteString(pieces[rnd.IntN(usable)])
-		}
-		s := b.String()
-		if got, want := ValidText(s), plain(s); got != want {
-			t.Fatalf("ValidText(%q) = %v", s, got)
-		} else if got {
-			valid++
-		}
-	}
-	if valid < 50_000 || valid > 150_000 {
-		t.Errorf("%d of 200000 texts were valid, too few of one kind", valid)
 	}
 }

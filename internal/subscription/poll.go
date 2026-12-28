@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/quality"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -707,5 +708,5 @@ func isFailure(c xmlda.ErrorCode) bool { return !c.IsZero() && !c.IsSuccess() }
 // valueIsSent reports whether a client gets sample's value. It is the rule
 // of the function of the same name in package server, which builds the reply.
 func valueIsSent(sample backend.ItemSample) bool {
-	return sample.Value.IsValid() && !sample.Value.IsNil() && xmlda.ResolveValuePresence(sample.Quality, true)
+	return sample.Value.IsValid() && !sample.Value.IsNil() && quality.ResolveValuePresence(sample.Quality, true)
 }

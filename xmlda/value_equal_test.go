@@ -112,15 +112,6 @@ func TestValue_Equal_AnyTypeArrays(t *testing.T) {
 	}
 }
 
-func TestValue_Equal_UnknownType(t *testing.T) {
-	doc := []byte(`<Value xmlns:vendor="http://example.com/vendor" xsi:type="vendor:Weird" xmlns:xsi="` + XSINamespace + `"><a>1</a></Value>`)
-	v1 := unmarshalValue(t, doc)
-	v2 := unmarshalValue(t, doc)
-	if !v1.Equal(v2) {
-		t.Fatalf("expected two decodes of the same unknown-type value to compare equal")
-	}
-}
-
 // TestArrayEqual_NaN: a broken sensor in an array must not make the array a
 // new value on every poll. The scalar rule was fixed before the array one.
 func TestArrayEqual_NaN(t *testing.T) {
@@ -141,5 +132,35 @@ func TestArrayEqual_NaN(t *testing.T) {
 		if got := tc.a.Equal(tc.b); got != tc.want {
 			t.Errorf("%v == %v: %v, want %v", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+// TestValueEqual_NaNComparesEqual pins change detection for a failed
+// analog input. IEEE-754 says NaN != NaN, but Equal answers "is this the
+// same value as before", and two consecutive NaN readings are. Comparing
+// them with == reported a change on every poll: every long-poll returned
+// immediately, the buffer filled, DataBufferOverflow was raised, and one
+// broken sensor turned a subscription into a busy loop between client and
+// server.
+func TestValueEqual_NaNComparesEqual(t *testing.T) {
+	if !NewFloat64(math.NaN()).Equal(NewFloat64(math.NaN())) {
+		t.Error("two float64 NaN readings compare unequal, so a constant NaN reads as a change on every poll")
+	}
+	if !NewFloat32(float32(math.NaN())).Equal(NewFloat32(float32(math.NaN()))) {
+		t.Error("two float32 NaN readings compare unequal")
+	}
+	// A transition into or out of NaN is still a change.
+	if NewFloat64(math.NaN()).Equal(NewFloat64(1)) {
+		t.Error("NaN and 1.0 compare equal")
+	}
+	if NewFloat64(1).Equal(NewFloat64(math.NaN())) {
+		t.Error("1.0 and NaN compare equal")
+	}
+	// Infinities were never affected and must stay comparable.
+	if !NewFloat64(math.Inf(1)).Equal(NewFloat64(math.Inf(1))) {
+		t.Error("+Inf no longer compares equal to itself")
+	}
+	if NewFloat64(math.Inf(1)).Equal(NewFloat64(math.Inf(-1))) {
+		t.Error("+Inf compares equal to -Inf")
 	}
 }

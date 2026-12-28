@@ -23,11 +23,10 @@ func TestCheckedValue_ChangedBytesAreCheckedAgain(t *testing.T) {
 	}{
 		"value": {"xsd:gYear", "2026", Value.Raw},
 		"element": {"opc:ArrayOfAnyType", year + year, func(v Value) (RawValue, error) {
-			elems := v.array.data.([]Value)
-			return elems[1].Raw()
+			return elementsOfAny(t, v)[1].Raw()
 		}},
 		"nested element": {"opc:ArrayOfAnyType", `<opc:anyType xsi:type="opc:ArrayOfAnyType">` + year + `</opc:anyType>`, func(v Value) (RawValue, error) {
-			return v.array.data.([]Value)[0].array.data.([]Value)[0].Raw()
+			return elementsOfAny(t, elementsOfAny(t, v)[0])[0].Raw()
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -69,13 +68,13 @@ func TestCheckedValue_ChangedBytesAreCheckedAgain(t *testing.T) {
 // does not count as checked.
 func TestCheckedValue_OtherContentIsCheckedAgain(t *testing.T) {
 	e := ValueElement{Value: NewString("P1D")}
-	if err := valuecheck.Check(&e.Value); err != nil || !e.Value.isChecked() {
+	if err := valuecheck.Check(&e.Value); err != nil || !isChecked(&e.Value) {
 		t.Fatal("not checked, or", err)
 	}
 	if err := applyValueTypeQualifier(&e, QName{XSDNamespace, "duration"}); err != nil {
 		t.Fatal(err)
 	}
-	if e.Value.Type() != TypeDuration || e.Value.isChecked() {
+	if e.Value.Type() != TypeDuration || isChecked(&e.Value) {
 		t.Error("a string that became a duration still counts as checked, or became none")
 	}
 	v := NewString("no duration")
@@ -86,17 +85,42 @@ func TestCheckedValue_OtherContentIsCheckedAgain(t *testing.T) {
 	if applyValueTypeQualifier(&e, QName{XSDNamespace, "duration"}) == nil {
 		t.Error("something that is no duration became one")
 	}
-	v.typ = TypeDuration // which nothing does, and which would keep the mark
-	v.checked = checkMark{}
-	if valuecheck.Check(&v) == nil {
-		t.Error("something that is no duration passed as one")
+	valuecheck.SetRaw(&v, RawValue{TypeName: QName{XSDNamespace, "duration"}, InnerXML: []byte("no duration")})
+	if isChecked(&v) || valuecheck.Check(&v) == nil {
+		t.Error("a checked value that became another one still counts as checked")
 	}
-	if v.isChecked() {
+	if isChecked(&v) {
 		t.Error("a value that did not pass counts as checked")
 	}
-	if err := Decode(fmt.Appendf(nil, valueTag, "xsd:string", "x"), into(&v)); err != nil || v.isChecked() {
+	var decoded ValueElement
+	if err := Decode(fmt.Appendf(nil, valueTag, "xsd:string", "x"), &decoded); err != nil || isChecked(&decoded.Value) {
 		t.Errorf("a decoded value counts as checked, or %v", err)
 	}
+}
+
+// isChecked reports whether a check of v, which has some content, does not look
+// at that. If it does and v passes, v is checked afterwards; so it looks at a
+// copy.
+func isChecked(v *Value) bool {
+	read, value := 0, *v
+	count := func(n int) { read += n }
+	valuecheck.Counter.Store(&count)
+	defer valuecheck.Counter.Store(nil)
+	return valuecheck.Check(&value) == nil && read == 0
+}
+
+// elementsOfAny returns the elements of an ArrayOfAnyType.
+func elementsOfAny(t *testing.T, v Value) []Value {
+	t.Helper()
+	array, err := v.Array()
+	if err != nil {
+		t.Fatal(err)
+	}
+	elems, err := array.Any()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return elems
 }
 
 // TestLongLiteralsAreReadOnce: whatever the type, a check reads the content

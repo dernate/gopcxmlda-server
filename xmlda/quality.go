@@ -128,22 +128,3 @@ func (q OPCQuality) IsBad() bool {
 func (q OPCQuality) IsUncertain() bool {
 	return strings.HasPrefix(string(q.QualityField()), "uncertain")
 }
-
-// ResolveValuePresence implements the quality-driven value-presence rule
-// from §3.1.5 p.32 (REQ-QUALITY-002/003/004). Good and Uncertain quality
-// require a Value element to be present (Uncertain still requires a
-// "reasonable" value). For Bad, "the server will NOT return a value", except
-// for a last known one, which the quality then has to say: "If 'Last Known
-// Value' is available QualityField = 'badLastKnownValue'". haveLastKnown is
-// whether there is a value at all; with any other bad quality it is not one
-// to return, whatever it is.
-//
-// This is independent of, and evaluated
-// separately from, RequestOptions.ReturnItemTime (which gates Timestamp
-// presence, not Value presence) — see docs/architecture/data-flow.md.
-func ResolveValuePresence(q OPCQuality, haveLastKnown bool) bool {
-	if q.IsBad() {
-		return haveLastKnown && q.QualityField() == QualityBadLastKnownValue
-	}
-	return true
-}

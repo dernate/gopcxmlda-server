@@ -34,18 +34,13 @@ func readLiterals(t *testing.T) map[string]literals {
 
 func TestLiteralsOfPassedThroughTypes(t *testing.T) {
 	table := readLiterals(t)
-	for name := range otherBuiltInTypes {
-		if rows := table[name]; name != "anyType" && min(len(rows.Valid), len(rows.Invalid)) < 6 {
-			t.Errorf("%s needs at least 6 valid and 6 invalid literals", name)
-		}
-	}
 	const ns = `xmlns="` + Namespace + `" xmlns:p="` + Namespace + `" xmlns:xsd="` + XSDNamespace + `" xmlns:xsi="` + XSINamespace + `"`
 	for name, rows := range table {
 		if _, ok := understoodTypes[ScalarType(name)]; ok {
 			continue // see TestLiteralsOfUnderstoodTypes
 		}
 		t.Run(name, func(t *testing.T) {
-			if _, ok := otherBuiltInTypes[name]; !ok {
+			if v := NewNil(QName{XSDNamespace, name}); v.Kind() != KindUnknown || v.CheckEncodable() != nil {
 				t.Error("is not passed through")
 			}
 			try := func(literal string, want bool) {
@@ -86,10 +81,11 @@ func TestLiteralsOfPassedThroughTypes(t *testing.T) {
 // accepted only if it is a literal of it, wherever a value can have the type.
 func TestLiteralsOfUnderstoodTypes(t *testing.T) {
 	table := readLiterals(t)
-	for _, st := range scalarTypesByQName {
-		rows, name := table[string(st)], string(st)
-		if min(len(rows.Valid), len(rows.Invalid)) < 6 {
-			t.Errorf("%s needs at least 6 valid and 6 invalid literals", name)
+	// Package xmlda has a test that the table has every type.
+	for name, rows := range table {
+		st := ScalarType(name)
+		if NewNil(QName{XSDNamespace, name}).Kind() != KindScalar {
+			continue // see TestLiteralsOfPassedThroughTypes
 		}
 		if _, ok := understoodTypes[st]; !ok {
 			t.Errorf("%s has no check for its literals", name)
@@ -105,7 +101,7 @@ func TestLiteralsOfUnderstoodTypes(t *testing.T) {
 			}
 			forms := map[string]string{"opc:ArrayOfAnyType": `<opc:anyType xsi:type="xsd:` + name + `">` + literal + `</opc:anyType>`}
 			array := QName{Namespace, "ArrayOf" + strings.ToUpper(name[:1]) + name[1:]}
-			if _, ok := arrayElemTypesByQName[array]; ok {
+			if NewNil(array).Kind() == KindArray {
 				forms["opc:"+array.Local] = "<opc:" + name + ">" + literal + "</opc:" + name + ">"
 			}
 			for xsiType, content := range forms {
@@ -208,9 +204,11 @@ func TestNilIsABoolean(t *testing.T) {
 			var v Value
 			err := Decode([]byte(doc), into(&v))
 			got := "value"
-			if elems, _ := v.array.data.([]*string); err != nil {
+			array, _ := v.Array()
+			elems, _ := array.NullableStrings()
+			if err != nil {
 				got = "error"
-			} else if v.isNil || len(elems) == 1 && elems[0] == nil {
+			} else if v.IsNil() || len(elems) == 1 && elems[0] == nil {
 				got = "nil"
 			}
 			if got != want {

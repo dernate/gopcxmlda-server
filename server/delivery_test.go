@@ -369,7 +369,7 @@ func TestDelivery_WaitsForTheReset(t *testing.T) {
 	}
 	w := &resetWriter{ResponseRecorder: httptest.NewRecorder(), roundTrip: resetWait / 5}
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(refreshBody("false", handles[0]))).WithContext(ctx))
-	h.cfg.RequiresFault = xmlda.RequiresFault
+	h.cfg.RequiresFault = DefaultRequiresFault
 	got := decodeResponse[xmlda.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handles[0])))
 	if s := texts(t, got); s != "a" {
 		t.Errorf("the next refresh has %q, want the change that was not delivered", s)

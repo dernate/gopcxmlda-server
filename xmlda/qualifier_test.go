@@ -51,7 +51,7 @@ func TestItemValue_TransmitsWithQualifier(t *testing.T) {
 			continue
 		}
 		if back.Value.TypeName() != tc.value.TypeName() || back.Value.IsNil() != tc.value.IsNil() ||
-			!tc.value.IsNil() && literalOf(t, *back.Value) != literalOf(t, tc.value) {
+			!tc.value.IsNil() && sentAs(t, *back.Value) != sentAs(t, tc.value) {
 			t.Errorf("%s: came back as %+v", got, *back.Value)
 		}
 	}
@@ -128,4 +128,18 @@ func TestValueTypeQualifier_IgnoredForOtherTypes(t *testing.T) {
 			t.Errorf("qualifier %q: %v, %+v", qualifier, err, iv)
 		}
 	}
+}
+
+// sentAs is the literal that is sent for v, a scalar.
+func sentAs(t *testing.T, v Value) string {
+	t.Helper()
+	val, err := scalarOf(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := formatScalar(v.Type(), val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
 }

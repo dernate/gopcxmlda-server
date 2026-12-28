@@ -74,41 +74,6 @@ func (w *wireTime) timePtr() *time.Time {
 	return &t
 }
 
-// ServerState reflects the server's overall operating condition (§3.1.7).
-type ServerState string
-
-// Standard ServerState values.
-const (
-	ServerStateRunning   ServerState = "running"
-	ServerStateFailed    ServerState = "failed"
-	ServerStateNoConfig  ServerState = "noConfig"
-	ServerStateSuspended ServerState = "suspended"
-	ServerStateTest      ServerState = "test"
-	ServerStateCommFault ServerState = "commFault"
-)
-
-// RequiresFault reports whether, given the server's current state, the
-// named operation must be rejected with a whole-operation SOAP fault
-// before any backend call is made (REQ-SERVER-002, §2.6 p.21):
-// ServerStateFailed rejects every operation except GetStatus;
-// ServerStateSuspended/NoConfig reject the three data operations (Read,
-// Write, Subscribe). op is the operation's local name, e.g. "Read" —
-// matching xmlda.Operation.Name.Local (see dispatch.go).
-func RequiresFault(op string, state ServerState) (bool, ErrorCode) {
-	switch state {
-	case ServerStateFailed:
-		if op != "GetStatus" {
-			return true, ErrServerState
-		}
-	case ServerStateSuspended, ServerStateNoConfig:
-		switch op {
-		case "Read", "Write", "Subscribe":
-			return true, ErrServerState
-		}
-	}
-	return false, ErrorCode{}
-}
-
 // ReplyBase is used as each operation's named "…Result" element (e.g.
 // ReadResult, SubscribeResult) for every response except
 // SubscriptionCancelResponse (§3.1.8, p.36), which is the specification's

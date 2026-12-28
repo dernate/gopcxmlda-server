@@ -33,37 +33,6 @@ func TestReplyBase_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestRequiresFault(t *testing.T) {
-	cases := []struct {
-		op        string
-		state     ServerState
-		wantFault bool
-	}{
-		{"GetStatus", ServerStateFailed, false},
-		{"Read", ServerStateFailed, true},
-		{"Write", ServerStateFailed, true},
-		{"Browse", ServerStateFailed, true},
-		{"Read", ServerStateSuspended, true},
-		{"Write", ServerStateSuspended, true},
-		{"Subscribe", ServerStateSuspended, true},
-		{"Browse", ServerStateSuspended, false},
-		{"GetProperties", ServerStateSuspended, false},
-		{"Read", ServerStateNoConfig, true},
-		{"Read", ServerStateRunning, false},
-		{"Read", ServerStateTest, false},
-		{"Read", ServerStateCommFault, false},
-	}
-	for _, tc := range cases {
-		fault, code := RequiresFault(tc.op, tc.state)
-		if fault != tc.wantFault {
-			t.Fatalf("RequiresFault(%q, %q) = %v, want %v", tc.op, tc.state, fault, tc.wantFault)
-		}
-		if fault && code != ErrServerState {
-			t.Fatalf("RequiresFault(%q, %q): got code %v, want ErrServerState", tc.op, tc.state, code)
-		}
-	}
-}
-
 // --- wire timestamps are UTC with millisecond precision ---
 
 // TestWireTime_IsUTCMilliseconds pins the fix for timestamps having gone

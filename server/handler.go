@@ -223,7 +223,7 @@ func (h *Handler) requiresFault(op string, state xmlda.ServerState) (bool, xmlda
 		}
 		return refuse, code
 	}
-	return xmlda.RequiresFault(op, state)
+	return DefaultRequiresFault(op, state)
 }
 
 // acquireRequestSlot takes one of Config.MaxConcurrentRequests in-flight
