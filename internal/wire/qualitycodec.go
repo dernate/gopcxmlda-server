@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -58,19 +59,19 @@ func (q *QualityElement) UnmarshalXML(d *xml.Decoder, start xml.StartElement) er
 	if v, ok := enumAttr(start.Attr, "QualityField"); ok {
 		quality = xmlda.QualityField(v)
 		if xmlda.NewQuality(quality, "", 0).CheckEncodable() != nil {
-			return fmt.Errorf("xmlda: %q is not a QualityField", v)
+			return fmt.Errorf("xmlda: %q is not a QualityField", lexical.Shortened(v))
 		}
 	}
 	if v, ok := enumAttr(start.Attr, "LimitField"); ok {
 		limit = xmlda.LimitField(v)
 		if xmlda.NewQuality("", limit, 0).CheckEncodable() != nil {
-			return fmt.Errorf("xmlda: %q is not a LimitField", v)
+			return fmt.Errorf("xmlda: %q is not a LimitField", lexical.Shortened(v))
 		}
 	}
 	if v, ok := presentAttr(start.Attr, "VendorField"); ok {
 		u, err := parseUnsigned(v, 8)
 		if err != nil {
-			return fmt.Errorf("xmlda: invalid Quality VendorField %q: %w", v, err)
+			return fmt.Errorf("xmlda: invalid Quality VendorField %q: %w", lexical.Shortened(v), lexical.ShortenedCause(err))
 		}
 		vendor = uint8(u)
 	}

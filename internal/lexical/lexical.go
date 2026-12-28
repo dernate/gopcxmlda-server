@@ -13,8 +13,10 @@ package lexical
 
 import (
 	"bytes"
+	"errors"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -506,6 +508,22 @@ func Shortened(s string) string {
 		return s
 	}
 	return strings.ToValidUTF8(s[:limit], "") + "..."
+}
+
+// ShortenedCause returns err, the error of a parser of the standard library,
+// with the text it quotes Shortened. It is of the same type and wraps the same
+// error.
+func ShortenedCause(err error) error {
+	var num *strconv.NumError
+	var date *time.ParseError
+	switch {
+	case errors.As(err, &num):
+		return &strconv.NumError{Func: num.Func, Num: Shortened(num.Num), Err: num.Err}
+	case errors.As(err, &date):
+		return &time.ParseError{Layout: date.Layout, Value: Shortened(date.Value), LayoutElem: date.LayoutElem,
+			ValueElem: Shortened(date.ValueElem), Message: Shortened(date.Message)}
+	}
+	return err
 }
 
 // IsDuration: an optional sign, a mandatory "P", at least one component, in

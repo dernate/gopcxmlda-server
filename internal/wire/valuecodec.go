@@ -68,19 +68,19 @@ func parseScalar(st xmlda.ScalarType, text string) (any, error) {
 	case xmlda.TypeBoolean:
 		b, err := strconv.ParseBool(text)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return b, nil
 	case xmlda.TypeFloat:
 		f, err := strconv.ParseFloat(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return float32(f), nil
 	case xmlda.TypeDouble:
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return f, nil
 	case xmlda.TypeDecimal:
@@ -88,49 +88,49 @@ func parseScalar(st xmlda.ScalarType, text string) (any, error) {
 	case xmlda.TypeLong:
 		i, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return i, nil
 	case xmlda.TypeInt:
 		i, err := strconv.ParseInt(text, 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return int32(i), nil
 	case xmlda.TypeShort:
 		i, err := strconv.ParseInt(text, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return int16(i), nil
 	case xmlda.TypeByte:
 		i, err := strconv.ParseInt(text, 10, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return int8(i), nil
 	case xmlda.TypeUnsignedLong:
 		u, err := parseUnsigned(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return u, nil
 	case xmlda.TypeUnsignedInt:
 		u, err := parseUnsigned(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return uint32(u), nil
 	case xmlda.TypeUnsignedShort:
 		u, err := parseUnsigned(text, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return uint16(u), nil
 	case xmlda.TypeUnsignedByte:
 		u, err := parseUnsigned(text, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", lexical.Shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", lexical.Shortened(text), lexical.ShortenedCause(err))
 		}
 		return uint8(u), nil
 	case xmlda.TypeBase64Binary:
@@ -144,7 +144,7 @@ func parseScalar(st xmlda.ScalarType, text string) (any, error) {
 	case xmlda.TypeDuration:
 		d := text
 		if !xmlda.ValidDuration(d) {
-			return nil, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", d)
+			return nil, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", lexical.Shortened(d))
 		}
 		return d, nil
 	default:

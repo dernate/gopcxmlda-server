@@ -117,7 +117,7 @@ func decodeItemParamsAttrs(d *xml.Decoder, attrs []xml.Attr) (ItemParams, error)
 		f, err := strconv.ParseFloat(literal, 64)
 		if err != nil {
 			return p, &ItemDecodeError{Field: "Deadband", Code: xmlda.ErrFail,
-				Err: fmt.Errorf("%q is not a valid xsd:float: %w", v, err)}
+				Err: fmt.Errorf("%q is not a valid xsd:float: %w", lexical.Shortened(v), lexical.ShortenedCause(err))}
 		}
 		p.Deadband = &f
 	}

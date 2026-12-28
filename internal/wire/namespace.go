@@ -855,7 +855,7 @@ func int32Attr(attrs []xml.Attr, local string) (*int32, error) {
 	}
 	n, err := strconv.ParseInt(v, 10, 32) // takes the literals of XML Schema and no others
 	if err != nil {
-		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:int: %w", local, v, err)
+		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:int: %w", local, lexical.Shortened(v), lexical.ShortenedCause(err))
 	}
 	n32 := int32(n)
 	return &n32, nil
