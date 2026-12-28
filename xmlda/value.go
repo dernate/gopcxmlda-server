@@ -241,7 +241,7 @@ type Value struct {
 	longNamespaceOK bool
 	// checked is set once the value has passed CheckEncodable on its way into a
 	// reply; see checkOnce.
-	checked checkMark
+	checked bool
 }
 
 // Kind reports which shape v holds.
@@ -910,13 +910,15 @@ func (v Value) Array() (Array, error) {
 	return v.array, nil
 }
 
-// Raw returns v's captured raw content, or a *TypeError if v.Kind() is
-// not KindUnknown.
+// Raw returns a copy of v's captured raw content, or a *TypeError if v.Kind()
+// is not KindUnknown.
 func (v Value) Raw() (RawValue, error) {
 	if v.kind != KindUnknown {
 		return RawValue{}, &TypeError{Op: "Raw", Kind: v.kind, Actual: v.typ, TypeName: v.typeName}
 	}
-	return v.raw, nil
+	raw := v.raw
+	raw.Namespaces, raw.InnerXML = maps.Clone(raw.Namespaces), bytes.Clone(raw.InnerXML)
+	return raw, nil
 }
 
 // Array is one ArrayOf<X> value: a homogeneous sequence of elements of one
@@ -932,7 +934,7 @@ type Array struct {
 
 // The typed accessors below (Int32s, Float64s, Strings, Any, ...) return a
 // COPY of the array's storage. That matches the constructors, which copy
-// their input, and Value.Bytes, which already did. Handing out the
+// their input, and Value.Bytes and Value.Raw. Handing out the
 // internal slice made a Value mutable through an accessor — and in the
 // subscription engine one backing array is shared by an item's last
 // reported sample, every buffered update referring to it and the encoder

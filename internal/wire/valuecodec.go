@@ -398,7 +398,7 @@ type ValueElement struct {
 // It is the only way for a value into a message, together with the text that
 // transmitted makes of one, and both check the value first.
 func (v ValueElement) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
-	// Which is quick if package server has done it, see checkMark.
+	// Which is quick if package server has done it, see checkOnce in package xmlda.
 	if err := valuecheck.Check(&v.Value); err != nil {
 		return err
 	}
@@ -585,7 +585,7 @@ func scalarOf(v xmlda.Value) (any, error) {
 	case xmlda.TypeUnsignedByte:
 		return v.Uint8()
 	case xmlda.TypeBase64Binary:
-		return v.Bytes()
+		return sharedBytes(v), nil
 	case xmlda.TypeDateTime, xmlda.TypeTime, xmlda.TypeDate:
 		return v.Time()
 	case xmlda.TypeDuration:
@@ -594,6 +594,10 @@ func scalarOf(v xmlda.Value) (any, error) {
 		return nil, fmt.Errorf("xmlda: unsupported scalar type %q", v.Type())
 	}
 }
+
+// sharedBytes is v.Bytes without the copy. Apart from scalarOf, because v has to
+// be on the heap for it.
+func sharedBytes(v xmlda.Value) any { return valuecheck.SharedContent(&v) }
 
 // scalarValue is the opposite of scalarOf: the value of type st that holds
 // what parseScalar returned for it.

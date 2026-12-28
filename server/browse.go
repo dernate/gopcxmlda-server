@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
@@ -98,7 +99,7 @@ func (h *Handler) handleBrowse(ctx context.Context, w http.ResponseWriter, doc *
 		VendorFilter:         req.VendorFilter,
 		ReturnAllProperties:  req.ReturnAllProperties,
 		ReturnPropertyValues: req.ReturnPropertyValues,
-		PropertyNames:        names,
+		PropertyNames:        slices.Clone(names), // needed again below
 	}
 	bres, err := observeBackend(ctx, h, "Browse", h.cfg.BackendTimeout, func() (backend.BrowseResult, error) {
 		return h.backend.Browser.Browse(ctx, breq)

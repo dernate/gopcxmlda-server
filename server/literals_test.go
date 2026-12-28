@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -49,18 +50,9 @@ func TestImpossibleLiterals(t *testing.T) {
 		})
 	}
 
-	// A backend cannot decode such a value, but it can change the bytes of one.
-	var element wire.ValueElement
-	if err := wire.Decode([]byte(`<Value xmlns:xsi="`+wire.XSINamespace+`" xmlns:xsd="`+xmlda.XSDNamespace+
-		`" xsi:type="xsd:hexBinary">abcd</Value>`), &element); err != nil {
-		t.Fatal(err)
-	}
-	value := element.Value
-	content, err := value.Raw()
-	if err != nil {
-		t.Fatal(err)
-	}
-	copy(content.InnerXML, "secr")
+	// No decoder makes such a value, and no backend can.
+	var value xmlda.Value
+	valuecheck.SetRaw(&value, xmlda.RawValue{TypeName: xmlda.QName{Space: xmlda.XSDNamespace, Local: "hexBinary"}, InnerXML: []byte("secr")})
 	for name, v := range map[string]xmlda.Value{"value": value, "array": xmlda.NewArrayValue(xmlda.NewAnyArray([]xmlda.Value{value}))} {
 		for op, body := range map[string]string{
 			"Read":          readRequestBody([]string{"A"}),

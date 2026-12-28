@@ -9,6 +9,7 @@ import (
 	"unique"
 
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -132,26 +133,23 @@ func (h *Handler) valueNamesFit(v xmlda.Value) bool {
 	if !h.identifierFits(v.TypeName().Local) {
 		return false
 	}
-	// The accessors fail for a value of another kind, which then has
-	// nothing further to check.
-	if raw, err := v.Raw(); err == nil {
-		for prefix := range raw.Namespaces {
+	// Not the accessors, whose copies would double what a written array takes.
+	switch content := valuecheck.SharedContent(&v).(type) {
+	case xmlda.RawValue:
+		for prefix := range content.Namespaces {
 			if !h.identifierFits(prefix) {
+				return false
+			}
+		}
+	case []xmlda.Value:
+		for _, el := range content {
+			if !h.valueNamesFit(el) {
 				return false
 			}
 		}
 	}
 	if q, err := v.QNameValue(); err == nil && !h.identifierFits(q.Local) {
 		return false
-	}
-	if arr, err := v.Array(); err == nil {
-		if elems, err := arr.Any(); err == nil {
-			for _, el := range elems {
-				if !h.valueNamesFit(el) {
-					return false
-				}
-			}
-		}
 	}
 	return true
 }

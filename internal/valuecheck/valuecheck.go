@@ -22,13 +22,15 @@ var (
 	// SharedContent returns the content of the value itself, where the accessors
 	// return a copy: of an array the slice of its elements ([]float64 for
 	// ArrayOfDouble, []string or, if an element is missing, []*string for
-	// ArrayOfString, []xmlda.Value for ArrayOfAnyType). It is nil for any other
-	// value. The encoder reads every array with it, which can have 100,000
-	// elements. The caller must not change what it gets, nor hand it on.
+	// ArrayOfString, []xmlda.Value for ArrayOfAnyType), the []byte of a
+	// base64Binary, or the xmlda.RawValue of a vendor's type. It is nil for any
+	// other value. What goes over the wire can be large, and is only read. The
+	// caller must not change what it gets, nor hand it on.
 	SharedContent func(value any) any
 	// SetRaw makes the value one of a type that package xmlda does not know,
 	// with the content raw, an xmlda.RawValue. The caller has to have verified
-	// that the content is well-formed, with its namespaces.
+	// that the content is well-formed, with its namespaces, and must not use
+	// its bytes and its map any more: they belong to the value now.
 	SetRaw func(value, raw any)
 	// SetDuration makes the value a duration with the literal, which the caller
 	// has verified. In tests it stands for a value that cannot be sent, because

@@ -57,6 +57,8 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 
 	names := requestedProperties(req.ReturnAllProperties, req.PropertyNames)
 
+	namesForBackend := slices.Clone(names) // which may change them; names is needed again below
+
 	refs := make([]backend.ItemRef, len(req.ItemIDs))
 	reqs := make([]backend.PropertyRequest, 0, len(req.ItemIDs))
 	results := make([]backend.Result[[]backend.Property], len(req.ItemIDs))
@@ -81,7 +83,7 @@ func (h *Handler) handleGetProperties(ctx context.Context, w http.ResponseWriter
 		reqs = append(reqs, backend.PropertyRequest{
 			Ref:           ref,
 			All:           req.ReturnAllProperties,
-			Names:         names,
+			Names:         namesForBackend,
 			IncludeValues: req.ReturnPropertyValues,
 		})
 		reqIdx = append(reqIdx, i)

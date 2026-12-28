@@ -403,7 +403,7 @@ func TestAPI_NobodyMakesVendorContent(t *testing.T) {
 			// Whatever the name of the import. xmlda/checked.go sets them.
 			if id, ok := n.(*ast.Ident); ok && slices.Contains(unchecked, id.Name) && path.Dir(name) != "internal/valuecheck" {
 				uses[id.Name] = true
-				if path.Dir(name) != "internal/wire" && name != "xmlda/checked.go" {
+				if path.Dir(name) != "internal/wire" && name != "xmlda/checked.go" && (id.Name != "SharedContent" || name != "server/limits.go") {
 					t.Errorf("%s uses valuecheck.%s; only internal/wire may", name, id.Name)
 				}
 			}

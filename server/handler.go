@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,6 +144,8 @@ type Handler struct {
 // missing ProductVersion or list of locales is reported but not replaced,
 // as only the application knows them; the schema allows both to be absent.
 func (h *Handler) normalizeStatus(st backend.ServerStatus) backend.ServerStatus {
+	// It is kept, while the backend may go on to use its slice.
+	st.SupportedLocaleIDs = slices.Clone(st.SupportedLocaleIDs)
 	h.logAlteredText("ProductVersion", "", st.ProductVersion)
 	h.logAlteredText("StatusInfo", "", st.StatusInfo)
 	h.logAlteredText("VendorInfo", "", st.VendorInfo)

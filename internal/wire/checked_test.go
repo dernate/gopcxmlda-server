@@ -3,7 +3,6 @@ package wire
 import (
 	"encoding/xml"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 
@@ -13,20 +12,21 @@ import (
 
 const valueTag = `<Value xmlns:xsi="` + XSINamespace + `" xmlns:xsd="` + xmlda.XSDNamespace + `" xmlns:opc="` + xmlda.Namespace + `" xmlns:v="urn:v" xsi:type="%s">%s</Value>`
 
-// TestCheckedValue_ChangedBytesAreCheckedAgain: the bytes that Raw hands out
-// are the only part of a value that somebody else can change. If that happens
-// after the check, the encoder must not rely on it.
-func TestCheckedValue_ChangedBytesAreCheckedAgain(t *testing.T) {
+// TestCheckedValue_CannotBeChanged: a value is checked once, which is enough
+// because writing into what Raw returned changes nothing about it.
+func TestCheckedValue_CannotBeChanged(t *testing.T) {
 	const year = `<opc:anyType xsi:type="xsd:gYear">2026</opc:anyType>`
 	for name, tc := range map[string]struct {
 		xsiType, content string
+		sent             string
 		raw              func(xmlda.Value) (xmlda.RawValue, error)
 	}{
-		"value": {"xsd:gYear", "2026", xmlda.Value.Raw},
-		"element": {"opc:ArrayOfAnyType", year + year, func(v xmlda.Value) (xmlda.RawValue, error) {
+		"value":     {"xsd:gYear", "2026", ">2026<", xmlda.Value.Raw},
+		"namespace": {"v:T", "<v:a/>", `"urn:v"`, xmlda.Value.Raw},
+		"element": {"opc:ArrayOfAnyType", year + year, ">2026<", func(v xmlda.Value) (xmlda.RawValue, error) {
 			return elementsOfAny(t, v)[1].Raw()
 		}},
-		"nested element": {"opc:ArrayOfAnyType", `<opc:anyType xsi:type="opc:ArrayOfAnyType">` + year + `</opc:anyType>`, func(v xmlda.Value) (xmlda.RawValue, error) {
+		"nested element": {"opc:ArrayOfAnyType", `<opc:anyType xsi:type="opc:ArrayOfAnyType">` + year + `</opc:anyType>`, ">2026<", func(v xmlda.Value) (xmlda.RawValue, error) {
 			return elementsOfAny(t, elementsOfAny(t, v)[0])[0].Raw()
 		}},
 	} {
@@ -38,28 +38,30 @@ func TestCheckedValue_ChangedBytesAreCheckedAgain(t *testing.T) {
 			if err := valuecheck.Check(&v); err != nil {
 				t.Fatal(err)
 			}
-			encode := func() (checked int, err error) {
+			encode := func() (sent string, checked int) {
 				count := func(n int) { checked += n }
 				valuecheck.Counter.Store(&count)
 				defer valuecheck.Counter.Store(nil)
-				enc := xml.NewEncoder(io.Discard)
-				err = enc.EncodeElement(ItemValue{Value: &v}, xml.StartElement{Name: xml.Name{Local: "Items"}})
-				return checked, err
+				var out strings.Builder
+				if err := xml.NewEncoder(&out).EncodeElement(ItemValue{Value: &v}, xml.StartElement{Name: xml.Name{Local: "Items"}}); err != nil {
+					t.Fatal(err)
+				}
+				return out.String(), checked
 			}
-			if n, err := encode(); n != 0 || err != nil {
-				t.Errorf("%d bytes of a checked value were checked again, %v", n, err)
+			want, n := encode()
+			if n != 0 || !strings.Contains(want, tc.sent) {
+				t.Fatalf("%d bytes of a checked value were checked again, and it was written as %s", n, want)
 			}
 			raw, err := tc.raw(v)
 			if err != nil {
 				t.Fatal(err)
 			}
 			raw.InnerXML[0] = 'x'
-			if _, err := encode(); err == nil {
-				t.Error("a value that was changed after the check was encoded")
+			for prefix := range raw.Namespaces {
+				raw.Namespaces[prefix] = "urn:other"
 			}
-			raw.InnerXML[0] = '1'
-			if _, err := encode(); err != nil {
-				t.Errorf("a value that was changed to another possible one: %v", err)
+			if got, n := encode(); n != 0 || got != want {
+				t.Errorf("%d bytes were checked again, and after the change the value is written as\n%s\nnot\n%s", n, got, want)
 			}
 		})
 	}
