@@ -27,7 +27,8 @@ import (
 // And if no call is stuck, the backend honours its context, and a test that
 // hangs costs nothing but its time. Several items are then read at once as
 // soon as reading them singly has taken longer than that. A size that was
-// too much is not tried again, unless a dead item turns out to be why.
+// too much is not tried again, unless a dead item turns out to be why, or
+// smaller groups are answered so quickly that the size cannot be.
 //
 // What holds, with T the call timeout and "stuck" for a call that was given
 // up and has not returned:
@@ -58,11 +59,9 @@ import (
 //     read again: about 8 T, plus one T for each dead item, plus the number
 //     of items times the duration of a one-item read. If the backend honours
 //     its context, items are read in groups: 1000 then take about 25 T if a
-//     read takes up to 0.1 T, and 35 T at 0.4 T. But if something else holds
-//     up the read of a small group, the rest of that search makes do with
-//     smaller ones: 106 T instead of 8 T were measured for 1000 items at 0.1
-//     T, one of them dead, when it was a group of two. The next search is
-//     not affected. If more subscriptions than MaxConcurrentPolls are
+//     read takes up to 0.1 T, and 35 T at 0.4 T. If something else holds up
+//     the read of a group, that makes do with smaller ones for a while and
+//     takes a few T more. If more subscriptions than MaxConcurrentPolls are
 //     affected at once, they take turns.
 //  2. An item that comes and goes does that to its neighbours every time.
 //     Unreliable devices belong into subscriptions of their own.
@@ -163,10 +162,11 @@ type suspects struct {
 	spent time.Duration
 	// tooLarge, if not 0, is the size of a group whose read hung and that
 	// contained no dead item as far as is known. No other is made that large
-	// until an item is found dead or the queue is empty. It may have been a
-	// stall that had nothing to do with the size: if that hits a group of two
-	// after the dead items have been found, the rest are read singly.
-	tooLarge int
+	// until an item is found dead, the queue is empty, or it looks as if it had
+	// been a stall that had nothing to do with the size (testAnswered). hungGroups
+	// is how many such groups there have been.
+	tooLarge   int
+	hungGroups int
 	// wait is the pause after the latest hung test. searchAt is when items
 	// that have not been tested yet may be, retryAt when dead ones may.
 	wait              time.Duration
@@ -266,6 +266,7 @@ func (s *subState) testHung(items []*itemState, c *pendingCall, now time.Time) {
 		return
 	}
 	q.all, q.hungInRow, q.size, q.spent, q.tooLarge = false, 0, 0, 0, len(items)
+	q.hungGroups++
 	if returned {
 		for _, it := range items {
 			it.returned = true
@@ -311,11 +312,21 @@ func (s *subState) foundDead(it *itemState, returned bool, now time.Time) {
 // took is how long the test took. Once a whole timeout has gone into
 // answered ones, one that hangs is no longer the larger risk, and the next
 // are of twice as many items, unless that has been too much already.
+//
+// If it has, but by the time that this one took it should not have been, not
+// even by far, something else may have been the reason, and it is tried once
+// more. As a device may have reasons that do not show in the time, that is after
+// one timeout in answered tests, then two, then four and so on.
 func (s *subState) testAnswered(items []*itemState, took time.Duration) {
 	q := &s.suspects
 	timeout := s.mgr.cfg.callTimeout()
 	size := 2 * max(1, q.size)
-	if q.spent += took; q.spent >= timeout && (q.tooLarge == 0 || size < q.tooLarge) {
+	q.spent += took
+	if q.tooLarge != 0 && size >= q.tooLarge && q.spent >= timeout<<min(q.hungGroups-1, 30) &&
+		took*time.Duration(q.tooLarge)/time.Duration(len(items)) <= timeout/2 {
+		q.tooLarge = 0
+	}
+	if q.spent >= timeout && (q.tooLarge == 0 || size < q.tooLarge) {
 		q.size, q.spent = size, 0
 	}
 	for _, it := range items {
