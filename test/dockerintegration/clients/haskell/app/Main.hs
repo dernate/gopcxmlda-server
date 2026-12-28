@@ -76,10 +76,14 @@ allOptions =
     }
 
 readItem :: Text -> Opc.ReadRequestItem
-readItem n =
+readItem = readItemAs Nothing
+
+-- | An item whose value the server is to convert to the given type (ReqType).
+readItemAs :: Maybe Opc.QName -> Text -> Opc.ReadRequestItem
+readItemAs reqType n =
   Opc.ReadRequestItem
     { Opc._itemPath = Nothing,
-      Opc._reqType = Nothing,
+      Opc._reqType = reqType,
       Opc._itemName = Just n,
       Opc._clientItemHandle = Just n,
       Opc._maxAge = Nothing
@@ -133,12 +137,6 @@ browseUnder name =
 -- namespace plus the E_/S_ local name.
 opcCode :: Text -> Opc.QName
 opcCode = Opc.NamespacedQName opcNs
-
--- | Equality of what was written and what was read, with NaN equal to itself.
-sameValue :: Opc.Value -> Opc.Value -> Bool
-sameValue (Opc.DoubleValue a) (Opc.DoubleValue b) = a == b || isNaN a && isNaN b
-sameValue (Opc.FloatValue a) (Opc.FloatValue b) = a == b || isNaN a && isNaN b
-sameValue a b = a == b
 
 main :: IO ()
 main = do
@@ -204,13 +202,14 @@ main = do
       (show (fmap #revisedLocaleId (#result resp)))
 
   -- === Read ===============================================================
-  let readReq items =
+  let readReq = readReqItems . map readItem
+      readReqItems items =
         Opc.Read
           { Opc._options = Just allOptions,
             Opc._itemList =
               Just
                 Opc.ReadRequestItemList
-                  { Opc._items = V.fromList (map readItem items),
+                  { Opc._items = V.fromList items,
                     Opc._itemPath = Nothing,
                     Opc._reqType = Nothing,
                     Opc._maxAge = Nothing
@@ -356,30 +355,57 @@ main = do
   -- a number as show gives it: NaN, Infinity, -Infinity. The latter two are
   -- not literals of XML Schema, and the server accepts them only for clients
   -- like this one. The last value of each item is the one it started with.
+  --
+  -- CLIENT LIMITATION: it cannot read the literals that XML Schema has for
+  -- them, NaN, INF and -INF. Its floatContent and doubleContent
+  -- (Protocol/XmlParsing.hs:426-432) use the parser double of attoparsec, which
+  -- "does not accept string representations of "NaN" or "Infinity""
+  -- (Data/Attoparsec/Text.hs:397 in 0.14.4), and the whole response is lost
+  -- with the item. So what arrived is read as a string here (ReqType), and
+  -- that the plain read fails is asserted: when it no longer does, this has to
+  -- become a comparison of the values.
   let native =
-        [ ("boolean-true", valve, Opc.BooleanValue True),
-          ("boolean-false", valve, Opc.BooleanValue False),
-          ("double-nan", offset, Opc.DoubleValue (0 / 0)),
-          ("double-infinity", offset, Opc.DoubleValue (1 / 0)),
-          ("double-minus-infinity", offset, Opc.DoubleValue (-1 / 0)),
-          ("double-zero", offset, Opc.DoubleValue 0),
-          ("float-nan", trim, Opc.FloatValue (0 / 0)),
-          ("float-infinity", trim, Opc.FloatValue (1 / 0)),
-          ("float-minus-infinity", trim, Opc.FloatValue (-1 / 0)),
-          ("float-zero", trim, Opc.FloatValue 0)
+        [ ("boolean-true", valve, Opc.BooleanValue True, Nothing),
+          ("boolean-false", valve, Opc.BooleanValue False, Nothing),
+          ("double-nan", offset, Opc.DoubleValue (0 / 0), Just "NaN"),
+          ("double-infinity", offset, Opc.DoubleValue (1 / 0), Just "INF"),
+          ("double-minus-infinity", offset, Opc.DoubleValue (-1 / 0), Just "-INF"),
+          ("double-zero", offset, Opc.DoubleValue 0, Nothing),
+          ("float-nan", trim, Opc.FloatValue (0 / 0), Just "NaN"),
+          ("float-infinity", trim, Opc.FloatValue (1 / 0), Just "INF"),
+          ("float-minus-infinity", trim, Opc.FloatValue (-1 / 0), Just "-INF"),
+          ("float-zero", trim, Opc.FloatValue 0, Nothing)
         ]
-  forM_ native $ \(name, item, value) -> do
+      asString = Just (Opc.NamespacedQName "http://www.w3.org/2001/XMLSchema" "string")
+  forM_ native $ \(name, item, value, unreadable) -> do
     nativeWrite <- op Opc.write (writeReq [writeItem item value] False)
     withOk ("write-native-" <> name) nativeWrite $ \resp -> do
       let results = map #resultId (V.toList (maybe V.empty #items (#rItemList resp)))
       check ("write-native-" <> name) (results == [Nothing]) (show results)
     nativeRead <- op Opc.read (readReq [item])
-    withOk ("read-back-native-" <> name) nativeRead $ \resp -> do
-      let values = map #value (V.toList (maybe V.empty #items (#rItemList resp)))
-      check
-        ("read-back-native-" <> name)
-        (case values of [Just v] -> sameValue v value; _ -> False)
-        (show values)
+    case unreadable of
+      Nothing ->
+        withOk ("read-back-native-" <> name) nativeRead $ \resp -> do
+          let values = map #value (V.toList (maybe V.empty #items (#rItemList resp)))
+          check ("read-back-native-" <> name) (values == [Just value]) (show values)
+      Just literal -> do
+        stringRead <- op Opc.read (readReqItems [readItemAs asString item])
+        withOk ("read-back-native-" <> name <> "-as-string") stringRead $ \resp -> do
+          let values = map #value (V.toList (maybe V.empty #items (#rItemList resp)))
+          check
+            ("read-back-native-" <> name <> "-as-string")
+            (values == [Just (Opc.StringValue literal)])
+            (show values)
+        check
+          ("read-back-native-" <> name <> "-is-beyond-this-client")
+          ( case nativeRead of
+              Left (Opc.ParsingError e) -> "/RItemList/Items/Value/" `Text.isInfixOf` e
+              _ -> False
+          )
+          (either show (const "unexpectedly succeeded") nativeRead)
+  putStrLn
+    "NOTE read-back-native: this client cannot parse the xsd:float and xsd:double literals NaN, INF and -INF, \
+    \and fails to read any response that has one; it writes them, and what the server then has was read as a string"
 
   roRes <- op Opc.write (writeReq [writeItem temperature (Opc.DoubleValue 99)] False)
   withOk "write-read-only-parses" roRes $ \resp ->

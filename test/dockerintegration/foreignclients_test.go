@@ -182,7 +182,7 @@ func foreignClients() []foreignClientSpec {
 			// expensive layer depends only on stack.yaml and
 			// driver.cabal, so editing the driver does not rebuild it.
 			exitTimeout: 180 * time.Second,
-			minChecks:   70,
+			minChecks:   80,
 		},
 		{
 			name:        "zeep",
