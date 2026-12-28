@@ -138,13 +138,13 @@ func checkCode(t *testing.T, what string, code xmlda.ErrorCode) {
 // checkFailure checks the code of a whole-operation error.
 func checkFailure(t *testing.T, what string, err error) {
 	t.Helper()
-	var be *backend.BackendError
+	var be *backend.Error
 	if !errors.As(err, &be) {
 		return
 	}
-	checkCode(t, what+"'s BackendError.Code", be.Code)
+	checkCode(t, what+"'s backend.Error.Code", be.Code)
 	if !be.Code.IsError() {
-		t.Errorf("%s returned a BackendError with the code %q. An error needs an E_ code; the client "+
+		t.Errorf("%s returned a backend.Error with the code %q. An error needs an E_ code; the client "+
 			"gets E_FAIL instead.", what, be.Code.Local)
 	}
 }
@@ -503,7 +503,7 @@ func testBrowseCursorIsUntrusted(t *testing.T, f Fixture) {
 			})
 			if code := backend.ErrorCodeFor(err); pages && (err == nil || code != xmlda.ErrInvalidContinuationPoint) {
 				t.Errorf("Browse with the continuation point %q, which the backend never issued, returned the error %v; "+
-					"want a backend.BackendError with xmlda.ErrInvalidContinuationPoint", cursor, err)
+					"want a backend.Error with xmlda.ErrInvalidContinuationPoint", cursor, err)
 			}
 		}()
 	}
@@ -521,14 +521,14 @@ func testBrowseUnknownLevel(t *testing.T, f Fixture) {
 	_, err := f.Backend.Browser.Browse(context.Background(), backend.BrowseRequest{Ref: f.UnknownItem, Filter: xmlda.BrowseFilterAll})
 	if err == nil {
 		t.Fatal("Browse of a level that does not exist succeeded. The client takes that for a level without " +
-			"children; return a backend.BackendError with xmlda.ErrUnknownItemName.")
+			"children; return a backend.Error with xmlda.ErrUnknownItemName.")
 	}
 	checkFailure(t, "Browse", err)
 	switch code := backend.ErrorCodeFor(err); code {
 	case xmlda.ErrUnknownItemName, xmlda.ErrUnknownItemPath, xmlda.ErrInvalidItemName, xmlda.ErrInvalidItemPath:
 	default:
 		t.Errorf("Browse of a level that does not exist fails with %s (%v); the client has to get the code that "+
-			"says so, for example a backend.BackendError with xmlda.ErrUnknownItemName", code.Local, err)
+			"says so, for example a backend.Error with xmlda.ErrUnknownItemName", code.Local, err)
 	}
 }
 

@@ -94,7 +94,7 @@ func TestHandleGetProperties_RequestReachesTheBackend(t *testing.T) {
 func TestHandleGetProperties_BackendErrors(t *testing.T) {
 	for fault, want := range map[xmlda.ErrorCode]string{{}: "E_FAIL", xmlda.ErrOutOfMemory: "E_OUTOFMEMORY",
 		xmlda.ErrServerState: "E_SERVERSTATE", xmlda.ErrTimedOut: "E_TIMEDOUT"} {
-		f := failingBackend{&backend.BackendError{Code: fault}}
+		f := failingBackend{&backend.Error{Code: fault}}
 		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: f, Properties: f}, Config{}, nil)
 		if got := decodeFault(t, postSOAP(t, h, getPropertiesRequestBody("A"))); got == nil || got.Code.Local != want {
 			t.Errorf("%v: got %+v, want %s", fault, got, want)

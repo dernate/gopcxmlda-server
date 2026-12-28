@@ -19,7 +19,7 @@ procedure.
 - A non-nil top-level `error` from any backend method is always a whole-operation failure → always becomes
   a `soap.Fault`. The server applies a deterministic default (`errors.Is(err, context.DeadlineExceeded)` →
   `E_TIMEDOUT`, else `E_FAIL`) so a simple backend needs zero OPC vocabulary knowledge for infrastructure
-  failures. An opt-in escape hatch, `backend.BackendError{Fault FaultCode, Err error}`, lets a backend that
+  failures. An opt-in escape hatch, `backend.Error{Fault FaultCode, Err error}`, lets a backend that
   *does* want precision (e.g. explicit busy/access-denied at the whole-call level) signal it, detected via
   `errors.As`.
 

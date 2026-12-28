@@ -88,7 +88,7 @@ type ChangeNotifier interface {
 
 Full field-level detail for `ItemRef`, `ItemSample`, `Result[T]`, `ReadRequestItem`, `WriteRequestItem`,
 `WriteOutcome`, `BrowseRequest`/`BrowseResult`/`BrowseElement`, `PropertyRequest`/`Property`,
-`WatchRequest`/`ChangeEvent`, and `BackendError` lives in the `backend` package's GoDoc — this document
+`WatchRequest`/`ChangeEvent`, and `Error` lives in the `backend` package's GoDoc — this document
 tracks the interface shapes an application implements against, not every field.
 
 ## Wire vocabulary an application will see

@@ -36,7 +36,7 @@ func TestHandleBrowse_FaultCodesOfTheBackend(t *testing.T) {
 		vendorCode("E_BUS_OFF"):           false,
 	} {
 		t.Run(code.Local, func(t *testing.T) {
-			f, log := failingBackend{&backend.BackendError{Code: code, Err: errors.New("cause")}}, &recordingLogger{}
+			f, log := failingBackend{&backend.Error{Code: code, Err: errors.New("cause")}}, &recordingLogger{}
 			h, err := New(Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: f, Browser: f}, Logger: log}, Config{})
 			if err != nil {
 				t.Fatal(err)
@@ -113,7 +113,7 @@ func TestHandlePolledRefresh_CodesOfPushedChanges(t *testing.T) {
 		{"error code", backend.ChangeEvent{ResultID: xmlda.ErrUnknownItemName}, xmlda.ErrUnknownItemName, 0},
 		{"the sample of an error is ignored", backend.ChangeEvent{Sample: sample(9), ResultID: xmlda.ErrAccessDenied}, xmlda.ErrAccessDenied, 0},
 		{"recovery", backend.ChangeEvent{Sample: sample(2)}, xmlda.ErrorCode{}, 2},
-		{"Err decides the code", backend.ChangeEvent{Err: &backend.BackendError{Code: vendorCode("E_BUS_OFF")}}, vendorCode("E_BUS_OFF"), 0},
+		{"Err decides the code", backend.ChangeEvent{Err: &backend.Error{Code: vendorCode("E_BUS_OFF")}}, vendorCode("E_BUS_OFF"), 0},
 		{"ResultID goes before Err", backend.ChangeEvent{ResultID: xmlda.ErrAccessDenied, Err: errors.New("x")}, xmlda.ErrAccessDenied, 0},
 		{"Err goes before a success code", backend.ChangeEvent{Sample: sample(3), ResultID: vendorCode("S_ESTIMATED"), Err: errors.New("x")}, xmlda.ErrFail, 0},
 	} {

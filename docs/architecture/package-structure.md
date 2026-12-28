@@ -91,7 +91,7 @@ xmlda/
 
 backend/
   backend.go        StatusProvider, Reader, Writer, Browser, PropertyReader, ChangeNotifier,
-                     Backend, domain types (ItemRef, ItemSample, Result[T], BackendError)
+                     Backend, domain types (ItemRef, ItemSample, Result[T], Error)
 
 clock/
   clock.go          Clock, Timer, Real

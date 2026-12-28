@@ -416,9 +416,9 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 	// empty; what does not exist is an error, with the code that says so.
 	switch {
 	case req.Ref.ItemPath != "":
-		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemPath}
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemPath}
 	case !isBranch && !isItem:
-		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
 	}
 	sort.Strings(children) // deterministic order, required for stable pagination across calls
 
@@ -452,7 +452,7 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 	if req.ContinuationPoint != "" {
 		n, err := strconv.Atoi(req.ContinuationPoint)
 		if err != nil || n < 0 || n > len(candidates) {
-			return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrInvalidContinuationPoint,
+			return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrInvalidContinuationPoint,
 				Err: fmt.Errorf("memorybackend: invalid continuation point %q", req.ContinuationPoint)}
 		}
 		start = n

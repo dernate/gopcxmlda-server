@@ -195,7 +195,7 @@ returns — you never choose between them with conditional logic:
   could occupy) — set it directly to the `xmlda.ErrorCode` that matches the situation (`xmlda.ErrUnknownItemName`,
   `xmlda.ErrReadOnly`, `xmlda.ErrRange`, ...).
 - If a whole-operation failure needs to be more specific than the `E_TIMEDOUT`/`E_FAIL` default (e.g.
-  "busy" or "access denied" at the whole-operation level), return `&backend.BackendError{Fault: backend.FaultBusy, Err: err}`
+  "busy" or "access denied" at the whole-operation level), return `&backend.Error{Fault: backend.FaultBusy, Err: err}`
   instead of a bare `error` — the server checks for this via `errors.As` before falling back to the default.
 
 See [`docs/specification/error-mapping.md`](specification/error-mapping.md) for the full standard-code table

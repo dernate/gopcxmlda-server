@@ -246,7 +246,7 @@ type BrowseRequest struct {
 	// underneath it — so a cursor used as an index, an offset, a key or a
 	// path must be range-checked and existence-checked like any other
 	// client-supplied value. For a cursor that no longer makes sense return
-	// a BackendError with xmlda.ErrInvalidContinuationPoint, not an empty
+	// an Error with xmlda.ErrInvalidContinuationPoint, not an empty
 	// page, which would tell the client that it has seen everything.
 	ContinuationPoint   string
 	MaxElementsReturned int
@@ -290,7 +290,7 @@ type BrowseResult struct {
 //
 // If Ref is no part of the address space, or the backend cannot use the
 // continuation point or a filter, that is an error with the code for it; see
-// BackendError. An empty result says something else: "If the level … is
+// Error. An empty result says something else: "If the level … is
 // valid, but does not have any children, then the Browse will succeed" (§3.8.2,
 // p.73), as it does if the filters leave nothing.
 type Browser interface {
@@ -470,11 +470,11 @@ type ChangeNotifier interface {
 	WatchItems(ctx context.Context, items []WatchRequest) (<-chan ChangeEvent, error)
 }
 
-// BackendError is an error that says what the client is told. Return it from
+// Error is an error that says what the client is told. Return it from
 // a backend method, as it is or wrapped, if the whole call failed for a
 // reason the specification or the vendor has a code for:
 //
-//	return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+//	return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
 //
 // The client gets a SOAP fault with Code and the text for it, never Err,
 // which goes to the server's log alone. Any other error becomes E_TIMEDOUT
@@ -488,7 +488,7 @@ type ChangeNotifier interface {
 //   - GetProperties, Read, Write: none. What is wrong with one item belongs
 //     in that item's Result.ResultID; an error would take the results of
 //     all others away.
-type BackendError struct {
+type Error struct {
 	// Code is a critical code, one of xmlda's or the vendor's own, which
 	// "must be qualified with a vendor-specific namespace" (§3.1.9, p.38)
 	// and begins with "E_" as well. If it is missing or does not begin so,
@@ -501,7 +501,7 @@ type BackendError struct {
 }
 
 // Error implements the error interface.
-func (e *BackendError) Error() string {
+func (e *Error) Error() string {
 	if e.Err == nil {
 		return "backend: " + ErrorCodeFor(e).Local
 	}
@@ -509,15 +509,15 @@ func (e *BackendError) Error() string {
 }
 
 // Unwrap supports errors.Is/errors.As against the wrapped error.
-func (e *BackendError) Unwrap() error { return e.Err }
+func (e *Error) Unwrap() error { return e.Err }
 
 // ErrorCodeFor maps an error from a backend call to the xmlda.ErrorCode it is
-// reported as (ADR-005); BackendError says how. It is the single mapping used
+// reported as (ADR-005); Error says how. It is the single mapping used
 // both for whole-operation SOAP faults (server layer) and for the per-item
 // ResultID of an asynchronously-failing subscribed item (subscription
 // layer), so the two can never drift apart.
 func ErrorCodeFor(err error) xmlda.ErrorCode {
-	var be *BackendError
+	var be *Error
 	switch {
 	case errors.As(err, &be):
 		if be.Code.IsError() {

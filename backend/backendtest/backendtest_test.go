@@ -63,7 +63,7 @@ func (w wholeOpErrorReader) Read(ctx context.Context, items []backend.ReadReques
 	return w.goodReader.Read(ctx, items)
 }
 
-var errUnknown = &backend.BackendError{Code: xmlda.ErrNotSupported}
+var errUnknown = &backend.Error{Code: xmlda.ErrNotSupported}
 
 // No embedded goodReader: backend.Reader is a single-method interface
 // and this type overrides that method, so the embedding was dead weight.
@@ -207,11 +207,11 @@ func goodBrowse(req backend.BrowseRequest) (backend.BrowseResult, error) {
 	all := []backend.BrowseElement{{Name: "ok", Ref: &backend.ItemRef{ItemName: "ok"}, IsItem: true}, {Name: "b", IsItem: true}}
 	switch {
 	case req.Ref.ItemName == "missing":
-		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrUnknownItemName}
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
 	case req.ContinuationPoint == "1":
 		return backend.BrowseResult{Elements: all[1:]}, nil
 	case req.ContinuationPoint != "":
-		return backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrInvalidContinuationPoint}
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrInvalidContinuationPoint}
 	case req.MaxElementsReturned == 1:
 		return backend.BrowseResult{Elements: all[:1], ContinuationPoint: "1", MoreElements: true}, nil
 	}
@@ -241,8 +241,8 @@ func TestSuite_ChecksTheErrorsOfBrowse(t *testing.T) {
 		"does not page":   {notPaging, false, false},
 		"empty success":   {answer(backend.BrowseResult{}, nil), true, true},
 		"plain error":     {answer(backend.BrowseResult{}, context.Canceled), true, true},
-		"a success code":  {answer(backend.BrowseResult{}, &backend.BackendError{Code: xmlda.SuccessClamp}), true, true},
-		"only a vendor's": {answer(backend.BrowseResult{}, &backend.BackendError{Code: xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:v", Local: "E_GONE"}}}), true, true},
+		"a success code":  {answer(backend.BrowseResult{}, &backend.Error{Code: xmlda.SuccessClamp}), true, true},
+		"only a vendor's": {answer(backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:v", Local: "E_GONE"}}}), true, true},
 	} {
 		f := fixtureFor(goodReader{})
 		f.Backend.Browser = tc.browse
@@ -281,7 +281,7 @@ func TestSuite_ChecksEvents(t *testing.T) {
 		"nothing":                   {backend.ChangeEvent{Ref: ok}, true},
 		"S_ code without a value":   {backend.ChangeEvent{Ref: ok, ResultID: vendorCode}, true},
 		"S_ code with an Err":       {backend.ChangeEvent{Ref: ok, Sample: value, ResultID: vendorCode, Err: context.Canceled}, true},
-		"Err without a usable code": {backend.ChangeEvent{Ref: ok, Err: &backend.BackendError{}}, true},
+		"Err without a usable code": {backend.ChangeEvent{Ref: ok, Err: &backend.Error{}}, true},
 		"another item":              {backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "other"}, Sample: value}, true},
 	} {
 		if failed := runCapturing(t, "event", testWatchEvents, fixtureFor(eventReader{ev: tc.ev})); failed != tc.fails {

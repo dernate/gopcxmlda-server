@@ -26,14 +26,14 @@ func TestBackendErrorFault_ADR005Mapping(t *testing.T) {
 		err      error
 		wantCode xmlda.ErrorCode
 	}{
-		{"BackendError Busy", &backend.BackendError{Code: xmlda.ErrBusy, Err: errors.New("busy")}, xmlda.ErrBusy},
-		{"BackendError AccessDenied", &backend.BackendError{Code: xmlda.ErrAccessDenied, Err: errors.New("denied")}, xmlda.ErrAccessDenied},
-		{"BackendError ServerState", &backend.BackendError{Code: xmlda.ErrServerState, Err: errors.New("state")}, xmlda.ErrServerState},
-		{"BackendError OutOfMemory", &backend.BackendError{Code: xmlda.ErrOutOfMemory, Err: errors.New("oom")}, xmlda.ErrOutOfMemory},
-		{"BackendError TimedOut", &backend.BackendError{Code: xmlda.ErrTimedOut, Err: errors.New("timeout")}, xmlda.ErrTimedOut},
-		{"BackendError NotSupported", &backend.BackendError{Code: xmlda.ErrNotSupported, Err: errors.New("nope")}, xmlda.ErrNotSupported},
-		{"BackendError without a code falls back to E_FAIL", &backend.BackendError{Err: errors.New("?")}, xmlda.ErrFail},
-		{"BackendError with a success code falls back to E_FAIL", &backend.BackendError{Code: xmlda.SuccessClamp, Err: errors.New("?")}, xmlda.ErrFail},
+		{"Error Busy", &backend.Error{Code: xmlda.ErrBusy, Err: errors.New("busy")}, xmlda.ErrBusy},
+		{"Error AccessDenied", &backend.Error{Code: xmlda.ErrAccessDenied, Err: errors.New("denied")}, xmlda.ErrAccessDenied},
+		{"Error ServerState", &backend.Error{Code: xmlda.ErrServerState, Err: errors.New("state")}, xmlda.ErrServerState},
+		{"Error OutOfMemory", &backend.Error{Code: xmlda.ErrOutOfMemory, Err: errors.New("oom")}, xmlda.ErrOutOfMemory},
+		{"Error TimedOut", &backend.Error{Code: xmlda.ErrTimedOut, Err: errors.New("timeout")}, xmlda.ErrTimedOut},
+		{"Error NotSupported", &backend.Error{Code: xmlda.ErrNotSupported, Err: errors.New("nope")}, xmlda.ErrNotSupported},
+		{"Error without a code falls back to E_FAIL", &backend.Error{Err: errors.New("?")}, xmlda.ErrFail},
+		{"Error with a success code falls back to E_FAIL", &backend.Error{Code: xmlda.SuccessClamp, Err: errors.New("?")}, xmlda.ErrFail},
 		{"context.DeadlineExceeded maps to E_TIMEDOUT", context.DeadlineExceeded, xmlda.ErrTimedOut},
 		{"wrapped context.DeadlineExceeded still maps to E_TIMEDOUT", errWrap(context.DeadlineExceeded), xmlda.ErrTimedOut},
 		{"a plain error falls back to E_FAIL", errors.New("boom"), xmlda.ErrFail},
@@ -69,7 +69,7 @@ func TestBackendErrorFault_NeverLeaksInternalErrorText(t *testing.T) {
 	status := newTestStatus()
 	reader := newTestReader()
 	secret := "internal-db-connection-string-leaked"
-	browser := &testBrowser{err: &backend.BackendError{Code: xmlda.ErrBusy, Err: errors.New(secret)}}
+	browser := &testBrowser{err: &backend.Error{Code: xmlda.ErrBusy, Err: errors.New(secret)}}
 	be := backend.Backend{Status: status, Reader: reader, Browser: browser}
 	h := newTestHandler(t, be, Config{}, clock.Real{})
 

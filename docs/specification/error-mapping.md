@@ -59,7 +59,7 @@ without special-casing).
   so no generic inference is attempted.
 - **Whole-operation infrastructure failures**: the backend returns a plain Go `error`. The server applies a
   deterministic default: `errors.Is(err, context.DeadlineExceeded)` → `E_TIMEDOUT`; anything else →
-  `E_FAIL`. A backend wanting more precision can return `*backend.BackendError{Fault, Err}`; the server
+  `E_FAIL`. A backend wanting more precision can return `*backend.Error{Fault, Err}`; the server
   checks for it via `errors.As` before falling back to the default. This keeps simple backends simple (no
   OPC vocabulary knowledge required for infrastructure errors) while letting sophisticated backends be
   exact.

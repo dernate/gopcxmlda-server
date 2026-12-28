@@ -63,7 +63,7 @@ func TestHandlePolledRefresh_FailedPollIsReported(t *testing.T) {
 	}{
 		{"plain error", errors.New("secret device address 10.0.0.7"), xmlda.ErrFail},
 		{"deadline", context.DeadlineExceeded, xmlda.ErrTimedOut},
-		{"backend error", &backend.BackendError{Code: xmlda.ErrAccessDenied}, xmlda.ErrAccessDenied},
+		{"backend error", &backend.Error{Code: xmlda.ErrAccessDenied}, xmlda.ErrAccessDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := clocktest.New(testEpoch)

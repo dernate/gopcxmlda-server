@@ -324,7 +324,7 @@ func TestFault12_OnTheWire(t *testing.T) {
 		xmlda.ErrAccessDenied: "Sender", xmlda.ErrNotSupported: "Sender",
 	} {
 		t.Run("backend/"+code.Local, func(t *testing.T) {
-			b := &testBrowser{err: &backend.BackendError{Code: code, Err: errors.New("x")}}
+			b := &testBrowser{err: &backend.Error{Code: code, Err: errors.New("x")}}
 			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Browser: b}, Config{}, nil)
 			ask(t, h, browseRequestBody(), value, opc(code))
 		})

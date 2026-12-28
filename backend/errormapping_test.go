@@ -28,18 +28,18 @@ func TestErrorCodeFor(t *testing.T) {
 		{"wrapped deadline still becomes E_TIMEDOUT",
 			fmt.Errorf("reading tag: %w", context.DeadlineExceeded), xmlda.ErrTimedOut},
 		{"cancellation is not a timeout", context.Canceled, xmlda.ErrFail},
-		{"BackendError is honored precisely",
-			&backend.BackendError{Code: xmlda.ErrAccessDenied}, xmlda.ErrAccessDenied},
-		{"wrapped BackendError is still honored",
-			fmt.Errorf("layer: %w", &backend.BackendError{Code: xmlda.ErrBusy}), xmlda.ErrBusy},
-		{"BackendError wins over the deadline it wraps",
-			&backend.BackendError{Code: xmlda.ErrServerState, Err: context.DeadlineExceeded},
+		{"Error is honored precisely",
+			&backend.Error{Code: xmlda.ErrAccessDenied}, xmlda.ErrAccessDenied},
+		{"wrapped Error is still honored",
+			fmt.Errorf("layer: %w", &backend.Error{Code: xmlda.ErrBusy}), xmlda.ErrBusy},
+		{"Error wins over the deadline it wraps",
+			&backend.Error{Code: xmlda.ErrServerState, Err: context.DeadlineExceeded},
 			xmlda.ErrServerState},
-		{"a vendor's code is kept", &backend.BackendError{Code: vendorCode("E_BUS_OFF")}, vendorCode("E_BUS_OFF")},
-		{"no code falls back to E_FAIL", &backend.BackendError{}, xmlda.ErrFail},
-		{"no code hides the deadline it wraps", &backend.BackendError{Err: context.DeadlineExceeded}, xmlda.ErrFail},
-		{"a success code is no failure", &backend.BackendError{Code: xmlda.SuccessClamp}, xmlda.ErrFail},
-		{"neither is a code without prefix", &backend.BackendError{Code: vendorCode("BUS_OFF")}, xmlda.ErrFail},
+		{"a vendor's code is kept", &backend.Error{Code: vendorCode("E_BUS_OFF")}, vendorCode("E_BUS_OFF")},
+		{"no code falls back to E_FAIL", &backend.Error{}, xmlda.ErrFail},
+		{"no code hides the deadline it wraps", &backend.Error{Err: context.DeadlineExceeded}, xmlda.ErrFail},
+		{"a success code is no failure", &backend.Error{Code: xmlda.SuccessClamp}, xmlda.ErrFail},
+		{"neither is a code without prefix", &backend.Error{Code: vendorCode("BUS_OFF")}, xmlda.ErrFail},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := backend.ErrorCodeFor(tc.err); got != tc.want {
@@ -58,9 +58,9 @@ func vendorCode(local string) xmlda.ErrorCode {
 // type must not panic on the nil dereference, because the message is
 // produced on the error path of a request that has already gone wrong.
 func TestBackendError_SurvivesAForgottenErr(t *testing.T) {
-	e := &backend.BackendError{Code: xmlda.ErrBusy}
+	e := &backend.Error{Code: xmlda.ErrBusy}
 	if got := e.Error(); got == "" {
-		t.Error("Error() on a BackendError with no wrapped error produced an empty message")
+		t.Error("Error() on an Error with no wrapped error produced an empty message")
 	}
 	if e.Unwrap() != nil {
 		t.Error("Unwrap() invented an error that was never set")
@@ -70,12 +70,12 @@ func TestBackendError_SurvivesAForgottenErr(t *testing.T) {
 	}
 
 	inner := errors.New("device offline")
-	wrapped := &backend.BackendError{Code: xmlda.ErrTimedOut, Err: inner}
+	wrapped := &backend.Error{Code: xmlda.ErrTimedOut, Err: inner}
 	if wrapped.Error() != inner.Error() {
 		t.Errorf("Error() = %q, want the wrapped error's own message", wrapped.Error())
 	}
 	if !errors.Is(wrapped, inner) {
-		t.Error("errors.Is cannot see through BackendError")
+		t.Error("errors.Is cannot see through Error")
 	}
 }
 

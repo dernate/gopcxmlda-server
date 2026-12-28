@@ -262,7 +262,7 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 		return nil, ctx.Err()
 	})
 	itsOwn := funcWriter(func(context.Context, []backend.WriteRequestItem) (writeResults, error) {
-		return nil, &backend.BackendError{Code: xmlda.ErrTimedOut}
+		return nil, &backend.Error{Code: xmlda.ErrTimedOut}
 	})
 	stuck := make(chan struct{})
 	defer close(stuck)
@@ -307,7 +307,7 @@ func TestInterruptedWrite_SaysWhatIsUnknown(t *testing.T) {
 		})
 	}
 	// Any other failure keeps its text.
-	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: failingBackend{&backend.BackendError{Code: xmlda.ErrAccessDenied}}}
+	be := backend.Backend{Status: newTestStatus(), Reader: newTestReader(), Writer: failingBackend{&backend.Error{Code: xmlda.ErrAccessDenied}}}
 	if f := decodeFault(t, postSOAP(t, newTestHandler(t, be, Config{}, nil), writeBody("true", "", writeItem("A", intValue)))); f == nil || strings.Contains(f.Text, "written") {
 		t.Errorf("got %+v, want E_ACCESS_DENIED with its own text", f)
 	}

@@ -242,7 +242,7 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 		for _, it := range moved {
 			ev := backend.ChangeEvent{Ref: backend.ItemRef{ItemName: it.name}, Sample: it.state.sample(clk.Now())}
 			if ev.ResultID = it.state.code; ev.ResultID.IsError() && it.state.val%2 == 0 {
-				ev.ResultID, ev.Err = xmlda.ErrorCode{}, &backend.BackendError{Code: it.state.code}
+				ev.ResultID, ev.Err = xmlda.ErrorCode{}, &backend.Error{Code: it.state.code}
 			}
 			ch := pusher.events[it.name[0]-'0']
 			ch <- ev
