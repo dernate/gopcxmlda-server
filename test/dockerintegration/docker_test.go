@@ -116,7 +116,7 @@ func newDockerServerWithContainer(t *testing.T) (*gopcxmlda.Server, testcontaine
 		ExposedPorts: []string{"8080/tcp"},
 		WaitingFor:   wait.ForListeningPort("8080/tcp").WithStartupTimeout(120 * time.Second),
 	}
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+	container, err := startContainer(t, ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: req,
 		Started:          true,
 	})

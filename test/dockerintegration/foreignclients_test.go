@@ -60,7 +60,10 @@ func TestForeignClients_DriveEveryOperation(t *testing.T) {
 	requireDocker(t)
 	ctx := context.Background()
 
-	net, err := tcnetwork.New(ctx)
+	// Creating the network starts the reaper, if nothing has yet.
+	net, err := retryPortCollision(t,
+		func() (*testcontainers.DockerNetwork, error) { return tcnetwork.New(ctx) },
+		func(*testcontainers.DockerNetwork) error { return nil })
 	if err != nil {
 		t.Fatalf("creating network: %v", err)
 	}
@@ -74,7 +77,7 @@ func TestForeignClients_DriveEveryOperation(t *testing.T) {
 
 	const serverAlias = "opcxmlda-server"
 	var serverBuild buildLog
-	server, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+	server, err := startContainer(t, ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			FromDockerfile: testcontainers.FromDockerfile{
 				Context:        "../..",
@@ -224,7 +227,7 @@ func runForeignClient(t *testing.T, netName, serverAlias string, spec foreignCli
 	ctx := context.Background()
 
 	var clientBuild buildLog
-	client, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+	client, err := startContainer(t, ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			FromDockerfile: testcontainers.FromDockerfile{
 				Context:    "../..",
