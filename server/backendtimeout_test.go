@@ -53,6 +53,7 @@ func TestBackendTimeout_WhatEndsTheWaiting(t *testing.T) {
 		// atRequestEnd: given up at the end of the request with a negative
 		// BackendTimeout, too.
 		atRequestEnd bool
+		noCache      bool // Config.StatusCacheTTL < 0
 	}{
 		"Read":          {body: opElement("Read", "", `<ItemList><Items ItemName="A"/></ItemList>`)},
 		"Write":         {body: opElement("Write", "", `<ItemList>`+writeItem("A", intValue)+`</ItemList>`)},
@@ -63,6 +64,9 @@ func TestBackendTimeout_WhatEndsTheWaiting(t *testing.T) {
 		// The state that every operation but GetStatus asks for first is
 		// fetched apart from the request, which stops waiting for it.
 		"the server state": {body: opElement("Read", "", `<ItemList><Items ItemName="A"/></ItemList>`), deafStatus: true, atRequestEnd: true},
+		// Not cached, it is a call of the request like the others: nothing
+		// ends the waiting if BackendTimeout is negative.
+		"the server state, not cached": {body: opElement("Read", "", `<ItemList><Items ItemName="A"/></ItemList>`), deafStatus: true, noCache: true},
 	}
 	for name, op := range ops {
 		for limits, tc := range map[string]struct {
@@ -76,8 +80,12 @@ func TestBackendTimeout_WhatEndsTheWaiting(t *testing.T) {
 			t.Run(name+"/"+limits, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					d := deafBackend{release: make(chan struct{}), deafStatus: op.deafStatus}
+					cfg := Config{RequestTimeout: tc.request, BackendTimeout: tc.call, ReapInterval: time.Hour}
+					if op.noCache {
+						cfg.StatusCacheTTL = -1
+					}
 					h := newTestHandler(t, backend.Backend{Status: d, Reader: d, Writer: d, Browser: d, Properties: d},
-						Config{RequestTimeout: tc.request, BackendTimeout: tc.call, ReapInterval: time.Hour}, bubbleClock{})
+						cfg, bubbleClock{})
 					want := tc.want
 					if want == 0 && op.atRequestEnd {
 						want = tc.request

@@ -196,20 +196,31 @@ type Config struct {
 	// when the request's context ends, whichever comes first: after
 	// RequestTimeout, at its RequestDeadline, or when the client is gone.
 	// With the default it is therefore the request that ends the waiting;
-	// only a value below RequestTimeout gives up sooner. The server state
-	// that operations other than GetStatus need is fetched apart from any
-	// request: BackendTimeout ends that fetch, and each request stops
-	// waiting for it when its own context ends. The reads of polling and
-	// WatchItems get PollTimeout, or BackendTimeout if that is less.
+	// only a value below RequestTimeout gives up sooner. Subscribe's
+	// GetProperties for the ranges of deadbands is given up earlier still,
+	// after 2 seconds, or a quarter of the time the request has left if that
+	// is less. The reads of polling and WatchItems get PollTimeout, or
+	// BackendTimeout if that is less.
+	//
+	// The server state that operations other than GetStatus need is, while
+	// StatusCacheTTL is not negative, fetched apart from any request:
+	// BackendTimeout ends that fetch, and each request stops waiting for it
+	// when its own context ends. With a negative StatusCacheTTL there is no
+	// such fetch: every operation calls GetStatus for itself, like the calls
+	// above.
 	//
 	// Zero applies the built-in default (RequestTimeout plus 5 seconds). With
 	// a negative value the calls of Read, Write, Browse, GetProperties and
 	// GetStatus are waited for until they return, whatever their context
 	// says, and so is the fetch of the state; Subscribe still gives its calls
-	// up with the request, and polling after PollTimeout.
+	// up with the request, and polling after PollTimeout. If StatusCacheTTL is
+	// negative as well, nothing bounds the GetStatus before an operation, and a
+	// GetStatus that does not return holds that request, and its
+	// MaxConcurrentRequests slot, for ever.
 	//
-	// How many calls left behind there can be, MaxConcurrentPolls says: those
-	// of Read, Write, Browse and GetProperties have no limit.
+	// How many calls left behind by polling and Subscribe there can be,
+	// MaxConcurrentPolls says. Those of Read, Write, Browse, GetProperties and
+	// GetStatus that requests leave behind have no limit.
 	BackendTimeout time.Duration
 	// RequestTimeout bounds the processing of every operation except
 	// SubscriptionPolledRefresh, from the request having been read to its
@@ -464,8 +475,11 @@ type Config struct {
 	// costs nothing in correctness. GetStatus's own response is never
 	// served from this cache: that operation always re-fetches, so a
 	// client explicitly asking for the status still gets a live answer.
-	// Zero applies the built-in default (250ms); a negative value disables
-	// caching entirely (a fresh fetch per request, the previous behavior).
+	// Zero applies the built-in default (250ms). A negative value disables
+	// caching: every operation calls GetStatus itself, bounded by
+	// BackendTimeout and the request's context. With a negative BackendTimeout
+	// as well, nothing bounds that call, and a GetStatus that does not return
+	// holds the request and its MaxConcurrentRequests slot for ever.
 	StatusCacheTTL time.Duration
 
 	// BodyReadTimeout bounds how long the Handler waits for a request's
