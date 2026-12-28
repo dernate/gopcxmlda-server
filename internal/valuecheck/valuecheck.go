@@ -20,3 +20,7 @@ var (
 // Counter, if a test has set it, is told how many bytes of a value are read to
 // check it.
 var Counter atomic.Pointer[func(n int)]
+
+// Measured, if a test has set it, is told how many bytes were encoded to find
+// out how much room an item takes in a reply.
+var Measured atomic.Pointer[func(n int64)]

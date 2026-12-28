@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
@@ -447,5 +449,73 @@ func TestValueCost_SubscribeDecidesByType(t *testing.T) {
 				t.Errorf("%s, %s: E_BADTYPE for %d items: %.300s", op, name, n, raw)
 			}
 		}
+	}
+}
+
+// TestValueCost_RefreshMeasuresNoMoreThanTheLimit: what a refresh that is too
+// large encodes, to find out what of it fits, depends on the size of a reply
+// and not on the number of items. The values are such that they look much
+// smaller than they are.
+func TestValueCost_RefreshMeasuresNoMoreThanTheLimit(t *testing.T) {
+	for name, v := range map[string]xmlda.Value{
+		"small elements":     xmlda.NewArrayValue(xmlda.NewAnyArray(slices.Repeat([]xmlda.Value{xmlda.NewInt32(1)}, 1000))),
+		"entities":           xmlda.NewString(strings.Repeat(`"`, 20_000)),
+		"entities, too many": xmlda.NewString(strings.Repeat(`"`, costLimit/3)), // larger than a reply, but it does not look like it
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := costHandler(t, v, Config{MaxResponseBytes: costLimit})
+			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, valueRequests("")["Subscribe, checked"]))
+			for _, all := range []string{"false", "true"} {
+				refreshIsMeasured(t, h, refreshBody(all, sub.ServerSubHandle))
+			}
+		})
+	}
+}
+
+// refreshIsMeasured sends body, a refresh that is too large, and checks how
+// much was encoded to measure its items.
+func refreshIsMeasured(t *testing.T, h *Handler, body string) {
+	t.Helper()
+	var sum, largest int64
+	count := func(n int64) { sum, largest = sum+n, max(largest, n) }
+	valuecheck.Measured.Store(&count)
+	defer valuecheck.Measured.Store(nil)
+	_ = readBody(t, postSOAP(t, h, body))
+	if limit := 8*costLimit + 2*largest; sum > limit || sum == 0 {
+		t.Errorf("%d bytes were encoded to measure items, want at most %d", sum, limit)
+	}
+}
+
+// TestValueCost_RefreshOfABacklog: the same for items with several buffered
+// changes, whether the server polled them or the backend pushed them.
+func TestValueCost_RefreshOfABacklog(t *testing.T) {
+	ref := backend.ItemRef{ItemName: "A"}
+	for _, pushed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pushed=%v", pushed), func(t *testing.T) {
+			clk, r := clocktest.New(testEpoch), &eventReader{testReader: newTestReader(), ch: make(chan backend.ChangeEvent)}
+			be := backend.Backend{Status: newTestStatus(), Reader: r.testReader}
+			if pushed {
+				be.Reader = r
+			}
+			value := func(i int32) xmlda.Value { return xmlda.NewString(strings.Repeat(`"`, 20_000) + fmt.Sprint(i)) }
+			r.Set(ref, value(0))
+			h := newTestHandler(t, be, Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: costLimit}, clk)
+			sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, strings.Replace(valueRequests("")["Subscribe, checked"],
+				"<ItemList ", `<ItemList EnableBuffering="true" `, 1)))
+			for i := range int32(5) {
+				v := value(i + 1)
+				if pushed {
+					r.ch <- backend.ChangeEvent{Ref: ref, Sample: goodSample(v)}
+					r.ch <- backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "nobody's"}} // taken once the other has been dealt with
+				} else {
+					r.Set(ref, v)
+				}
+				clk.Advance(time.Second)
+			}
+			// The first refresh takes what waits, and the next ones go on with it.
+			for _, all := range []string{"false", "false", "true"} {
+				refreshIsMeasured(t, h, refreshBody(all, sub.ServerSubHandle))
+			}
+		})
 	}
 }

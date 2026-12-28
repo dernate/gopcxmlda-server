@@ -195,6 +195,10 @@ func (h *Handler) roomForItems(w http.ResponseWriter, version soap.Version, resp
 // about are several times that. It is never told that an item does not fit into
 // the room at all, for which Reduce would leave it out for good, unless that is
 // so.
+//
+// What is encoded for that is at most eight times room and two items: four
+// times for those that can fit, and as much for those that turn out to be too
+// large for all of the room. Beyond that, the latter count like the others.
 func (h *Handler) refreshItemSize(values *replyValues, room int64, opts xmlda.RequestOptions) func(subscription.RefreshItemResult) int64 {
 	noRoomLeft := max(room, 1)
 	values.limit = 4 * min(noRoomLeft, math.MaxInt64/4)
@@ -222,6 +226,19 @@ func (h *Handler) refreshItemSize(values *replyValues, room int64, opts xmlda.Re
 		defer xmlda.DeclareAncestorNamespaces(enc, xmlda.ResponseNamespaces())()
 		// An item that cannot be encoded makes the whole reply fail.
 		_ = enc.EncodeElement(iv, xml.StartElement{Name: xml.Name{Local: "Items"}})
+		if f := valuecheck.Measured.Load(); f != nil {
+			(*f)(int64(n))
+		}
+		// What refreshItem counted is less than that, for an array of small
+		// elements several times less.
+		if n := int64(n); n <= room {
+			values.sent = max(values.sent, before+n)
+		} else if tooLarge <= values.limit {
+			tooLarge += n
+			values.sent = before
+		} else {
+			values.sent = before + n
+		}
 		return int64(n)
 	}
 }
