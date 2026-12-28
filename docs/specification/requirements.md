@@ -11,34 +11,34 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 |---|---|---|---|
 | REQ-NS-001 | p.10, p.83 | M | Request and response elements of all operations are in the namespace `http://opcfoundation.org/webservices/XMLDA/1.0/` (document/literal SOAP binding). |
 | REQ-NS-002 | p.10 | M | Namespaces are identified by their URI, never by the prefix, also for prefixes inside attribute values (`xsi:type`, `ReqType`). |
-| REQ-TRANSPORT-001 | p.10 | M | Messages are carried in the body of a SOAP envelope (SOAP 1.1; SOAP 1.2 is understood too and answered in SOAP 1.2). |
+| REQ-TRANSPORT-001 | p.10 | M | Messages are carried in the body of a SOAP envelope (SOAP 1.1). |
 | REQ-TRANSPORT-002 | p.80 | M | The transport is HTTP. |
-| REQ-TRANSPORT-003 | pp.95-99 | M | A request is accepted with the `SOAPAction` of the WSDL (namespace plus operation name); the operation is identified from the body. |
+| REQ-TRANSPORT-003 | pp.97-99 | M | A request is accepted with the `SOAPAction` of the WSDL (namespace plus operation name); the operation is identified from the body. |
 
 ## Localization (§2.4)
 
 | ID | Page | Priority | Requirement |
 |---|---|---|---|
-| REQ-TIME-003 | pp.10-11 | M | A request can name a `LocaleID`; the reply names the locale actually used in `RevisedLocaleID`. |
+| REQ-TIME-003 | p.11 | S | A request can name a `LocaleID`; the server should set `RevisedLocaleID` to the locale actually used if it differs from the requested one. |
 | REQ-LOCALE-001 | p.11 | M | Without a `LocaleID` the server uses its default locale and returns it as `RevisedLocaleID`. |
 | REQ-LOCALE-002 | p.11 | O | The invariant locale (empty string) is distinct from a missing `LocaleID`. |
 | REQ-LOCALE-003 | p.11 | S | An unsupported locale is matched without the country; if nothing matches, the default locale is used. |
-| REQ-LOCALE-004 | p.10, p.53 | O | The locale of a request applies to localized data of the reply. |
+| REQ-LOCALE-004 | p.10 | O | The locale of a request applies to localized data of the reply. |
 
 ## Data management (§2.5): long poll, sampling rate, deadband, buffering, timestamps
 
 | ID | Page | Priority | Requirement |
 |---|---|---|---|
-| REQ-SUBSCRIPTION-004 | p.12, p.62 | M | One `SubscriptionPolledRefresh` can name several `ServerSubHandles`; hold and wait apply once to the call. |
-| REQ-SUBSCRIPTION-005 | pp.13-14, p.62 | M | Nothing is returned before `HoldTime`; after it the server waits up to `WaitTime` and returns at once when there is a change. |
+| REQ-SUBSCRIPTION-004 | pp.62-63 | M | One `SubscriptionPolledRefresh` can name several `ServerSubHandles`; hold and wait apply once to the call. |
+| REQ-SUBSCRIPTION-005 | pp.13-14, pp.62-63 | M | Nothing is returned before `HoldTime`; after it the server waits up to `WaitTime` and returns at once when there is a change. |
 | REQ-SUBSCRIPTION-016 | p.62 | M | Without `HoldTime`, `WaitTime` is ignored and the refresh is answered at once. |
-| REQ-SUBSCRIPTION-017 | p.14, p.62 | M | A `HoldTime` that has passed counts as reached. |
+| REQ-SUBSCRIPTION-017 | p.62 | M | A `HoldTime` that has passed counts as reached. |
 | REQ-SUBSCRIPTION-018 | p.37, p.66 | S | A `HoldTime` further ahead than the server allows is refused with `E_INVALIDHOLDTIME`. |
 | REQ-SAMPLING-001 | p.16, p.57 | M | The rate of an item is its own `RequestedSamplingRate`, else that of the list, else a default. |
-| REQ-SAMPLING-002 | p.15 | M | A requested rate of 0 asks for the fastest practical rate and is not the same as a missing rate. |
-| REQ-SAMPLING-003 | p.15, p.60 | M | The reply states the rate the server supports as `RevisedSamplingRate` of an item. |
+| REQ-SAMPLING-002 | pp.15-16 | M | A requested rate of 0 asks for the fastest practical rate and is not the same as a missing rate. |
+| REQ-SAMPLING-003 | p.15, pp.59-60 | M | The reply states the rate the server supports as `RevisedSamplingRate` of an item. |
 | REQ-SAMPLING-004 | p.17 | M | `RevisedSamplingRate` of the list is the requested list rate, raised to the fastest supported rate of the items. |
-| REQ-SUBSCRIPTION-019 | p.14, p.16 | M | An item is sampled at its revised rate and each item keeps its own rate. |
+| REQ-SUBSCRIPTION-019 | pp.15-16 | M | An item is sampled at its revised rate and each item keeps its own rate. |
 | REQ-DEADBAND-001 | p.17, p.57 | M | A deadband is a percentage of the full engineering unit range (`highEU` - `lowEU`); smaller changes are neither kept nor returned. |
 | REQ-DEADBAND-002 | p.57 | M | A deadband lies between 0 and 100; 0 is the default. |
 | REQ-DEADBAND-003 | p.57 | M | The deadband applies only to analog (integer and floating point) values; values of other types are reported on every change. |
@@ -62,28 +62,32 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-ERROR-008 | p.21 | S | The text of a fault is in the requested locale. |
 | REQ-ERROR-009 | p.21 | M | A backend or internal failure without a more specific code is `E_FAIL`. |
 | REQ-ERROR-002 | pp.21-22 | M | A condition of one item or property is a `ResultID`; without one there is no abnormal condition, and the other items are served. |
-| REQ-ERROR-010 | p.22 | M | A failed item has no value and the quality `bad`; an item with a success code (`S_`) keeps its value. |
+| REQ-ERROR-010 | pp.21, 32 | M | With a critical error (`E_`) the value of an item may not be useful, with a success code (`S_`) it is useful (p.21). The server sends no value and the quality `bad` for the former, as the quality table has it for a bad value (p.32). |
 | REQ-ERROR-003 | p.22, p.38 | M | The reply lists every result code used once in `Errors`, as `OPCError` with `ID` and `Text`. |
 | REQ-ERROR-011 | p.37 | M | Every `OPCError` has a `Text`. |
+| REQ-ERROR-015 | p.37 | M | The encoding of the `Text` of an `OPCError` is based on the `LocaleID`. |
 | REQ-ERROR-004 | p.34, p.38 | M | `ReturnErrorText` (default true) switches the `Errors` elements; with `false` no `OPCError` is returned. |
 | REQ-ERROR-012 | p.69, p.76 | M | For `Browse` and `GetProperties`, `ReturnErrorText` is false by default. |
 | REQ-ERROR-005 | pp.22, 37-38 | M | The standard codes are in the OPC XML-DA namespace; a vendor code is in a vendor namespace and starts with `E_` or `S_`. |
+| REQ-ERROR-014 | pp.22, 38 | M | Vendors use the standard codes where the specification names them. |
 
 ## Data types (§2.7, Appendix B)
 
 | ID | Page | Priority | Requirement |
 |---|---|---|---|
 | REQ-TYPE-001 | pp.23-24 | M | The simple types `string`, `boolean`, `float`, `double`, `decimal`, `long`, `int`, `short`, `byte`, the unsigned integers, `base64Binary`, `dateTime`, `time`, `date`, `duration` and `QName` are supported in both directions. |
-| REQ-TYPE-009 | p.23 | M | A literal of a request has to be a literal of its type; otherwise nothing is written. |
+| REQ-TYPE-009 | p.23, p.53 | M | The data types are a subset of those of XML Schema (p.23); a value that cannot be converted is `E_BADTYPE` (p.53). The server therefore accepts for a type only its literals. |
 | REQ-TYPE-002 | p.24, p.31 | M | `time` and `date` are sent as `dateTime` and `duration` as `string`, with `ValueTypeQualifier` naming the type; both this form and the direct type are understood. |
 | REQ-TYPE-010 | p.31 | M | `ValueTypeQualifier` on a value of another type is ignored. |
-| REQ-TYPE-007 | p.24 | O | Other types may be supported; a type the server does not know does not break a request. |
-| REQ-TYPE-005 | p.24 | M | Enumerated items are described with the properties `euType` and `euInfo`, not with XML Schema enumerations. |
+| REQ-TYPE-007 | p.24 | O | Servers may support values of types other than those the specification lists. |
+| REQ-TYPE-005 | p.24 | S | Enumerated items are described with the properties `euType` and `euInfo`; OPC recommends against XML Schema enumerations. |
 | REQ-TYPE-011 | p.24 | O | An enumeration value is returned as string or as integer according to the requested type, by default as string. |
 | REQ-TYPE-003 | pp.24-25, pp.87-89 | M | Arrays are the named `ArrayOf<X>` types with one child element per value, including empty arrays. |
 | REQ-TYPE-004 | p.25, p.89 | M | `ArrayOfAnyType` holds values of mixed types, nested arrays and nil elements. |
 | REQ-TYPE-012 | p.25 | M | There is no `ArrayOfUnsignedByte`; arrays of unsigned bytes are `base64Binary`. |
-| REQ-TYPE-008 | p.89, pp.49-60 | M | A value can be absent (nil) although its type is known. |
+| REQ-TYPE-014 | p.23 | M | `decimal` supports at least the range of the VT_CY type. |
+| REQ-TYPE-015 | p.24 | M | The name of a `QName` value is a valid XML element name and its namespace a valid URI. |
+| REQ-TYPE-008 | pp.49, 52, 60, 89 | M | A value can be absent: the text asks for an `xsi:nil` value (pp.49, 52, 60), and the array types with nillable elements allow nil elements (p.89). |
 
 ## Security (§2.8) and compliance (§2.9)
 
@@ -92,14 +96,13 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-SECURITY-001 | pp.25-26 | M | Security is that of the transport (HTTPS); the protocol has no authentication of its own. |
 | REQ-SECURITY-002 | p.26 | S | Writing can be disabled for the whole server. |
 | REQ-SECURITY-003 | p.26 | O | Access can be restricted per user and item. |
-| REQ-COMPLIANCE-001 | p.26 | O | Compliance is tested with the test suite of the OPC Foundation. |
+| REQ-COMPLIANCE-001 | p.26 | O | The OPC Foundation will develop a compliance test suite. |
 
 ## Common request and reply parts (§3, §3.1)
 
 | ID | Page | Priority | Requirement |
 |---|---|---|---|
 | REQ-SERVER-001 | p.27 | M | The server implements GetStatus, Read, Write, Subscribe, SubscriptionPolledRefresh, SubscriptionCancel, Browse and GetProperties. |
-| REQ-SERVER-003 | p.38 | M | A request for an operation the server does not know is answered with a fault (`E_NOTSUPPORTED`). |
 | REQ-HIER-001 | p.27 | M | A hierarchical attribute of a lower level overrides the higher one, and an omitted one is inherited. |
 | REQ-NULL-001 | p.28 | M | For string attributes, a missing value and an empty one mean the same, except that an empty `ItemPath` of an item overrides the list's. |
 | REQ-NULL-002 | p.28 | M | An empty attribute of another type counts as missing. |
@@ -113,10 +116,10 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-TIME-002 | p.34 | M | A `RequestDeadline` not later than the time of receipt fails the request with `E_TIMEDOUT`. |
 | REQ-TIME-004 | p.34 | M | A `RequestDeadline` that passes during processing gives `E_TIMEDOUT` to the items not processed. |
 | REQ-TIME-005 | p.34 | M | A time limit of the system fails the whole request. |
-| REQ-REPLY-001 | p.35, p.36 | M | `ClientRequestHandle` is returned as sent. |
+| REQ-REPLY-001 | pp.35-36 | M | `ClientRequestHandle` is returned as sent. |
 | REQ-TIME-001 | p.36 | M | `RcvTime` is the time of receipt and `ReplyTime` the time of the reply; both are always present. |
 | REQ-REPLY-002 | p.36 | M | `ServerState` is always present, is one of the six values of the schema, and is the current state. |
-| REQ-SERVER-002 | p.21 | M | In the state `failed` every operation but `GetStatus` is a fault; in `suspended` and `noConfig`, `Read`, `Write` and `Subscribe` are (`E_SERVERSTATE`). |
+| REQ-SERVER-002 | p.21 | S | In the state `failed` the server should reject every operation but `GetStatus` with a fault; in `suspended` and `noConfig`, `Read`, `Write` and `Subscribe` (`E_SERVERSTATE`). |
 
 ## Quality (§3.1.5)
 
@@ -135,6 +138,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 |---|---|---|---|
 | REQ-PROPERTIES-003 | pp.40-42 | M | The standard properties with the IDs 1-8 and 100-108 are known by their names. |
 | REQ-PROPERTIES-005 | p.39 | M | A vendor property is qualified with a vendor namespace, and a client can ask for it by that name. |
+| REQ-PROPERTIES-010 | p.39 | M | A returned property has a qualified `Name` and a `Description`, and, if it can be read, written or subscribed to, the `ItemPath` and `ItemName` that identify it. |
 | REQ-PROPERTIES-006 | pp.40-42 | M | The value of a standard property has the data type of the table, and `accessRights` and `euType` one of the listed strings. |
 
 ## GetStatus (§3.2)
@@ -143,8 +147,8 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 |---|---|---|---|
 | REQ-STATUS-001 | p.43 | M | The request has the optional attributes `LocaleID` and `ClientRequestHandle`. |
 | REQ-STATUS-002 | p.44 | M | The reply has a `ReplyBase` and a `Status`. |
-| REQ-STATUS-003 | p.44 | M | `StartTime` is the time the server started and stays the same. |
-| REQ-STATUS-006 | p.44 | M | `ProductVersion` contains major, minor and build number; `VendorInfo` and `StatusInfo` describe the server. |
+| REQ-STATUS-003 | p.45 | M | `StartTime` is the time the server started and stays the same. |
+| REQ-STATUS-006 | p.45 | M | `ProductVersion` contains major, minor and build number; `VendorInfo` and `StatusInfo` describe the server. |
 | REQ-STATUS-004 | p.45 | M | `SupportedLocaleIDs` lists at least one locale. |
 | REQ-STATUS-005 | p.45 | M | `SupportedInterfaceVersions` lists at least one version: `XML_DA_Version_1_0`. |
 | REQ-STATUS-007 | p.21 | M | `GetStatus` answers in every server state. |
@@ -174,10 +178,12 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-WRITE-003 | p.52 | M | Value, quality and timestamp of an item are written together or not at all. |
 | REQ-WRITE-011 | p.52 | M | A combination that cannot be written, such as a quality or a timestamp alone, is `E_NOTSUPPORTED` and nothing is written. |
 | REQ-WRITE-012 | p.52 | M | A write-only item is `E_WRITEONLY` in a reply that was to return its value. |
+| REQ-WRITE-016 | p.52 | M | A server supports writing none of time, `QualityField`, `LimitField` and `VendorField`, or all of them per item. |
+| REQ-WRITE-017 | p.52 | M | With a quality other than good, the value written "will be ignored by the server". |
 | REQ-WRITE-013 | p.53 | S | Physical writes keep the order of the items as much as possible. |
 | REQ-WRITE-004 | p.53 | M | A value that cannot be converted to the type of the item is `E_BADTYPE`. |
 | REQ-WRITE-014 | p.53 | O | Localized strings are converted according to the locale. |
-| REQ-WRITE-015 | p.54 | M | A returned value has the data type of the value that was written. |
+| REQ-WRITE-015 | p.54 | M | The data type of a returned value shall match the data type of the value that was written. |
 | REQ-WRITE-005 | p.37, p.55 | M | A value that was clamped is reported with `S_CLAMP`, and the write succeeds. |
 | REQ-WRITE-006 | pp.54-55 | M | Item codes: `E_ACCESS_DENIED`, `E_BADTYPE`, `E_INVALIDITEMID`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_NOTSUPPORTED`, `E_RANGE`, `E_READONLY`, `E_TIMEDOUT`, `E_UNKNOWNITEMNAME`, `E_UNKNOWNITEMPATH`, `E_WRITEONLY`, `S_CLAMP` and vendor codes. |
 | REQ-WRITE-007 | p.55 | M | Faults: `E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE`, `E_TIMEDOUT`. |
@@ -189,7 +195,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-SUBSCRIPTION-001 | p.56, p.57 | M | `ReturnValuesOnReply` states whether the reply carries the values. |
 | REQ-SUBSCRIPTION-020 | p.56 | M | At least one item is required, else `E_FAIL`. |
 | REQ-SUBSCRIPTION-021 | p.58 | M | The reply keeps the order of the items. |
-| REQ-SUBSCRIPTION-022 | p.57 | M | With `ReturnValuesOnReply="false"` no values are returned, and the client gets the first values later. |
+| REQ-SUBSCRIPTION-022 | p.57 | M | With `ReturnValuesOnReply="false"` the server must not deliver any item values in the `SubscribeResponse`. |
 | REQ-SUBSCRIPTION-023 | p.60 | M | A value the server does not have at `Subscribe` is an `xsi:nil` value. |
 | REQ-SUBSCRIPTION-024 | p.60 | M | Items with an error are returned also with `ReturnValuesOnReply="false"`; without errors the list is then empty. |
 | REQ-SUBSCRIPTION-002 | p.60 | M | A subscription is created if at least one item is valid; else the item errors are returned with an empty `ServerSubHandle`. |
@@ -232,14 +238,16 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-BROWSE-001 | p.69, p.71 | M | A `Browse` returns one level: the top without `ItemPath` and `ItemName`, else below the named element. |
 | REQ-BROWSE-003 | p.70, p.72 | M | No more than `MaxElementsReturned` elements are returned (missing or 0: no limit of the client); `MoreElements` is always present and true if there are more. |
 | REQ-BROWSE-002 | p.70 | M | A `ContinuationPoint` continues the same browse; with other filters it is `E_INVALIDCONTINUATIONPOINT`. |
+| REQ-BROWSE-015 | p.70 | M | A server that supports continuation points returns one if there is more than `MaxElementsReturned` allows. |
 | REQ-BROWSE-009 | p.70 | M | `BrowseFilter` is `all` (default), `branch` or `item`. |
 | REQ-BROWSE-004 | pp.70-71 | M | The filter selects elements according to the table of `IsItem` and `HasChildren`. |
 | REQ-BROWSE-010 | p.70 | M | `ElementNameFilter` (in the format of DA 2.0 and 3.0) and `VendorFilter` are applied. |
-| REQ-BROWSE-007 | p.70 | O | `ReturnAllProperties` returns all properties and `PropertyNames` is ignored; else the named ones. |
-| REQ-BROWSE-011 | p.70 | M | Property values are returned only with `ReturnPropertyValues`. |
+| REQ-BROWSE-007 | p.70 | M | With `ReturnAllProperties` the server must return all properties, and `PropertyNames` is ignored; else the named ones. |
+| REQ-BROWSE-011 | p.70 | M | With `ReturnPropertyValues` the server must return the property values in addition to the names; without it none are sent. |
 | REQ-BROWSE-012 | p.73 | M | Errors of element properties are listed in `Errors`. |
 | REQ-BROWSE-005 | p.73 | M | `IsItem` and `HasChildren` are always present; `HasChildren` may be true if unknown. |
 | REQ-BROWSE-013 | p.73 | O | An element can be a hint: `IsItem` without `ItemPath` and `ItemName`. |
+| REQ-BROWSE-014 | p.73 | M | A `BrowseElement` has a `Name` to show, and `ItemPath` and `ItemName` that identify it in later requests. |
 | REQ-BROWSE-006 | p.73 | M | A level without children or a filter without match is an empty result, not an error. |
 | REQ-BROWSE-008 | p.74 | M | Faults: `E_FAIL`, `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_OUTOFMEMORY`, `E_SERVERSTATE`, `E_TIMEDOUT`, `E_UNKNOWNITEMNAME`, `E_UNKNOWNITEMPATH`. |
 
@@ -251,6 +259,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-PROPERTIES-007 | p.77 | M | `ReturnAllProperties` ignores `PropertyNames`; values are returned only with `ReturnPropertyValues`. |
 | REQ-PROPERTIES-002 | p.78 | M | The reply has one `PropertyList` per item, in order; an unknown or invalid item has a `ResultID` on its list. |
 | REQ-PROPERTIES-008 | p.78 | M | A property that cannot be returned has its own `ResultID`, and its code is listed in `Errors`. |
+| REQ-PROPERTIES-011 | p.78 | M | A `PropertyList` returns the `ItemName` and `ItemPath` of its item. |
 | REQ-PROPERTIES-004 | pp.78-79 | M | Codes: `E_FAIL`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_INVALIDPID`, `E_UNKNOWNITEMPATH`, `E_UNKNOWNITEMNAME`, `E_WRITEONLY` and vendor codes. |
 | REQ-PROPERTIES-009 | p.79 | M | Faults: `E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE`, `E_TIMEDOUT`. |
 

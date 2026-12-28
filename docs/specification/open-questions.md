@@ -17,7 +17,9 @@ others). **Reading:** both are standard codes in the XML-DA namespace.
 
 The definition of `E_NOTSUPPORTED` (p. 38) is about writing quality and timestamp. **Reading:** an unknown
 operation is answered with a fault with `E_NOTSUPPORTED`, the closest standard code. So are `Browse` and
-`GetProperties` of a backend without them.
+`GetProperties` of a backend without them. The specification says nothing about a request for an unknown
+operation (p. 38 defines only the code), so answering it with this fault is a decision of this server, not a
+requirement.
 
 ### OQ-9: Cancelling an unknown handle
 
@@ -35,12 +37,13 @@ schema of Appendix B does not declare `Value` nillable, so such a reply is inval
 
 §2.6 (p. 21) names a missing required attribute as an example of a fault. Clients omit
 `ReturnValuesOnReply`. **Reading:** the server tolerates it (it counts as `false`), and a missing `ItemName`
-reaches the backend as an empty name.
+reaches the backend as an empty name. Both depart from the text and are in
+[limitations](../limitations.md#a-missing-returnvaluesonreply-is-accepted).
 
 ### OQ-16: The first values after `ReturnValuesOnReply="false"`
 
-The client gets the values later (§3.5.1, p. 57), but the text does not say with which call. **Reading:**
-with the first `SubscriptionPolledRefresh`.
+The server must not deliver item values in the `SubscribeResponse` (§3.5.1, p. 57); the text there does not
+say with which call the client gets the first ones. **Reading:** with the first `SubscriptionPolledRefresh`.
 
 ### OQ-17: What an item error in a `SubscribeResponse` means
 
@@ -81,8 +84,9 @@ server shortens the time to `MaxPolledRefreshWait`; with `StrictHoldTime` it ref
 
 ### OQ-23: `E_OUTOFMEMORY` for one item
 
-The specification lists `E_OUTOFMEMORY` as a fault code (§2.6 p. 21, §3.6.2 p. 65), not as an item code.
-**Reading:** where one value cannot be delivered, the server says so for that item and delivers the others.
+§2.6 (p. 21) names `E_OUTOFMEMORY` as an example of the code of a critical error of an item, while the lists
+of the operations have it only among the faults (for example §3.6.2, p. 66). **Reading:** it can be both;
+where one value cannot be delivered, the server says so for that item and delivers the others.
 
 ### OQ-24: Which `ReqType` conversions exist
 
@@ -97,8 +101,9 @@ date of VT_DATE.
 
 ### OQ-26: The type of a returned value that cannot be converted
 
-The values returned by a `Write` have the type of the written value (§3.4.2, p. 54). The value that was read
-back may not be convertible to it. **Reading:** it is sent in its own type.
+The data type of a returned value "shall match" that of the written value (§3.4.2, p. 54); the specification
+does not say what to send if the value read back cannot be converted to it. **Decision:** it is sent in its
+own type. This departs from the "shall" and is in [limitations](../limitations.md#values-and-types).
 
 ### OQ-27: A `dateTime` without time zone
 
@@ -107,7 +112,7 @@ sends its own times in.
 
 ### OQ-28: The fastest rate for data that arrives by exception
 
-A requested rate of 0 is answered with 0 or with the fastest practical rate (§2.5.3, p. 16). **Reading:** the
+A requested rate of 0 is answered with 0 or with the fastest practical rate (§2.5.3, p. 17). **Reading:** the
 server answers with `MinSamplingRate`, or with what `backend.SamplingRateReviser` returns.
 
 ## Settled

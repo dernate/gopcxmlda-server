@@ -50,7 +50,7 @@ are missing from the table of §3.1.9.
 | `E_RANGE` (`ErrRange`) | A number that does not fit its type or the `ReqType`; a `Deadband` outside 0 to 100 | item | Read, Write, Subscribe, refresh |
 | `E_READONLY` (`ErrReadOnly`) | never | item | Write |
 | `E_SERVERSTATE` (`ErrServerState`) | The server state forbids the operation; a `Subscribe` or waiting refresh while the server shuts down | fault | all but GetStatus |
-| `E_TIMEDOUT` (`ErrTimedOut`) | A passed `RequestDeadline` or time limit | fault; item if it passes during the operation | all |
+| `E_TIMEDOUT` (`ErrTimedOut`) | A passed `RequestDeadline` or time limit (`Config.RequestTimeout`) | `RequestDeadline`: fault if passed on arrival, item if it passes during the operation. `RequestTimeout`: fault | all but `SubscriptionCancel`; for `GetStatus` beyond the fault list of p.45 |
 | `E_UNKNOWNITEMNAME` (`ErrUnknownItemName`) | never | item; fault for Browse | Read, Write, Subscribe, refresh, Browse, GetProperties |
 | `E_UNKNOWNITEMPATH` (`ErrUnknownItemPath`) | never | item; fault for Browse | Read, Write, Subscribe, refresh, Browse, GetProperties |
 | `E_WRITEONLY` (`ErrWriteOnly`) | never | item, property | Read, Write, Subscribe, GetProperties |

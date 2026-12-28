@@ -108,7 +108,9 @@ element is a child element named after its type (Appendix B, p. 88).
 - Elements follow the same rules as simple values. One bad element refuses the whole value.
 - An array can be empty.
 - A nil element is possible in `ArrayOfString` and `ArrayOfAnyType` only.
-- `ArrayOfAnyType` can hold arrays. Nesting is limited to 64 levels.
+- `ArrayOfAnyType` can hold arrays. How deep they nest is limited by `server.Config.MaxElementDepth` (default 64), which
+  counts every level of the request document, the envelope included: in a `Write`, `Value` is the sixth level,
+  so 58 levels of `anyType` inside it fit, and one more makes the whole request a fault.
 - There is no `ArrayOfUnsignedByte` (§2.7.3, p. 25): use `base64Binary`.
 
 ## No value (nil)
