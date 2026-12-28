@@ -31,6 +31,14 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 	moves := ok && !again.Value.Equal(had.Value)
 	return func() {
 		t.Helper()
+		done := false
+		// Also if a call does not return, which ends this.
+		defer func() {
+			if !done {
+				t.Errorf("%+v was NOT restored, or that could not be checked: a call did not return. It had %s before "+
+					"the Write; check it, and set it back by hand.", ref, show(had.Value))
+			}
+		}()
 		var now backend.ItemSample
 		// settles reports whether the item reads as ok says for half of
 		// applyWait without a break: a device may apply a write late, and
@@ -100,6 +108,7 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 			t.Errorf("Fixture.WritableItem could NOT be restored: before the Write it was %s, now it is %s (the Write "+
 				"back succeeded). Set it back by hand.", show(had.Value), show(now.Value))
 		}
+		done = true
 	}
 }
 

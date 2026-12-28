@@ -18,8 +18,6 @@ import (
 var (
 	// callWait is how long any call may take to return.
 	callWait = 30 * time.Second
-	// laterWait is that for a method that has not returned in time before.
-	laterWait = 2 * time.Second
 	// cancelWait is how long a call may take to return although its context is
 	// done.
 	cancelWait = 5 * time.Second
@@ -351,17 +349,27 @@ func callReturns(t *testing.T, method string, call func()) (returned bool) {
 // testCallsReturnWhenContextIsDone checks that no method waits for something
 // else once its context is done. Whether it then fails or still answers is up
 // to the backend.
-func testCallsReturnWhenContextIsDone(t *testing.T, f Fixture) {
+func testCallsReturnWhenContextIsDone(state *runState) func(*testing.T, Fixture) {
+	return func(t *testing.T, f Fixture) { checkCallsReturn(t, f, state) }
+}
+
+func checkCallsReturn(t *testing.T, f Fixture, state *runState) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	returns := func(method string, call func()) {
 		t.Helper()
+		if check, ok := state.hung[method]; ok {
+			t.Errorf("not checked: %s did not return within %v in %s", method, callWait, check)
+			return
+		}
 		callReturns(t, method, call)
 	}
 	returns("GetStatus", func() { _, _ = f.Backend.Status.GetStatus(ctx) })
 	returns("Read", func() { _, _ = f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}}) })
 	if f.Backend.Writer != nil && f.WritableItem != (backend.ItemRef{}) && f.WriteValue.IsValid() {
-		if !callReturns(t, "Write", func() {
+		if _, hung := state.hung["Write"]; hung {
+			returns("Write", nil)
+		} else if !callReturns(t, "Write", func() {
 			_, _ = f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
 		}) {
 			t.Errorf("The Write that did not return may still change %+v to %s. Check the item, and set it back by hand.",

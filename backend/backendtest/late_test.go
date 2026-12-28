@@ -171,3 +171,43 @@ func TestSuite_AcceptsAnItemWhoseTypeFollowsItsValue(t *testing.T) {
 	d.anyTyp = true
 	accepts(t, "a variant item", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), true) })
 }
+
+// slowFirst is a backend whose first Read takes longer than the suite waits.
+type slowFirst struct {
+	*dev
+	reads *atomic.Int64
+}
+
+func (s slowFirst) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	if s.reads.Add(1) == 1 {
+		time.Sleep(3 * callWait / 2)
+	}
+	return s.dev.Read(ctx, items)
+}
+
+// TestSuite_NamesTheOneCallThatDidNotReturn: what follows from it has one
+// cause, and says so.
+func TestSuite_NamesTheOneCallThatDidNotReturn(t *testing.T) {
+	if _, ok := os.LookupEnv(childCase); ok {
+		shortWaits(t)
+		d, reads := newDev(), &atomic.Int64{}
+		Run(t, func(*testing.T) Fixture {
+			f := d.fix(xmlda.NewFloat64(2.5), false)
+			f.Backend.Reader = slowFirst{d, reads}
+			return f
+		})
+		return
+	}
+	out := output(t, "slow read")
+	if n := strings.Count(out, "Read did not return within 1s. The check ends here"); n != 1 {
+		t.Errorf("%d calls of Read are said not to have returned, want one", n)
+	}
+	for _, want := range []string{
+		"not checked: Read did not return within 1s in LocalesAreAccepted",
+		"--- PASS: TestSuite_NamesTheOneCallThatDidNotReturn/GetPropertiesResultShape",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log does not say %q", want)
+		}
+	}
+}

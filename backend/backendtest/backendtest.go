@@ -42,10 +42,13 @@
 //	}
 //
 // No call into the backend, Fixture.Cleanup included, is waited for longer
-// than 30 seconds: the check that made it fails with the name of the method, and
-// later calls of that method are given 2 seconds. A call that is made with a
-// context that is done has 5 seconds. The goroutine of a call that does not
-// return is left behind.
+// than 30 seconds: the check that made it fails with the name of the method.
+// The backend is not judged by that method any further: each later check that
+// needs it fails at once with "not checked" and the name of the first check. A
+// backend whose calls rightly take longer than 30 seconds can therefore not be
+// tested with this version of the suite, in which the bound is fixed. A call
+// that is made with a context that is done has 5 seconds. The goroutine of a
+// call that does not return is left behind.
 //
 // Run skips whatever the fixture does not describe: a backend with no
 // Writer, or one that cannot name an unknown item, simply has those checks
@@ -131,7 +134,7 @@ type Fixture struct {
 // build a fresh one each time.
 func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	t.Helper()
-	state := &runState{hung: map[string]bool{}}
+	state := &runState{hung: map[string]string{}}
 	for _, tc := range []struct {
 		name string
 		fn   func(*testing.T, Fixture)
@@ -148,7 +151,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"ReadEmptyRequest", testReadEmptyRequest, false},
 		{"ReadValuesAreEncodable", testReadValuesAreEncodable, false},
 		{"ReadHonorsContext", testReadHonorsContext, true},
-		{"CallsReturnWhenContextIsDone", testCallsReturnWhenContextIsDone, true},
+		{"CallsReturnWhenContextIsDone", testCallsReturnWhenContextIsDone(state), true},
 		{"ReviseSamplingRates", testReviseSamplingRates, false},
 		{"WriteResultShape", testWriteResultShape, false},
 		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity, false},
@@ -197,6 +200,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 			t.Cleanup(func() {
 				t.Helper()
 				if restore != nil {
+					g.restoring = true
 					restore()
 				}
 			})

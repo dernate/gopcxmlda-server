@@ -3,6 +3,7 @@ package backendtest
 import (
 	"context"
 	"fmt"
+	"path"
 	"runtime/debug"
 	"slices"
 	"testing"
@@ -13,10 +14,10 @@ import (
 
 // runState is what the checks of one Run share.
 type runState struct {
-	// hung holds the names of the methods that did not return: they are not
-	// given the whole of callWait again, or all checks together would outlast
-	// go test.
-	hung map[string]bool
+	// hung holds the names of the methods that did not return, each with the
+	// check that found out. No later check is judged by such a method: it
+	// fails at once, with that as the cause.
+	hung map[string]string
 	// abandoned are the items of the Writes that did not return, each with
 	// the value that may still arrive there.
 	abandoned []string
@@ -41,6 +42,9 @@ type guard struct {
 	state *runState
 	// wrote, if set, is called before every Write.
 	wrote func()
+	// restoring says that what the check wrote is being put back, which is
+	// tried with every method.
+	restoring bool
 }
 
 // within runs call and returns what it returns. If it does not return in
@@ -57,9 +61,8 @@ func within[R any](g *guard, ctx context.Context, method string, keep bool, call
 	} else {
 		defer cancel()
 	}
-	limit := callWait
-	if g.state.hung[method] {
-		limit = laterWait
+	if check, ok := g.state.hung[method]; ok && !g.restoring {
+		g.t.Fatalf("not checked: %s did not return within %v in %s", method, callWait, check)
 	}
 	type outcome struct {
 		result   R
@@ -80,7 +83,7 @@ func within[R any](g *guard, ctx context.Context, method string, keep bool, call
 		o.result, o.err = call(ctx)
 		returned = true
 	}()
-	timer := time.NewTimer(limit)
+	timer := time.NewTimer(callWait)
 	defer timer.Stop()
 	select {
 	case o := <-done:
@@ -90,8 +93,10 @@ func within[R any](g *guard, ctx context.Context, method string, keep bool, call
 		return o.result, o.err
 	case <-timer.C:
 		cancel()
-		g.state.hung[method] = true
-		g.t.Errorf("%s did not return within %v. The check ends here, and the goroutine of the call is left behind.", method, limit)
+		if _, ok := g.state.hung[method]; !ok {
+			g.state.hung[method] = path.Base(g.t.Name())
+		}
+		g.t.Errorf("%s did not return within %v. The check ends here, and the goroutine of the call is left behind.", method, callWait)
 		for _, note := range abandoned {
 			note()
 		}
@@ -197,7 +202,8 @@ type guardedWriter struct {
 
 func (w guardedWriter) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
 	w.g.t.Helper()
-	if w.g.wrote != nil {
+	// Nothing is read for the restoring if the Write will not be made.
+	if _, hung := w.g.state.hung["Write"]; !hung && w.g.wrote != nil {
 		w.g.wrote()
 	}
 	return within(w.g, ctx, "Write", false, func(ctx context.Context) ([]backend.Result[backend.WriteOutcome], error) {
