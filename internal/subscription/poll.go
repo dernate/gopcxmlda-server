@@ -529,7 +529,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	// useful (§2.6: "For non-critical exceptions the returned value IS
 	// useful, although the client may need to react to an abnormal
 	// condition") — the same rule server/itemvalue.go's hasUsableValue
-	// applies to Read/Write/Subscribe and subscription/create.go applies
+	// applies to Read/Write/Subscribe and create.go applies
 	// to a Subscribe's initial read. Treating every non-zero code as
 	// "no sample" here silenced an item reporting a persistent S_CLAMP
 	// for the whole lifetime of its subscription: the first poll reported

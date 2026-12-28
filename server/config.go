@@ -164,9 +164,8 @@ type Config struct {
 	// super-linearly in encoding/xml's own bookkeeping, so a body of
 	// nothing but nested start tags turns 4 MiB into roughly 128 MiB of
 	// live heap and a second of CPU per request. Zero applies the built-in
-	// default (wire.DefaultMaxElementDepth, 64 — the deepest conforming
-	// shape in the schema is seven levels); a negative value explicitly
-	// requests no limit.
+	// default (64 — the deepest conforming shape in the schema is seven
+	// levels); a negative value explicitly requests no limit.
 	MaxElementDepth int
 	// MaxConcurrentPolledRefresh bounds how many SubscriptionPolledRefresh
 	// calls may be in flight at once, as a sub-budget of
@@ -225,9 +224,8 @@ type Config struct {
 	// poll waits.
 	MaxPolledRefreshWait time.Duration
 	// MaxConcurrentPolls bounds how many reads for polled subscriptions run
-	// at once, across all of them (forwarded to subscription.Config, which
-	// has the details). Zero applies the built-in default (32); it
-	// cannot be switched off.
+	// at once, across all of them (for the subscription engine). Zero
+	// applies the built-in default (32); it cannot be switched off.
 	//
 	// While reads run into their timeout, up to three times as many run at
 	// once. So for a device that takes n requests at once, polls stay
@@ -253,22 +251,22 @@ type Config struct {
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
 	// subscription may go without a poll before it counts as one
-	// (forwarded to subscription.Config). Zero applies the built-in
+	// (for the subscription engine). Zero applies the built-in
 	// defaults (10s, and 2 so that one late poll costs nothing). Neither
 	// can be switched off, and a multiplier below 1 is refused: it would
 	// end subscriptions whose clients poll on time.
 	ReapInterval        time.Duration
 	ReapGraceMultiplier float64
 	// DefaultSubscriptionPingRate is substituted when a client sends
-	// SubscriptionPingRate=0 (forwarded to subscription.Config). Zero
+	// SubscriptionPingRate=0 (for the subscription engine). Zero
 	// applies the built-in default (60s); a negative value is refused.
 	DefaultSubscriptionPingRate time.Duration
 	// DefaultSamplingRate is the sampling rate of an item for which the
-	// client names none (forwarded to subscription.Config). Zero applies the
+	// client names none (for the subscription engine). Zero applies the
 	// built-in default (1s); a negative value is refused.
 	DefaultSamplingRate time.Duration
 	// MinSamplingRate is the shortest sampling interval an item gets
-	// (forwarded to subscription.Config). A client that asks for a shorter
+	// (for the subscription engine). A client that asks for a shorter
 	// one, down to 1 ms by the protocol, is told S_UNSUPPORTEDRATE and this
 	// one as the RevisedSamplingRate. It is also what "the fastest practical
 	// rate", a request for 0, comes to unless the backend knows better, see
@@ -283,7 +281,7 @@ type Config struct {
 	// request for the fastest rate then gets DefaultSamplingRate.
 	MinSamplingRate time.Duration
 	// MaxSubscriptionPingRate is the longest SubscriptionPingRate that is
-	// honored (forwarded to subscription.Config). That is how long a client
+	// honored (for the subscription engine). That is how long a client
 	// may stay away before its subscription counts as abandoned, times
 	// ReapGraceMultiplier. The client chooses it, up to 24 days by the
 	// protocol, and until then a client that is gone for good holds its share
@@ -296,11 +294,11 @@ type Config struct {
 	// longer); a negative value explicitly requests no limit.
 	MaxSubscriptionPingRate time.Duration
 	// MaxBufferedSamplesPerItem bounds per-item buffered changes
-	// (forwarded to subscription.Config). Zero applies the built-in default
+	// (for the subscription engine). Zero applies the built-in default
 	// (100); it cannot be switched off.
 	MaxBufferedSamplesPerItem int
 	// PollTimeout bounds each poll-mode backend.Reader.Read call
-	// (forwarded to subscription.Config). Zero applies the built-in default
+	// (for the subscription engine). Zero applies the built-in default
 	// (30s, like RequestTimeout); it cannot be switched off.
 	PollTimeout time.Duration
 	// MaxBrowseElements bounds how many elements one Browse response may

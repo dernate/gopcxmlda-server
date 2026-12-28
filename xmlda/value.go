@@ -207,7 +207,7 @@ func (e *TypeError) Error() string {
 }
 
 // Value is the generic container for every OPC XML-DA <Value> element
-// (ItemValue.Value, ItemProperty.Value, ...).
+// (of an item, a property, an array element of any type).
 //
 // The zero Value is not a usable value and is never produced by the
 // constructors in this file or by decoding. Because KindScalar is Kind's
@@ -343,7 +343,7 @@ func scalarEqual(t ScalarType, a, b any) bool {
 		// buffer filled, DataBufferOverflow was raised, and one broken
 		// sensor turned a subscription into a busy loop. The deadband
 		// path already treats consecutive NaNs as unchanged
-		// (subscription/poll.go's sampleChanged); this is the same rule
+		// (internal/subscription/poll.go's sampleChanged); this is the same rule
 		// for the far more common no-deadband path.
 		af, aok := numericAsFloat(a)
 		bf, bok := numericAsFloat(b)
@@ -510,8 +510,8 @@ var qualityTypeName = QName{Space: Namespace, Local: "OPCQuality"}
 //		Value: xmlda.NewQualityValue(sample.Quality),
 //	})
 //
-// Note that this is a property VALUE, unrelated to ItemValue.Quality —
-// that field is an OPCQuality directly, not a Value wrapping one.
+// Note that this is a property VALUE, unrelated to the quality
+// of an item, which is an OPCQuality directly, not a Value wrapping one.
 func NewQualityValue(q OPCQuality) Value {
 	return Value{kind: KindQuality, typeName: qualityTypeName, scalar: q}
 }

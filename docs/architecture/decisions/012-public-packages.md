@@ -5,8 +5,8 @@ Accepted. Supersedes ADR-006.
 
 ## Context
 ADR-006 kept one package, `xmlda`, for the values an application works with and for the structures of all
-requests and responses, because `server` needs both. So everything was public: of the 54 types of `xmlda`, an
-application needs 15. The other ones, and the packages `soap` and `subscription`, are details of how the
+requests and responses, because `server` needs both. So everything was public: of the 60 types of `xmlda`, an
+application needs 16. The other ones, and the packages `soap` and `subscription`, are details of how the
 server does its work. With the first release each of them would become a promise, and every change to how a
 message is read or written a breaking one.
 
