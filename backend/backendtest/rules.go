@@ -16,6 +16,10 @@ import (
 // How long the suite waits for a backend. Variables, so that its own tests do
 // not take seconds for each backend that never answers.
 var (
+	// callWait is how long any call may take to return.
+	callWait = 30 * time.Second
+	// laterWait is that for a method that has not returned in time before.
+	laterWait = 2 * time.Second
 	// cancelWait is how long a call may take to return although its context is
 	// done.
 	cancelWait = 5 * time.Second

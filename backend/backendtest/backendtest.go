@@ -31,6 +31,12 @@
 //	    })
 //	}
 //
+// No call into the backend, Fixture.Cleanup included, is waited for longer
+// than 30 seconds: the check that made it fails with the name of the method, and
+// later calls of that method are given 2 seconds. A call that is made with a
+// context that is done has 5 seconds. The goroutine of a call that does not
+// return is left behind.
+//
 // Run skips whatever the fixture does not describe: a backend with no
 // Writer, or one that cannot name an unknown item, simply has those checks
 // reported as skipped rather than failed.
@@ -40,6 +46,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,42 +87,56 @@ type Fixture struct {
 // build a fresh one each time.
 func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	t.Helper()
+	hung := &sync.Map{}
 	for _, tc := range []struct {
 		name string
 		fn   func(*testing.T, Fixture)
+		// own says that the check bounds its calls itself, being about a
+		// context that is done.
+		own bool
 	}{
-		{"Validate", testValidate},
-		{"LocalesAreAccepted", testLocales},
-		{"ReadResultShape", testReadResultShape},
-		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem},
-		{"ReadEmptyRequest", testReadEmptyRequest},
-		{"ReadValuesAreEncodable", testReadValuesAreEncodable},
-		{"ReadHonorsContext", testReadHonorsContext},
-		{"CallsReturnWhenContextIsDone", testCallsReturnWhenContextIsDone},
-		{"ReviseSamplingRates", testReviseSamplingRates},
-		{"WriteResultShape", testWriteResultShape},
-		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity},
-		{"WriteInAnyLocale", testWriteInAnyLocale},
-		{"WriteUnknownItemIsPerItem", testWriteUnknownItem},
-		{"WriteKeepsTheItemsType", testWriteKeepsType},
-		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
-		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel},
-		{"BrowseHonorsMaxElementsReturned", testBrowseLimit},
-		{"GetPropertiesResultShape", testGetPropertiesResultShape},
-		{"GetPropertiesUnknownItemIsPerItem", testGetPropertiesUnknownItem},
-		{"GetPropertiesReturnsValues", testGetPropertiesValues},
-		{"GetPropertiesByName", testGetPropertiesByName},
-		{"BrowsePropertiesByName", testBrowsePropertiesByName},
-		{"EngineeringUnitRange", testEURange},
-		{"PropertyValuesAreUsable", testPropertyValues},
-		{"ResultsAreNotModifiedLater", testResultsAreNotModified},
-		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone},
-		{"WatchEventsStandForThemselves", testWatchEvents},
+		{"Validate", testValidate, false},
+		{"LocalesAreAccepted", testLocales, false},
+		{"ReadResultShape", testReadResultShape, false},
+		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem, false},
+		{"ReadEmptyRequest", testReadEmptyRequest, false},
+		{"ReadValuesAreEncodable", testReadValuesAreEncodable, false},
+		{"ReadHonorsContext", testReadHonorsContext, true},
+		{"CallsReturnWhenContextIsDone", testCallsReturnWhenContextIsDone, true},
+		{"ReviseSamplingRates", testReviseSamplingRates, false},
+		{"WriteResultShape", testWriteResultShape, false},
+		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity, false},
+		{"WriteInAnyLocale", testWriteInAnyLocale, false},
+		{"WriteUnknownItemIsPerItem", testWriteUnknownItem, false},
+		{"WriteKeepsTheItemsType", testWriteKeepsType, false},
+		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted, false},
+		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel, false},
+		{"BrowseHonorsMaxElementsReturned", testBrowseLimit, false},
+		{"GetPropertiesResultShape", testGetPropertiesResultShape, false},
+		{"GetPropertiesUnknownItemIsPerItem", testGetPropertiesUnknownItem, false},
+		{"GetPropertiesReturnsValues", testGetPropertiesValues, false},
+		{"GetPropertiesByName", testGetPropertiesByName, false},
+		{"BrowsePropertiesByName", testBrowsePropertiesByName, false},
+		{"EngineeringUnitRange", testEURange, false},
+		{"PropertyValuesAreUsable", testPropertyValues, false},
+		{"ResultsAreNotModifiedLater", testResultsAreNotModified, false},
+		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone, false},
+		{"WatchEventsStandForThemselves", testWatchEvents, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			if f.Cleanup != nil {
-				t.Cleanup(f.Cleanup)
+			g := &guard{t: t, hung: hung}
+			if cleanup := f.Cleanup; cleanup != nil {
+				t.Cleanup(func() {
+					t.Helper()
+					_, _ = within(g, context.Background(), "Fixture.Cleanup", false, func(context.Context) (struct{}, error) {
+						cleanup()
+						return struct{}{}, nil
+					})
+				})
+			}
+			if !tc.own {
+				f.Backend = g.backend(f.Backend)
 			}
 			tc.fn(t, f)
 		})
