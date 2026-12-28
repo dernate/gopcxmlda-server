@@ -238,11 +238,14 @@ type Reader interface {
 // specification violation. Support both of them for an item or neither: an item
 // that takes a quality takes a timestamp, and both at once.
 //
-// Ignore Value if Quality is not good (Quality != nil && !Quality.IsGood()).
-// Set the quality, and the timestamp if one is given, and leave the item's value
-// as it was. Value is a placeholder of the client's then, such as 0 or an empty
-// string: do not store it, and do not check its type or range. The server passes
-// it on as the client sent it.
+// Ignore Value if Quality is not good (Quality != nil && !Quality.IsGood())
+// and you write the quality: "In the case of a quality other than Good (and if
+// the server supports the writing of QualityField)" the value "will be ignored
+// by the server". Set the quality, and the timestamp if one is given, and leave
+// the item's value as it was. Value is a placeholder of the client's then, such
+// as 0 or an empty string: do not store it, and do not check its type or range.
+// The server passes it on as the client sent it. (A write of a quality to an
+// item that does not take one is refused as above.)
 //
 // The backend may keep or change it, and what Quality and Timestamp point to.
 type WriteRequestItem struct {
