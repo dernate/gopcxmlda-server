@@ -64,7 +64,7 @@ func codedEntry(t *testing.T, iv wire.ItemValue, hasImpossible bool) string {
 	if hasImpossible && iv.ResultID != xmlda.ErrOutOfMemory && !strings.Contains(deref(iv.DiagnosticInfo), impossibleCode) {
 		t.Errorf("item %s: DiagnosticInfo %q does not say that its code is missing", iv.ClientItemHandle, deref(iv.DiagnosticInfo))
 	}
-	if (iv.Value != nil) != iv.ResultID.IsZero() {
+	if (iv.Value != nil || iv.Quality == nil) != iv.ResultID.IsZero() {
 		t.Errorf("item %s: code %v, value %v", iv.ClientItemHandle, iv.ResultID, iv.Value)
 	}
 	if iv.Value == nil {
@@ -136,8 +136,7 @@ func TestImpossibleCode_OfAnOwedValue(t *testing.T) {
 				if !slices.Equal(refused, []string{"rejected"}) || sub.ServerSubHandle == "" {
 					t.Errorf("Subscribe refused %v, want only the item with an E_ code", refused)
 				}
-				// Without values the six are named too, as their conversion was not tried.
-				if returned == "false" && len(replied) != items-4+1 || returned == "true" && (len(replied) != items+1 || len(got) != 4) {
+				if returned == "false" && len(replied) != 1 || returned == "true" && (len(replied) != items+1 || len(got) != 4) {
 					t.Errorf("Subscribe answered %v", replied)
 				}
 				drain := func(all string) {

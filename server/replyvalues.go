@@ -38,7 +38,8 @@ var (
 // "individual items may encounter critical or non-critical exceptions even when
 // an operation as a whole succeeds", and E_OUTOFMEMORY is the example of the
 // code for a critical one (§2.6, p.21). In a SubscriptionPolledRefresh their
-// changes wait for the next one, see Handler.refreshResponse.
+// changes wait for the next one, see Handler.refreshResponse. A Subscribe says
+// nothing of such an item, whose value comes with the first refresh.
 //
 // Every operation that returns values has one: Read, Write, Subscribe,
 // SubscriptionPolledRefresh, Browse and GetProperties. It belongs to the

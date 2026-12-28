@@ -211,7 +211,12 @@ func TestValueCost_IsBoundedByTheReply(t *testing.T) {
 				}
 				if wantFault := tc.fault && op != "Write"; strings.Contains(raw, "Fault>") != wantFault {
 					t.Errorf("%s: want a fault: %v, got %.300s", op, wantFault, raw)
-				} else if !wantFault && op != "Subscribe, checked" && !strings.Contains(raw, "E_OUTOFMEMORY") &&
+				} else if !wantFault && strings.HasPrefix(op, "Subscribe") {
+					// The items are subscribed, and their values come with a refresh.
+					if strings.Contains(raw, "E_OUTOFMEMORY") || strings.Contains(raw, `ServerSubHandle=""`) || !strings.Contains(raw, "ServerSubHandle=") {
+						t.Errorf("%s: want a handle and no E_OUTOFMEMORY: %.300s", op, raw)
+					}
+				} else if !wantFault && !strings.Contains(raw, "E_OUTOFMEMORY") &&
 					!strings.Contains(raw, "the item was written, but its value is not returned") && *read > costLimit {
 					t.Errorf("%s: nothing says why there are no values: %.300s", op, raw)
 				}

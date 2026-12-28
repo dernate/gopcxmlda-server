@@ -262,7 +262,10 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 					return xmlda.ErrBadType
 				}
 				if badValues != nil && values.next() == nil {
-					_, _, badValues[i] = values.convert(sample, true, xmlda.ErrorCode{}, items[i].ReqType)
+					values.skipped = false
+					if _, _, code := values.convert(sample, true, xmlda.ErrorCode{}, items[i].ReqType); !values.skipped {
+						badValues[i] = code
+					}
 				}
 				return xmlda.ErrorCode{}
 			},
@@ -338,8 +341,9 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 	keepValueless := req.ReturnValuesOnReply
 	listItems := make([]wire.SubscribeItemValue, 0, len(req.ItemList.Items))
 	codes := make([]xmlda.ErrorCode, 0, len(req.ItemList.Items))
-	// The items that say E_OUTOFMEMORY because their values were not looked at.
-	// The client gets these with the next refresh.
+	// The items that are listed without a value because that was not looked at.
+	// The client gets it with the next refresh. An error would say that the item
+	// was rejected, and only "readily available" values are due now (§3.5.2, p.59).
 	var owed []subscription.CreateItemResult
 	// The list-level RevisedSamplingRate is the rate requested for the list,
 	// or the "Minimum (Fastest Supported Item Sampling Rates)" if that is
@@ -380,16 +384,19 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			itemRes.DiagnosticInfo, req.Options)
 		if values.skipped {
 			owed = append(owed, itemRes)
+			haveSample = false
+			iv = values.buildItemValue(refs[i], itemRes.ClientItemHandle, backend.ItemSample{}, false, itemRes.ResultID,
+				itemRes.DiagnosticInfo, req.Options)
 		}
 		if !keepValueless && iv.ResultID.IsZero() {
 			continue // it was a success code that cannot be sent
 		}
-		if !haveSample && iv.ResultID.IsSuccess() {
-			// The entry has no value because none was asked for, not
-			// because the item has none: an S_ code leaves it healthy
-			// (§2.6), and buildItemValue's "bad" for a missing sample would
-			// say the opposite. ReturnValuesOnReply="false" is a request
-			// for no values, so there is no quality to report either.
+		if !haveSample && hasUsableValue(iv.ResultID) {
+			// The entry has no value because none was asked for, or it was
+			// not looked at, not because the item has none: an S_ code
+			// leaves it healthy (§2.6), and buildItemValue's "bad" for a
+			// missing sample would say the opposite. Without a value there
+			// is no quality to report either.
 			iv.Quality = nil
 		}
 		codes = append(codes, iv.ResultID)
