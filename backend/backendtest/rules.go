@@ -69,6 +69,9 @@ func checkProperties(t *testing.T, what string, props []backend.Property) {
 		if !usable(p.ResultID) {
 			t.Errorf("%s: the property %v has the code %s and a value. The client gets no value with such a code; "+
 				"use an S_ code if the value is of use, and leave it out if not.", what, p.QName(), p.ResultID.Local)
+		} else if _, err := p.Value.QNameValue(); err != nil && p.QName() == xmlda.StandardPropertyName(xmlda.PropDataType) {
+			t.Errorf("%s: the property dataType is a %s; it names a type, so it is an xmlda.NewQNameValue",
+				what, p.Value.TypeName().Local)
 		} else if err := p.Value.CheckEncodable(); err != nil {
 			t.Errorf("%s: the server cannot send the value of the property %v, the client gets E_FAIL for it: %v",
 				what, p.QName(), err)
@@ -90,8 +93,9 @@ func testPropertyValues(t *testing.T, f Fixture) {
 	if err != nil || len(got) != len(reqs) {
 		t.Fatalf("GetProperties returned %d results for %d requests and the error %v", len(got), len(reqs), err)
 	}
-	for _, res := range got {
+	for i, res := range got {
 		checkProperties(t, "GetProperties", res.Value)
+		checkDataType(t, f, reqs[i].Ref, res.Value)
 	}
 	if f.Backend.Browser == nil {
 		return
@@ -587,6 +591,27 @@ func testBrowseElements(t *testing.T, f Fixture) {
 				}
 				return
 			}
+		}
+	}
+}
+
+// checkDataType checks that the value of ref is of the type that its property
+// dataType names.
+func checkDataType(t *testing.T, f Fixture, ref backend.ItemRef, props []backend.Property) {
+	t.Helper()
+	anyType := xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"}
+	for _, p := range props {
+		if p.QName() != xmlda.StandardPropertyName(xmlda.PropDataType) || !usable(p.ResultID) {
+			continue
+		}
+		name, err := p.Value.QNameValue()
+		if err != nil || name == anyType {
+			continue
+		}
+		s, ok := readOne(f, ref)
+		if ok && !s.Value.IsNil() && !s.Quality.IsBad() && s.Value.TypeName() != anyType && s.Value.TypeName() != name {
+			t.Errorf("%+v has the property dataType %s, and Read gives a value of the type %s", ref, name.Local,
+				s.Value.TypeName().Local)
 		}
 	}
 }

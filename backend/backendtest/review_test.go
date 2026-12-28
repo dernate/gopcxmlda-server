@@ -420,3 +420,11 @@ func TestSuite_CatchesWrongBrowseElements(t *testing.T) {
 		"element without a name",
 	)
 }
+
+// TestSuite_CatchesAWrongDataType - clients convert by what dataType says.
+func TestSuite_CatchesAWrongDataType(t *testing.T) {
+	catches(t,
+		"value of another type than dataType says",
+		"property value of an impossible type",
+	)
+}
