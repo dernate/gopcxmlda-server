@@ -184,29 +184,32 @@ type Config struct {
 	// the other operations. New refuses anything else, a
 	// MaxConcurrentRequests of 1 included, unless this field is negative.
 	MaxConcurrentPolledRefresh int
-	// BackendTimeout bounds how long the server waits for one
-	// backend.Backend call before answering E_TIMEDOUT, enforced rather
-	// than merely requested.
+	// BackendTimeout bounds how long the server waits for a backend call, also
+	// for a backend that ignores its context. It ends the waiting, not the
+	// call: the call runs on a goroutine of its own, which Go cannot cancel,
+	// and is left behind. A context deadline alone is only a request to stop,
+	// and a call blocked in a device library would hold its request, and the
+	// request's MaxConcurrentRequests slot, for as long as it blocks.
 	//
-	// RequestTimeout and PollTimeout are context deadlines, and a context
-	// deadline is a request to stop, not a mechanism that stops anything:
-	// a backend that reaches a device through a blocking call and never
-	// consults ctx holds its handler goroutine — and its
-	// MaxConcurrentRequests slot — for as long as the device stays
-	// unresponsive. Measured: four such calls against a stuck backend and
-	// the fifth request is refused, permanently, while the four clients
-	// never receive an answer at all.
+	// The calls a request makes (Read, Write, Browse, GetProperties,
+	// GetStatus, and those of Subscribe) are given up after BackendTimeout or
+	// when the request's context ends, whichever comes first: after
+	// RequestTimeout, at its RequestDeadline, or when the client is gone.
+	// With the default it is therefore the request that ends the waiting;
+	// only a value below RequestTimeout gives up sooner. The server state
+	// that operations other than GetStatus need is fetched apart from any
+	// request: BackendTimeout ends that fetch, and each request stops
+	// waiting for it when its own context ends. The reads of polling and
+	// WatchItems get PollTimeout, or BackendTimeout if that is less.
 	//
-	// With this set, the call runs on its own goroutine and the handler
-	// stops waiting when the timeout elapses. The abandoned goroutine
-	// still runs — Go cannot cancel it — but it no longer holds the
-	// request, so the server stays answerable. How many such
-	// goroutines there can be, MaxConcurrentPolls says: those of Read,
-	// Write, Browse and GetProperties have no limit. Zero applies the built-in
-	// default (RequestTimeout plus a small grace); a negative value
-	// restores the previous cooperative-only behavior. A client's
-	// RequestDeadline ends the waiting in the same way, and with a negative
-	// value is likewise left to the backend to observe.
+	// Zero applies the built-in default (RequestTimeout plus 5 seconds). With
+	// a negative value the calls of Read, Write, Browse, GetProperties and
+	// GetStatus are waited for until they return, whatever their context
+	// says, and so is the fetch of the state; Subscribe still gives its calls
+	// up with the request, and polling after PollTimeout.
+	//
+	// How many calls left behind there can be, MaxConcurrentPolls says: those
+	// of Read, Write, Browse and GetProperties have no limit.
 	BackendTimeout time.Duration
 	// RequestTimeout bounds the processing of every operation except
 	// SubscriptionPolledRefresh, from the request having been read to its
