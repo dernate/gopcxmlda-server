@@ -6,7 +6,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/dernate/gopcxmlda-server/subscription"
+	"github.com/dernate/gopcxmlda-server/internal/subscription"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 

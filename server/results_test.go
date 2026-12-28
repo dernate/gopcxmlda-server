@@ -11,7 +11,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
-	"github.com/dernate/gopcxmlda-server/subscription"
+	"github.com/dernate/gopcxmlda-server/internal/subscription"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 

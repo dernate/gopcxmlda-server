@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/internal/subscription"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
-	"github.com/dernate/gopcxmlda-server/subscription"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 

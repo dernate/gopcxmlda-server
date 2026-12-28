@@ -26,7 +26,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
-	"github.com/dernate/gopcxmlda-server/subscription"
+	"github.com/dernate/gopcxmlda-server/internal/subscription"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
