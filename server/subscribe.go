@@ -399,9 +399,10 @@ func (h *Handler) handleSubscribe(ctx context.Context, w http.ResponseWriter, do
 			iv.Quality = nil
 			if keepValueless && values.skipped {
 				// One was asked for and comes with a refresh. No quality would
-				// mean a good one (§3.1.5, p.32), for which a value is due now;
-				// this one is for items added to a subscription whose values the
-				// server does not have yet (p.30).
+				// mean a good one (§3.1.5, p.32), for which a value is due now.
+				// The specification only lists the name of this one (p.30). In
+				// OPC DA, to whose quality word it refers (p.32), it is for items
+				// added to a group whose values the server does not have yet.
 				waiting := xmlda.NewQuality(xmlda.QualityBadWaitingForInitialData, xmlda.LimitNone, 0)
 				iv.Quality = &waiting
 			}
