@@ -106,6 +106,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	}{
 		{"Validate", testValidate, false},
 		{"LocalesAreAccepted", testLocales, false},
+		{"StatusIsComplete", testStatus, false},
 		{"ReadResultShape", testReadResultShape, false},
 		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem, false},
 		{"ResultsFollowTheRequests", testResultsFollowRequests, false},

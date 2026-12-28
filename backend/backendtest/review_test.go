@@ -396,3 +396,11 @@ func TestSuite_CatchesARefusedWriteThatChanges(t *testing.T) {
 		"a wrong-typed write resets the item to 0 and reports E_BADTYPE",
 	)
 }
+
+// TestSuite_CatchesAnIncompleteStatus - the server has to make these up.
+func TestSuite_CatchesAnIncompleteStatus(t *testing.T) {
+	catches(t,
+		"status without StartTime",
+		"status with an invalid State",
+	)
+}

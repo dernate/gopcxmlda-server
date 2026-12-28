@@ -515,3 +515,21 @@ func testResultsAreNotModified(t *testing.T, f Fixture) {
 	}
 	after("the last call", nil)
 }
+
+// testStatus checks what the server would otherwise have to make up, and logs
+// as a problem of the backend: a ServerState that exists, and a StartTime.
+func testStatus(t *testing.T, f Fixture) {
+	st, err := f.Backend.Status.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	switch st.State {
+	case xmlda.ServerStateRunning, xmlda.ServerStateFailed, xmlda.ServerStateNoConfig,
+		xmlda.ServerStateSuspended, xmlda.ServerStateTest, xmlda.ServerStateCommFault:
+	default:
+		t.Errorf("GetStatus reports the State %q, which is none of the xmlda.ServerState constants", st.State)
+	}
+	if st.StartTime.IsZero() {
+		t.Error("GetStatus reports no StartTime; clients take from it whether the server was started anew")
+	}
+}
