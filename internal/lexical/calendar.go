@@ -12,11 +12,8 @@ import (
 //
 // The list is wider than RFC 3339 on purpose. xsd:dateTime's timezone
 // offset is OPTIONAL (XSD Part 2 §3.2.7: a value with no offset denotes
-// an unspecified/local zone), and a date alone is accepted as an interop
-// tolerance for peers that shorten a midnight value. That one is for the
-// attributes that say how a request is to be processed (RequestDeadline,
-// HoldTime): a value to be written and its Timestamp have to be a literal, see
-// IsCalendar. Go's own
+// an unspecified/local zone). What of a request gets here has to be a literal,
+// see IsCalendar; a date alone, which is accepted here, is none. Go's own
 // time.Time.UnmarshalText — which encoding/xml calls for any time.Time
 // field — accepts only RFC 3339 and so rejects a conforming offsetless
 // value outright; that is why no dateTime of a request is

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/internal/lexical"
@@ -249,7 +248,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		}
 	}
 
-	if raw, ok := attrValue(start.Attr, xml.Name{Local: "Timestamp"}); ok && strings.TrimSpace(raw) != "" {
+	if raw, ok := attrValue(start.Attr, xml.Name{Local: "Timestamp"}); ok && lexical.Collapse(raw) != "" {
 		// An empty Timestamp is "no timestamp", for the same reason an
 		// empty RequestDeadline is (see wireTime, replybase.go).
 		// lexical.ParseDateTime, not a time.Time struct field: xsd:dateTime's

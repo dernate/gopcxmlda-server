@@ -73,7 +73,7 @@ func (r *SubscriptionPolledRefreshRequest) UnmarshalXML(d *xml.Decoder, start xm
 	}
 	start.Attr = ownAttrs(start.Attr)
 	if err := d.DecodeElement(&shadow, &start); err != nil {
-		return fmt.Errorf("xmlda: decoding SubscriptionPolledRefresh request: %w", attributeError(start, err))
+		return fmt.Errorf("xmlda: decoding SubscriptionPolledRefresh request: %w", err)
 	}
 	r.XMLName = start.Name
 	r.HoldTime = shadow.HoldTime.timePtr()

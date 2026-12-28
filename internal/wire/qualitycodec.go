@@ -55,13 +55,13 @@ func (q *QualityElement) UnmarshalXML(d *xml.Decoder, start xml.StartElement) er
 	var vendor uint8
 	// A blank attribute is a missing one (§3.1.2 p.28), which leaves the
 	// schema's default.
-	if v, ok := presentAttr(start.Attr, "QualityField"); ok {
+	if v, ok := enumAttr(start.Attr, "QualityField"); ok {
 		quality = xmlda.QualityField(v)
 		if xmlda.NewQuality(quality, "", 0).CheckEncodable() != nil {
 			return fmt.Errorf("xmlda: %q is not a QualityField", v)
 		}
 	}
-	if v, ok := presentAttr(start.Attr, "LimitField"); ok {
+	if v, ok := enumAttr(start.Attr, "LimitField"); ok {
 		limit = xmlda.LimitField(v)
 		if xmlda.NewQuality("", limit, 0).CheckEncodable() != nil {
 			return fmt.Errorf("xmlda: %q is not a LimitField", v)

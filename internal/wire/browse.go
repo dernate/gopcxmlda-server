@@ -121,7 +121,7 @@ func (r *BrowseRequest) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 	// so the server layer can reject it with E_INVALIDFILTER instead of
 	// silently passing nonsense down to the backend; see IsValid.
 	r.BrowseFilter = xmlda.BrowseFilterAll
-	if v, ok := presentAttr(start.Attr, "BrowseFilter"); ok {
+	if v, ok := enumAttr(start.Attr, "BrowseFilter"); ok {
 		r.BrowseFilter = xmlda.BrowseFilter(v)
 	}
 	r.ElementNameFilter, _ = attrValue(start.Attr, xml.Name{Local: "ElementNameFilter"})

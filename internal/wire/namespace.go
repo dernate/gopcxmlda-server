@@ -456,9 +456,13 @@ func localPrefixBinding(attrs []xml.Attr, prefix string) (string, bool) {
 // because they win: callers may resolve after they have read the element
 // to its end, where its own declarations no longer apply.
 func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (xmlda.QName, error) {
-	prefix, local, hasPrefix := strings.Cut(strings.TrimSpace(raw), ":")
+	raw = lexical.Collapse(raw)
+	prefix, local, hasPrefix := strings.Cut(raw, ":")
 	if !hasPrefix {
 		local, prefix = prefix, ""
+	}
+	if !lexical.IsQName(raw) {
+		return xmlda.QName{}, fmt.Errorf("xmlda: %q is not a qualified name", lexical.Shortened(raw))
 	}
 	if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
 		switch {
@@ -512,7 +516,7 @@ var errNoDefaultNamespace = errors.New("no default namespace in scope")
 // withScope. Everywhere else in this package, QName equality is by
 // (Space, Local) only — never by comparing prefixed strings.
 func resolveQName(d *xml.Decoder, raw string) (xmlda.QName, error) {
-	prefix, local, hasPrefix := strings.Cut(strings.TrimSpace(raw), ":")
+	prefix, local, hasPrefix := strings.Cut(lexical.Collapse(raw), ":")
 	if !hasPrefix {
 		// No colon: local name only, resolved against the default namespace
 		// in scope (which may itself be "" if no default namespace applies).
@@ -815,21 +819,32 @@ func attrValue(attrs []xml.Attr, name xml.Name) (string, bool) {
 // there is nothing else a blank one could mean than the default.
 func presentAttr(attrs []xml.Attr, local string) (string, bool) {
 	v, _ := attrValue(attrs, xml.Name{Local: local})
-	v = strings.TrimSpace(v)
+	v = lexical.Collapse(v)
 	return v, v != ""
 }
 
+// enumAttr is presentAttr for an enumeration. Its values are strings, in which
+// whitespace counts (XML Schema Part 2 §4.3.6), so " good" is none of them.
+func enumAttr(attrs []xml.Attr, local string) (string, bool) {
+	if _, ok := presentAttr(attrs, local); !ok {
+		return "", false
+	}
+	return attrValue(attrs, xml.Name{Local: local})
+}
+
 // boolAttr and int32Attr return the attribute local as the type the schema
-// declares, nil if it is missing or blank.
+// declares, nil if it is missing or blank. What is a boolean is the same as in a
+// value, the spellings of toleratedLiterals included.
 func boolAttr(attrs []xml.Attr, local string) (*bool, error) {
 	v, ok := presentAttr(attrs, local)
 	if !ok {
 		return nil, nil
 	}
-	b, err := strconv.ParseBool(v)
+	v, err := inboundLiteral(xmlda.TypeBoolean, v)
 	if err != nil {
-		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:boolean: %w", local, v, err)
+		return nil, fmt.Errorf("xmlda: invalid %s: %w", local, err)
 	}
+	b := v == "true" || v == "1"
 	return &b, nil
 }
 
@@ -838,7 +853,7 @@ func int32Attr(attrs []xml.Attr, local string) (*int32, error) {
 	if !ok {
 		return nil, nil
 	}
-	n, err := strconv.ParseInt(v, 10, 32)
+	n, err := strconv.ParseInt(v, 10, 32) // takes the literals of XML Schema and no others
 	if err != nil {
 		return nil, fmt.Errorf("xmlda: invalid %s: %q is not a valid xsd:int: %w", local, v, err)
 	}
@@ -1038,17 +1053,18 @@ func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (xmlda.QN
 	if err := d.DecodeElement(&holder, &start); err != nil {
 		return xmlda.QName{}, err
 	}
-	if strings.TrimSpace(holder.Text) == "" {
+	text := lexical.Collapse(holder.Text)
+	if text == "" {
 		return xmlda.QName{}, nil
 	}
-	qn, err := resolveQNameIn(d, start.Attr, holder.Text)
+	qn, err := resolveQNameIn(d, start.Attr, text)
 	if errors.Is(err, errNoDefaultNamespace) {
 		// An unprefixed name where there is no default namespace is a valid
 		// xs:QName, without a namespace.
-		qn, err = xmlda.QName{Local: strings.TrimSpace(holder.Text)}, nil
+		qn, err = xmlda.QName{Local: text}, nil
 	}
-	if err == nil && !lexical.IsNCName(qn.Local) {
-		err = fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", lexical.Shortened(holder.Text))
+	if !lexical.IsQName(text) {
+		err = fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", lexical.Shortened(text))
 	}
 	if err != nil {
 		return xmlda.QName{}, &propertyNameError{err}
