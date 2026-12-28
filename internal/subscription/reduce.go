@@ -161,8 +161,11 @@ func (r *RefreshResult) Reduce(room int64, size func(RefreshItemResult) int64) b
 			it.entries = slices.Delete(slices.Clone(it.entries), at, at+1)
 			it.purged++
 			markLoss(it.entries[at:])
-			f.left -= n + size(it.entries[at])
+			f.left -= max(n+size(it.entries[at]), 0)
 			continue
+		}
+		if at > 0 { // it may be the one that gets the mark
+			n = f.markable(it, it.entries[at], n)
 		}
 		if n > f.left {
 			heap.Pop(&sub.parts)
@@ -299,7 +302,31 @@ func (f *fitting) newest(it *portion) int64 {
 			n = marked()
 		}
 	}
+	if len(it.entries) > 1 {
+		if hasOwnCode(*last) {
+			return max(n, f.size(*last)) // older entries may get the mark instead
+		}
+		it.markCounted = last.ResultID.IsZero()
+	}
 	return n
+}
+
+// markable returns what e, an entry of it that takes n, takes at most if it may
+// get the mark. Which one does is known only at the end: the oldest that is kept.
+// The mark takes room of its own once, and otherwise that of the code it replaces.
+func (f *fitting) markable(it *portion, e RefreshItemResult, n int64) int64 {
+	own := hasOwnCode(e)
+	if !own && (it.markCounted || !e.ResultID.IsZero()) {
+		return n
+	}
+	it.markCounted = it.markCounted || !own
+	e.ResultID = xmlda.SuccessDataQueueOverflow
+	return max(n, f.size(e))
+}
+
+// hasOwnCode reports whether e has a success code that the mark would replace.
+func hasOwnCode(e RefreshItemResult) bool {
+	return !e.ResultID.IsZero() && !isFailure(e.ResultID) && !isMarked(e)
 }
 
 // shorten takes from e, which takes n, what makes it too large for any reply: the
@@ -385,7 +412,7 @@ func withoutValue(e RefreshItemResult, text string) RefreshItemResult {
 // markLoss marks entries, which follow one that is left out for good. If a later
 // one is marked already, that is for another loss.
 func markLoss(entries []RefreshItemResult) {
-	if entries[0].ResultID.IsZero() {
+	if !isFailure(entries[0].ResultID) {
 		entries[0].ResultID = xmlda.SuccessDataQueueOverflow
 		return
 	}
@@ -394,13 +421,15 @@ func markLoss(entries []RefreshItemResult) {
 
 // markOverflow marks one of an item's entries with S_DATAQUEUEOVERFLOW: the
 // oldest, because that is where the purged ones are missing, or the first
-// after it that does not already carry a condition.
+// after it that has a value. A success code of the backend's is replaced: that
+// changes are lost matters more to the client. An error stays. If there is
+// nothing but errors, only DataBufferOverflow says it.
 func markOverflow(entries []RefreshItemResult) {
 	if slices.ContainsFunc(entries, isMarked) {
 		return
 	}
 	for i := range entries {
-		if entries[i].ResultID.IsZero() {
+		if !isFailure(entries[i].ResultID) {
 			entries[i].ResultID = xmlda.SuccessDataQueueOverflow
 			return
 		}
@@ -418,7 +447,9 @@ type portion struct {
 	kept    int
 	purged  int
 	first   bool // it goes first although it did not wait before
-	parts   portions
+	// markCounted says that total has room for a mark that replaces no code.
+	markCounted bool
+	parts       portions
 }
 
 // waits reports whether p is an item with entries that go first.

@@ -284,7 +284,10 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 			for _, e := range s.Items {
 				st := modelState{code: e.ResultID}
 				if e.ResultID == xmlda.SuccessDataQueueOverflow {
-					marked[e.Ref.ItemName], st.code = true, xmlda.ErrorCode{}
+					if marked[e.Ref.ItemName] {
+						fail("item %s is marked twice", e.Ref.ItemName)
+					}
+					marked[e.Ref.ItemName] = true
 				}
 				if e.HaveSample {
 					st.val, _ = e.Sample.Value.Int32()
@@ -294,6 +297,13 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 				got[e.Ref.ItemName] = append(got[e.Ref.ItemName], st)
 			}
 		}
+		// The mark is on an entry in place of its own success code, if it has one.
+		same := func(have, want modelState) bool {
+			if have.code == xmlda.SuccessDataQueueOverflow && !want.code.IsError() {
+				have.code = want.code
+			}
+			return have == want
+		}
 		lost := false
 		for i, it := range items {
 			want := []modelState(nil)
@@ -301,20 +311,25 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 				want = it.report(all)
 			}
 			have := got[it.name]
-			if (len(want) == 0) != (len(have) == 0) || len(want) > 0 && want[len(want)-1] != have[len(have)-1] {
+			if (len(want) == 0) != (len(have) == 0) || len(want) > 0 && !same(have[len(have)-1], want[len(want)-1]) {
 				fail("item %+v: got %v, want %v", it, have, want)
 			}
 			k := 0
 			markable := false
 			for _, s := range have { // a subsequence, in order
-				for k < len(want) && want[k] != s {
+				for k < len(want) && !same(s, want[k]) {
 					k++
 				}
 				if k == len(want) {
 					fail("item %+v: got %v, want %v", it, have, want)
 				}
 				k++
-				markable = markable || s.code.IsZero()
+				if !markable && !s.code.IsError() {
+					markable = true
+					if marked[it.name] && s.code != xmlda.SuccessDataQueueOverflow {
+						fail("item %+v: got %v, want the mark on the oldest entry without an error", it, have)
+					}
+				}
 			}
 			gap := len(have) < len(want)
 			lost = lost || gap

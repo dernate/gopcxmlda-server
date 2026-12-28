@@ -328,11 +328,12 @@ func TestManagerCount(t *testing.T) {
 	}
 }
 
-// TestSnapshot_OverflowMarkSparesOtherCodes: an entry has room for one
-// result code only, and a condition the backend reported must not be
-// replaced by the overflow mark. It moves on to the next free entry; if
-// there is none, DataBufferOverflow alone reports the loss.
-func TestSnapshot_OverflowMarkSparesOtherCodes(t *testing.T) {
+// TestSnapshot_OverflowMarkSparesErrors: an entry has room for one result
+// code only, and an error the backend reported must not be replaced by the
+// overflow mark. It moves on to the next entry with a value, where it
+// replaces a success code; if there is none, DataBufferOverflow alone reports
+// the loss.
+func TestSnapshot_OverflowMarkSparesErrors(t *testing.T) {
 	sample := func(v int32) backend.ItemSample {
 		return backend.ItemSample{Value: xmlda.NewInt32(v), Quality: xmlda.NewGoodQuality()}
 	}
@@ -341,7 +342,9 @@ func TestSnapshot_OverflowMarkSparesOtherCodes(t *testing.T) {
 	for _, tc := range []struct{ codes, want []xmlda.ErrorCode }{
 		{[]xmlda.ErrorCode{none, none, none}, []xmlda.ErrorCode{over, none}},
 		{[]xmlda.ErrorCode{none, bad, none}, []xmlda.ErrorCode{bad, over}},
-		{[]xmlda.ErrorCode{none, bad, clamp}, []xmlda.ErrorCode{bad, clamp}},
+		{[]xmlda.ErrorCode{none, bad, clamp}, []xmlda.ErrorCode{bad, over}},
+		{[]xmlda.ErrorCode{none, clamp, none}, []xmlda.ErrorCode{over, none}},
+		{[]xmlda.ErrorCode{none, bad, xmlda.ErrAccessDenied}, []xmlda.ErrorCode{bad, xmlda.ErrAccessDenied}},
 	} {
 		r := newFakeReader()
 		ref := backend.ItemRef{ItemName: "A"}

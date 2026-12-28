@@ -641,12 +641,13 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 			}
 			unmarked := it.overflowed
 			for _, u := range updates {
-				if unmarked && u.resultID.IsZero() {
+				if unmarked && !isFailure(u.resultID) {
 					// "The individual items will indicate whether they were
 					// impacted by this resource limitation" (§3.6.2). On
 					// the oldest entry left, because that is where the
 					// purged ones are missing — or on the first one after
-					// it that does not already carry a condition.
+					// it that has a value. A success code of the backend's
+					// gives way: that something is lost matters more.
 					u.resultID = xmlda.SuccessDataQueueOverflow
 					unmarked = false
 				}
