@@ -887,11 +887,11 @@ func testWatchEvents(t *testing.T, f Fixture) {
 	if write && f.WritableItem != f.ReadableItem {
 		watched = append(watched, backend.WatchRequest{Ref: f.WritableItem, RequestedSamplingRate: rate})
 	}
-	wait := watchEventWait
+	wait, revised := watchEventWait, false
 	if r, ok := f.Backend.Reader.(backend.SamplingRateReviser); ok && write {
 		got, err := r.ReviseSamplingRates(ctx, []backend.RateRequest{{Ref: f.WritableItem, RequestedSamplingRate: rate}})
 		if err == nil && len(got) == 1 {
-			wait = max(wait, min(2*got[0], 30*time.Second))
+			wait, revised = max(wait, min(2*got[0], 30*time.Second)), got[0] > 0
 		}
 	}
 	var before backend.ItemSample
@@ -919,6 +919,9 @@ func testWatchEvents(t *testing.T, f Fixture) {
 					"checked that a change is sent; choose another Fixture.WriteValue")
 			}
 		}
+	}
+	if changed && !revised {
+		wait = max(wait, unrevisedWait)
 	}
 	events, others, draining := 0, 0, false
 	deadline := time.After(wait)
@@ -958,7 +961,8 @@ func testWatchEvents(t *testing.T, f Fixture) {
 				}
 				t.Errorf("Fixture.WritableItem was written and has another value now, but no event with that value came "+
 					"within %v (%d events for the item with another one). The server does not poll an item that is "+
-					"watched, so clients would keep the old value.", wait, others)
+					"watched, so clients would keep the old value. A backend that looks for changes less often than that says "+
+					"so with a SamplingRateReviser.", wait, others)
 			case events == 0:
 				t.Skipf("no event within %v; nothing to check", wait)
 			}

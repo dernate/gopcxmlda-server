@@ -153,3 +153,12 @@ func TestSuite_AcceptsAnItemThatCannotBeGivenItsFirstValue(t *testing.T) {
 		t.Error("the log does not say that the item could not be restored")
 	}
 }
+
+// TestSuite_WaitsForASlowScan of a backend that has no SamplingRateReviser to
+// say how slow it is.
+func TestSuite_WaitsForASlowScan(t *testing.T) {
+	shortWaits(t)
+	d := newDev()
+	d.scan = 700 * time.Millisecond
+	accepts(t, "a push that scans slowly", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), true) })
+}

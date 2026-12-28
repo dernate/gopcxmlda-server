@@ -27,6 +27,9 @@ var (
 	applyWait = 2 * time.Second
 	// watchEventWait is how long testWatchEvents waits for an event.
 	watchEventWait = 2 * time.Second
+	// unrevisedWait is how long it waits for a change, if the backend does not
+	// say how often it looks.
+	unrevisedWait = 5 * time.Second
 	// watchDrain is how long testWatchEvents goes on looking at further events.
 	watchDrain = 100 * time.Millisecond
 )
