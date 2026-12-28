@@ -86,8 +86,8 @@ func TestBrowse_FilterBranch_OnlyElementsWithChildren(t *testing.T) {
 
 	// None of Demo's children are themselves branches, so Filter=branch
 	// one level down must yield nothing — success (empty set), not an
-	// error (docs/specification/specification-analysis.md: "a filter
-	// yielding an empty set is success, not an error").
+	// error: "If the filter criteria result in an empty result, then the
+	// Browse will still succeed" (OPC XML-DA 1.0, p.73).
 	res2, err := b.Browse(context.Background(), backend.BrowseRequest{
 		Ref:    backend.ItemRef{ItemName: "Demo"},
 		Filter: xmlda.BrowseFilterBranch,

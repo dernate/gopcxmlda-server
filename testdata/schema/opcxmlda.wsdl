@@ -11,7 +11,7 @@
   which proves self-consistency rather than interoperability; a stack
   that has never seen this repository, building its proxy from the
   specification alone, is the check neither of them can make.
-  test/dockerintegration/foreignclient does exactly that with Python's
+  test/dockerintegration/clients/zeep does exactly that with Python's
   zeep.
 
   Nothing in the library reads this file at runtime — the server does not

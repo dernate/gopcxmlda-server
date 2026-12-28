@@ -33,11 +33,7 @@ type Config struct {
 	MaxItemsPerSubscription int
 	// MaxConcurrentSubscriptions bounds how many subscriptions may exist
 	// at once across the whole server. Zero applies the built-in default
-	// (10000); a negative value explicitly requests no limit. (An
-	// embedding application that wants exactly the *previous* "0 means
-	// unlimited" behavior must now use a negative value instead — zero
-	// no longer bypasses the default, since a Config{} caller relying on
-	// safe-by-default limits must not silently lose them.)
+	// (10000); a negative value explicitly requests no limit.
 	MaxConcurrentSubscriptions int
 	// MaxRequestBodyBytes bounds the size of an incoming HTTP request
 	// body, enforced via http.MaxBytesReader before any XML parsing, and

@@ -44,9 +44,12 @@ var understoodTypes = map[xmlda.ScalarType]func(literal string) bool{
 //     True, False, nan, inf, -inf
 //   - zeep 4.3.1, zeep/xsd/types/builtins.py:118 (double, str(value)) and :105
 //     (float, the same in upper case): nan, inf, -inf, NAN
-//   - opc-xml-da-client (Haskell, 2f92644),
-//     library/OpcXmlDaClient/Protocol/XmlConstruction.hs:421-425, uses show:
-//     Infinity, -Infinity
+//   - opc-xml-da-client (Haskell) before olafklinke's, which continues that
+//     of mlabs-haskell: up to 2f92644,
+//     library/OpcXmlDaClient/Protocol/XmlConstruction.hs:421-425, it uses
+//     show: Infinity, -Infinity. olafklinke's writes INF and -INF, but
+//     installations of the older one may still be around; the
+//     interoperability test writes its spelling for it.
 //
 // Each has only one possible meaning, so no value is guessed. Nothing else is
 // accepted: not T or 0x1p-2, which Go's parsers would take. What the server

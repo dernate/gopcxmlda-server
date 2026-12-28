@@ -8,8 +8,8 @@ import (
 
 // TestFault_RealFixtures decodes the three real captured SOAP fault
 // documents under testdata/faults/ and checks each normalizes to the
-// documented shape (see docs/specification/specification-analysis.md
-// §11 and docs/architecture/decisions/004-namespace-processing.md).
+// shape of Fault (see docs/architecture/decisions/004-namespace-processing.md;
+// the specification's own example of a fault is in §2.6, p.21).
 func TestFault_RealFixtures(t *testing.T) {
 	t.Run("legacy unqualified SOAP 1.1 (E_NOSUBSCRIPTION)", func(t *testing.T) {
 		doc := readFixture(t, "fault_legacy_unqualified_e_nosubscription.response.xml")
@@ -290,7 +290,8 @@ func TestFault_StructuredDetail_SOAP12(t *testing.T) {
 // the faults it writes. A parser built on a namespace-normalizing DOM
 // has the opposite blind spot: it resolves content QNames against the
 // scope it entered the element with, so a binding declared ON that
-// element is invisible. mlabs-haskell/opc-xml-da-client is the second
+// element is invisible. The Haskell client opc-xml-da-client, before
+// olafklinke's (which continues that of mlabs-haskell), was of the second
 // kind, and reported "Namespace not found: q0" until the envelope
 // carried the binding too.
 //

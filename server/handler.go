@@ -859,7 +859,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "SubscriptionCancel":
 		h.handleSubscriptionCancel(ctx, w, doc)
 	default:
-		// Unreachable: op came from xmlda's own registry, which only
+		// Unreachable: op came from the registry of internal/wire, which only
 		// contains these 8 names.
 		writeFault(w, version, fault(xmlda.ErrNotSupported, xmlda.StandardErrorText(xmlda.ErrNotSupported)))
 	}

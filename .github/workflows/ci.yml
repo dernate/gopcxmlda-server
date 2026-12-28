@@ -198,10 +198,11 @@ jobs:
       # (pip, Stackage, Hackage).
       #
       # The timeout is generous because of one of them: the Haskell
-      # client's image compiles a GHC snapshot. Measured locally, the
-      # three-client test takes ~11 minutes on a cold layer cache and ~1
-      # minute warm — and a CI runner is always cold, so budget for the
-      # former.
+      # client's image (olafklinke/opc-xml-da-client at a pinned commit)
+      # compiles its dependencies, 118 packages. A cold build of the image
+      # was measured at 13:39 min on 14 cores (see
+      # clients/haskell/Dockerfile). A CI runner is always cold; how long
+      # it takes there has not been measured.
       - name: Test against real gopcxmlda client and independent clients (Dockerized)
         working-directory: test/dockerintegration
         timeout-minutes: 75

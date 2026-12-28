@@ -162,7 +162,8 @@ func (e Envelope[T]) MarshalXML(enc *xml.Encoder, start xml.StartElement) error 
 	// for the other kind of parser: one built on a namespace-normalizing
 	// DOM resolves prefixes from the scope it entered an element with,
 	// and a declaration made ON that element is not yet in that scope.
-	// Not hypothetical — mlabs-haskell/opc-xml-da-client resolves every
+	// Not hypothetical: the Haskell client opc-xml-da-client, before
+	// olafklinke's (which continues that of mlabs-haskell), resolved every
 	// xsi:type this server sends, because those prefixes are declared up
 	// here, yet answered a locally-declared fault code with "Namespace
 	// not found: q0" and so could not read fault codes at all. For an OPC
