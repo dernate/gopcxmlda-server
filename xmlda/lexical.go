@@ -41,28 +41,6 @@ var understoodTypes = map[ScalarType]func(literal string) bool{
 	TypeQName:    isQNameLiteral,
 }
 
-// toleratedLiterals are what is accepted from a client although it is no
-// literal of the type, each with the literal it stands for. They are what the
-// client libraries write that this server is tested with
-// (test/dockerintegration/clients), in place of a literal and with nothing else
-// it could mean: str(True), str(math.nan) and str(math.inf) of Python in
-// pyopcxmlda and zeep, the first two of which zeep writes in capitals for a
-// float, and show (1/0) of Haskell in opc-xml-da-client.
-//
-// This is the only place that decides about it: a form that is to be accepted
-// needs a line here, and one that is not to be accepted any more has none.
-var toleratedLiterals = map[ScalarType]map[string]string{
-	TypeBoolean: {"True": "true", "False": "false"},
-	TypeFloat:   toleratedFloats,
-	TypeDouble:  toleratedFloats,
-}
-
-var toleratedFloats = map[string]string{
-	"nan": "NaN", "NAN": "NaN",
-	"inf": "INF", "-inf": "-INF",
-	"Infinity": "INF", "-Infinity": "-INF",
-}
-
 // inboundLiteral returns the literal of type st that text is, which a client sent,
 // without the whitespace around it, except for a string. The error quotes the
 // beginning of the text: it is for the client, see ClientErrorText.
@@ -75,9 +53,6 @@ func inboundLiteral(st ScalarType, text string) (string, error) {
 		return text, nil
 	}
 	text = collapse(text)
-	if literal, ok := toleratedLiterals[st][text]; ok {
-		return literal, nil
-	}
 	if !isLiteral(text) {
 		reason := "not in the format XML Schema defines"
 		switch {

@@ -229,7 +229,7 @@ func TestValueCost_PolledRefresh(t *testing.T) {
 // checked for the reply.
 func TestValueCost_CheckedOnce(t *testing.T) {
 	// xmllint has to understand the replies, and has no large numbers.
-	digits := strings.Repeat("0", costSize)
+	digits := strings.Repeat("0", 4<<10)
 	for name, v := range map[string]xmlda.Value{
 		"string":        xmlda.NewString(digits),
 		"decimal":       xmlda.NewDecimalValue(xmlda.Decimal(digits)),

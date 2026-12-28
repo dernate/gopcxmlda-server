@@ -10,10 +10,9 @@ import (
 )
 
 // literals are contents of an element of some type, as they are in the
-// document: those that XML Schema allows and those that it does not. Tolerated
-// are among the latter, but are accepted (toleratedLiterals); Unsupported are
-// among the former, but beyond the range of the Go type.
-type literals struct{ Valid, Invalid, Tolerated, Unsupported []string }
+// document: those that XML Schema allows and those that it does not.
+// Unsupported are among the former, but beyond the range of the Go type.
+type literals struct{ Valid, Invalid, Unsupported []string }
 
 // readLiterals returns testdata/literals.json, which has them for each type of
 // XML Schema that a value can have. Package internal/schemacheck compares the
@@ -93,9 +92,6 @@ func TestLiteralsOfUnderstoodTypes(t *testing.T) {
 		if _, ok := understoodTypes[st]; !ok {
 			t.Errorf("%s has no check for its literals", name)
 		}
-		if len(rows.Tolerated) == 0 && len(toleratedLiterals[st]) > 0 {
-			t.Errorf("%s has tolerated literals that the table does not have", name)
-		}
 		decode := func(xsiType, content string) (v Value, err error) {
 			err = Decode(fmt.Appendf(nil, valueTag, xsiType, content), &v)
 			return v, err
@@ -128,31 +124,11 @@ func TestLiteralsOfUnderstoodTypes(t *testing.T) {
 				}
 			}
 		}
-		for _, literal := range slices.Concat(rows.Valid, rows.Tolerated) {
+		for _, literal := range rows.Valid {
 			try(literal, true)
 		}
 		for _, literal := range slices.Concat(rows.Invalid, rows.Unsupported) {
 			try(literal, false)
-		}
-	}
-}
-
-// TestToleratedLiterals: they are taken for what they stand for, and only as a
-// value from a client: a string of a backend converts to another type only if
-// it is a literal of it.
-func TestToleratedLiterals(t *testing.T) {
-	for st, forms := range toleratedLiterals {
-		for form, literal := range forms {
-			got, want := decoded(t, "xsd:"+string(st), form), decoded(t, "xsd:"+string(st), literal)
-			if fmt.Sprint(got.scalar) != fmt.Sprint(want.scalar) { // NaN is not equal to itself
-				t.Errorf("%s %s is %v, want %v", st, form, got, want)
-			}
-			if understoodTypes[st](form) || !understoodTypes[st](literal) {
-				t.Errorf("%s %s need not be tolerated, or %s is no literal", st, form, literal)
-			}
-			if _, err := NewString(form).ConvertTo(st); err == nil {
-				t.Errorf("the string %s was converted to %s", form, st)
-			}
 		}
 	}
 }

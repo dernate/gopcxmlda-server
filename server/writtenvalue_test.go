@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -193,16 +192,13 @@ func TestWrite_OnlyLiteralsOfTheType(t *testing.T) {
 	expectRefused(t, []string{
 		typed("double", "0x1p-2"), typed("double", "1_0"), typed("float", "infinity"), typed("float", "+INF"),
 		typed("boolean", "T"), typed("boolean", "TRUE"),
+		// What client libraries write that use their language's own spelling.
+		typed("boolean", "True"), typed("boolean", "False"), typed("double", "nan"), typed("double", "inf"), typed("double", "-inf"),
+		typed("float", "NAN"), typed("double", "Infinity"), typed("double", "-Infinity"),
 		typed("dateTime", "2026-01-01"), typed("dateTime", "2026-01-01T00:00:00,5Z"), typed("dateTime", "2026-01-01T00:00:00+14:01"),
 		typed("time", "1:00:00"), typed("date", "2026-01-01+23:59"), typed("int", "\u00a01"), typed("QName", "\u00a0xsd:a"),
 		typed("opc:ArrayOfDouble", "<double>1</double><double>0x10</double>"),
 	})
-	codes, got := writeValues(t, typed("boolean", "True"), typed("double", "Infinity"), typed("float", " -inf "))
-	for i, want := range []xmlda.Value{xmlda.NewBool(true), xmlda.NewFloat64(math.Inf(1)), xmlda.NewFloat32(float32(math.Inf(-1)))} {
-		if codes[i] != "" || got[i] == nil || !got[i].Equal(want) {
-			t.Errorf("result %q, the backend got %v, want %v", codes[i], got[i], want)
-		}
-	}
 }
 
 // TestQNameValue_NamespaceIsAURI: a QName is "an anyURI and an NCName" (XML

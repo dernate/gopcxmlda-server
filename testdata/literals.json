@@ -81,19 +81,16 @@
   },
   "boolean": {
     "valid": ["true", "false", "1", "0", " true ", "\n0\t", "tr<!--x-->ue"],
-    "invalid": ["", "t", "T", "f", "F", "TRUE", "FALSE", "tRUE", "yes", "no", "2", "01", "\u00a0true", "true\u2009", "tr ue", "true<a/>", "<a/>"],
-    "tolerated": ["True", "False", " True "]
+    "invalid": ["", "t", "T", "f", "F", "TRUE", "FALSE", "tRUE", "yes", "no", "2", "01", "\u00a0true", "true\u2009", "tr ue", "true<a/>", "<a/>", "True", "False", " True "]
   },
   "float": {
     "valid": ["0", "-0", "1", "+1.5", "-1.", "+.5", "1e+06", "1E-45", "1e5", "007", " 1 ", "\n-INF ", "INF", "-INF", "NaN", "0.1000000000000000055511151231257827", "3.4028235e38", "1e-60"],
-    "invalid": ["", ".", "e1", "1e", "1e+", "1e1.5", "+INF", "+NaN", "-NaN", "Inf", "-Inf", "NAN(1)", "infinity", "-infinity", "+Infinity", "+inf", "0x1p-2", "0X1P-2", "0x10", "1_0", "1_0.5", "1e1_0", "\u00a01", "1\u3000", "1,5", "1 5", "1f", "١", "1<a/>", "<a/>", "1<a>5</a>2"],
-    "tolerated": ["nan", "NAN", "inf", "-inf", "Infinity", "-Infinity"],
+    "invalid": ["", ".", "e1", "1e", "1e+", "1e1.5", "+INF", "+NaN", "-NaN", "Inf", "-Inf", "NAN(1)", "infinity", "-infinity", "+Infinity", "+inf", "0x1p-2", "0X1P-2", "0x10", "1_0", "1_0.5", "1e1_0", "\u00a01", "1\u3000", "1,5", "1 5", "1f", "١", "1<a/>", "<a/>", "1<a>5</a>2", "nan", "NAN", "inf", "-inf", "Infinity", "-Infinity"],
     "unsupported": ["1e400", "-1e400", "3.5e38"]
   },
   "double": {
     "valid": ["0", "-0", "1", "+1.5", "-1.", "+.5", "1e+06", "1E-45", "1e5", "007", " 1 ", "\n-INF ", "INF", "-INF", "NaN", "0.1000000000000000055511151231257827", "1.7976931348623157e308", "1e-400"],
-    "invalid": ["", ".", "e1", "1e", "1e+", "1e1.5", "+INF", "+NaN", "-NaN", "Inf", "-Inf", "NAN(1)", "infinity", "-infinity", "+Infinity", "+inf", "0x1p-2", "0X1P-2", "0x10", "1_0", "1_0.5", "1e1_0", "\u00a01", "1\u3000", "1,5", "1 5", "1f", "١", "1<a/>", "<a/>", "1<a>5</a>2"],
-    "tolerated": ["nan", "NAN", "inf", "-inf", "Infinity", "-Infinity"],
+    "invalid": ["", ".", "e1", "1e", "1e+", "1e1.5", "+INF", "+NaN", "-NaN", "Inf", "-Inf", "NAN(1)", "infinity", "-infinity", "+Infinity", "+inf", "0x1p-2", "0X1P-2", "0x10", "1_0", "1_0.5", "1e1_0", "\u00a01", "1\u3000", "1,5", "1 5", "1f", "١", "1<a/>", "<a/>", "1<a>5</a>2", "nan", "NAN", "inf", "-inf", "Infinity", "-Infinity"],
     "unsupported": ["1e400", "-1e400"]
   },
   "decimal": {
