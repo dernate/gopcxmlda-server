@@ -464,6 +464,10 @@ func FuzzQNameScope(f *testing.F) {
 		{`urn:a`, ``, "urn:mid", "", "xml"},
 		{``, ``, "", "", "xml"},
 		{`http://www.w3.org/2000/xmlns/`, ``, "", "", "p"},
+		{`0`, ``, "0", "0", "xml"},
+		{`urn:a`, ``, "", "", "0"}, // no name
+		{xmlNamespace, ``, "", xmlNamespace, "xml"},
+		{xmlNamespace, ``, "", "", "p"},
 	} {
 		f.Add(s.outer, s.before, s.mid, s.own, s.prefix, "name")
 	}
@@ -473,12 +477,6 @@ func FuzzQNameScope(f *testing.F) {
 			prefix == "own" || !balanced(before) ||
 			// What XML cannot carry would be declared as something else.
 			!carried(outer) || !carried(mid) || !carried(own) {
-			return
-		}
-		// A document that binds "xml" to something else is not namespace-
-		// well-formed, but is not refused (a finding of this target, not yet
-		// decided). What the prefix means in it is nobody's business here.
-		if prefix == "xml" && (outer != "" || mid != "" || own != "") {
 			return
 		}
 		decl := "xmlns"
@@ -502,6 +500,13 @@ func FuzzQNameScope(f *testing.F) {
 			} `xml:"m>ResultProbe"`
 		}
 		parsed, err := NewDocument(doc)
+		// "xml" and its namespace belong together, and nothing is bound to
+		// that of "xmlns". A document that says otherwise is refused.
+		for _, uri := range []string{outer, mid, own} {
+			if uri != "" && ((prefix == "xml") != (uri == xmlNamespace) || uri == lexical.XMLNSNamespace) && err == nil {
+				t.Fatalf("accepted though it binds %q to %q:\n%s", prefix, uri, doc)
+			}
+		}
 		// The reading as plain strings refuses what is no document; before
 		// may hold a probe of its own.
 		if err != nil || parsed.Decode(&got) != nil || len(got.Probe) != 1 {
@@ -510,15 +515,16 @@ func FuzzQNameScope(f *testing.F) {
 		// What is in scope at the probe: the innermost declaration.
 		space := cmp.Or(own, mid, outer)
 		if prefix == "xml" {
-			space = "http://www.w3.org/XML/1998/namespace"
+			space = xmlNamespace
 		}
 		var resolved struct {
 			Errors []OPCError `xml:"m>ResultProbe"`
 		}
 		err = parsed.Decode(&resolved)
-		if space == "" || space == lexical.XMLNSNamespace {
+		// encoding/xml lets names pass that begin with a digit, for example.
+		if space == "" || !lexical.IsQName(tag) {
 			if err == nil {
-				t.Fatalf("resolved to %+v though the prefix is bound to nothing it may be:\n%s", resolved.Errors, doc)
+				t.Fatalf("resolved to %+v though the prefix is not bound, or it is no name:\n%s", resolved.Errors, doc)
 			}
 			return
 		}
