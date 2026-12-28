@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,25 @@ func TestWrite_WhatDoesNotChangeAValue(t *testing.T) {
 		codes, got := writeValues(t, tc.content)
 		if codes[0] != "" || got[0] == nil || !got[0].Equal(tc.want) {
 			t.Errorf("%s: %s gave %q, the backend got %v; want %v", tc.name, tc.content, codes[0], got[0], tc.want)
+		}
+	}
+}
+
+// TestWrite_OnlyLiteralsOfTheType: Go's parsers accept more than XML Schema
+// does, and so would write 0.25 or 10 where the client sent something that is
+// no number. testdata/literals.json has all of them.
+func TestWrite_OnlyLiteralsOfTheType(t *testing.T) {
+	expectRefused(t, []string{
+		typed("double", "0x1p-2"), typed("double", "1_0"), typed("float", "infinity"), typed("float", "+INF"),
+		typed("boolean", "T"), typed("boolean", "TRUE"),
+		typed("dateTime", "2026-01-01"), typed("dateTime", "2026-01-01T00:00:00,5Z"), typed("dateTime", "2026-01-01T00:00:00+14:01"),
+		typed("time", "1:00:00"), typed("date", "2026-01-01+23:59"), typed("int", "\u00a01"), typed("QName", "\u00a0xsd:a"),
+		typed("opc:ArrayOfDouble", "<double>1</double><double>0x10</double>"),
+	})
+	codes, got := writeValues(t, typed("boolean", "True"), typed("double", "Infinity"), typed("float", " -inf "))
+	for i, want := range []xmlda.Value{xmlda.NewBool(true), xmlda.NewFloat64(math.Inf(1)), xmlda.NewFloat32(float32(math.Inf(-1)))} {
+		if codes[i] != "" || got[i] == nil || !got[i].Equal(want) {
+			t.Errorf("result %q, the backend got %v, want %v", codes[i], got[i], want)
 		}
 	}
 }

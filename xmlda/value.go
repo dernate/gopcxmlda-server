@@ -1375,7 +1375,10 @@ func elementAt(a Array, i int) (any, error) {
 // The list is wider than RFC 3339 on purpose. xsd:dateTime's timezone
 // offset is OPTIONAL (XSD Part 2 §3.2.7: a value with no offset denotes
 // an unspecified/local zone), and a date alone is accepted as an interop
-// tolerance for peers that shorten a midnight value. Go's own
+// tolerance for peers that shorten a midnight value. That one is for the
+// attributes that say how a request is to be processed (RequestDeadline,
+// HoldTime): a value to be written and its Timestamp have to be a literal, see
+// inboundLiteral. Go's own
 // time.Time.UnmarshalText — which encoding/xml calls for any time.Time
 // field — accepts only RFC 3339 and so rejects a conforming offsetless
 // value outright; that is why no dateTime anywhere in this package is
@@ -1555,8 +1558,9 @@ func formatXSDFloat(f float64, bitSize int) string {
 }
 
 func parseBytesLiteral(s string) ([]byte, error) {
-	// There may be whitespace between the characters (XML Schema Part 2
-	// §3.2.16).
+	// What inboundLiteral lets through is such a literal; this is only the
+	// second line of defense. There may be whitespace between the characters
+	// (XML Schema Part 2 §3.2.16).
 	s = strings.Map(func(r rune) rune {
 		if strings.ContainsRune(xmlSpace, r) {
 			return -1
@@ -1590,74 +1594,81 @@ func parseUnsigned(s string, bitSize int) (uint64, error) {
 // parseScalar parses text as an xsd literal of the given ScalarType. It
 // does not handle TypeQName, which needs decoder-scoped prefix
 // resolution and is handled directly in decodeScalar.
+//
+// What is a literal is decided by inboundLiteral. The parsers after it accept more,
+// but do not get to see it.
 func parseScalar(st ScalarType, text string) (any, error) {
+	text, err := inboundLiteral(st, text)
+	if err != nil {
+		return nil, err
+	}
 	switch st {
 	case TypeString:
 		return text, nil
 	case TypeBoolean:
-		b, err := strconv.ParseBool(strings.TrimSpace(text))
+		b, err := strconv.ParseBool(text)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", text, err)
 		}
 		return b, nil
 	case TypeFloat:
-		f, err := strconv.ParseFloat(strings.TrimSpace(text), 32)
+		f, err := strconv.ParseFloat(text, 32)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", text, err)
 		}
 		return float32(f), nil
 	case TypeDouble:
-		f, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", text, err)
 		}
 		return f, nil
 	case TypeDecimal:
-		return NewDecimal(strings.TrimSpace(text))
+		return NewDecimal(text)
 	case TypeLong:
-		i, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		i, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", text, err)
 		}
 		return i, nil
 	case TypeInt:
-		i, err := strconv.ParseInt(strings.TrimSpace(text), 10, 32)
+		i, err := strconv.ParseInt(text, 10, 32)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", text, err)
 		}
 		return int32(i), nil
 	case TypeShort:
-		i, err := strconv.ParseInt(strings.TrimSpace(text), 10, 16)
+		i, err := strconv.ParseInt(text, 10, 16)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", text, err)
 		}
 		return int16(i), nil
 	case TypeByte:
-		i, err := strconv.ParseInt(strings.TrimSpace(text), 10, 8)
+		i, err := strconv.ParseInt(text, 10, 8)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", text, err)
 		}
 		return int8(i), nil
 	case TypeUnsignedLong:
-		u, err := parseUnsigned(strings.TrimSpace(text), 64)
+		u, err := parseUnsigned(text, 64)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", text, err)
 		}
 		return u, nil
 	case TypeUnsignedInt:
-		u, err := parseUnsigned(strings.TrimSpace(text), 32)
+		u, err := parseUnsigned(text, 32)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", text, err)
 		}
 		return uint32(u), nil
 	case TypeUnsignedShort:
-		u, err := parseUnsigned(strings.TrimSpace(text), 16)
+		u, err := parseUnsigned(text, 16)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", text, err)
 		}
 		return uint16(u), nil
 	case TypeUnsignedByte:
-		u, err := parseUnsigned(strings.TrimSpace(text), 8)
+		u, err := parseUnsigned(text, 8)
 		if err != nil {
 			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", text, err)
 		}
@@ -1671,7 +1682,7 @@ func parseScalar(st ScalarType, text string) (any, error) {
 	case TypeDate:
 		return parseXSDDate(text)
 	case TypeDuration:
-		d := strings.TrimSpace(text)
+		d := text
 		if !ValidDuration(d) {
 			return nil, fmt.Errorf("xmlda: %q is not a valid xsd:duration literal", d)
 		}
@@ -2182,11 +2193,18 @@ func (v *Value) unmarshalXML(d *xml.Decoder, start xml.StartElement, depth int) 
 }
 
 // isNilled reports whether an element with these attributes has
-// xsi:nil="true".
-func isNilled(attrs []xml.Attr) bool {
+// xsi:nil="true". The error is for one that says neither yes nor no. A blank
+// attribute is a missing one (§3.1.2 p.28).
+func isNilled(attrs []xml.Attr) (bool, error) {
 	v, _ := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "nil"})
-	v = strings.TrimSpace(v)
-	return strings.EqualFold(v, "true") || v == "1"
+	if collapse(v) == "" {
+		return false, nil
+	}
+	v, err := inboundLiteral(TypeBoolean, v)
+	if err != nil {
+		return false, fmt.Errorf("xmlda: xsi:nil: %w", err)
+	}
+	return v == "true" || v == "1", nil
 }
 
 // errNilContent is the error for an element that has both xsi:nil="true" and a
@@ -2244,7 +2262,10 @@ func (v *Value) decodeElement(d *xml.Decoder, start xml.StartElement, depth int)
 	if depth > maxAnyTypeArrayDepth {
 		return false, fmt.Errorf("xmlda: ArrayOfAnyType nesting exceeds the maximum depth of %d", maxAnyTypeArrayDepth)
 	}
-	isNil := isNilled(start.Attr)
+	isNil, err := isNilled(start.Attr)
+	if err != nil {
+		return false, err
+	}
 
 	rawType, ok := attrValue(start.Attr, xml.Name{Space: XSINamespace, Local: "type"})
 	if !ok {
@@ -2302,6 +2323,9 @@ func (v *Value) decodeScalar(d *xml.Decoder, start xml.StartElement, st ScalarTy
 	text, err := textContent(d)
 	if err != nil {
 		return true, fmt.Errorf("xmlda: decoding scalar %s: %w", tn, err)
+	}
+	if text, err = inboundLiteral(st, text); err != nil {
+		return true, err
 	}
 	if st == TypeQName {
 		qn, err := resolveQNameIn(d, start.Attr, text)
@@ -2505,13 +2529,14 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 				}
 				return nil, fmt.Errorf("array %s: unexpected child element %s, want %s", tn, QName{Space: t.Name.Space, Local: t.Name.Local}, QName{Space: Namespace, Local: wantLocal})
 			}
-			typeErr := checkElementType(d, t.Attr, wantLocal)
-			if isNilled(t.Attr) {
+			nilled, nilErr := isNilled(t.Attr)
+			attrErr := errors.Join(nilErr, checkElementType(d, t.Attr, wantLocal))
+			if nilled {
 				err := noContent(d, errNilContent)
 				if err == nil && wantLocal != string(TypeString) {
 					err = errors.New("it is nil, which only strings can be")
 				}
-				if err = errors.Join(typeErr, err); err != nil {
+				if err = errors.Join(attrErr, err); err != nil {
 					return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
 				}
 				var null T
@@ -2519,7 +2544,7 @@ func decodeScalarArray[T any](d *xml.Decoder, tn QName, wantLocal string, parse 
 				continue
 			}
 			text, err := textContent(d)
-			if err = errors.Join(typeErr, err); err != nil {
+			if err = errors.Join(attrErr, err); err != nil {
 				return nil, fmt.Errorf("array %s: element %d: %w", tn, len(out), err)
 			}
 			val, err := parse(text)

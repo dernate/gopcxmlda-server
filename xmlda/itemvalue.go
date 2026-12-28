@@ -253,7 +253,11 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		// not, so a conforming Write carrying
 		// Timestamp="2026-08-30T12:00:00" used to fault the entire
 		// request. See wireTime (replybase.go).
-		t, err := parseXSDDateTime(raw)
+		var t time.Time
+		raw, err := inboundLiteral(TypeDateTime, raw)
+		if err == nil {
+			t, err = parseXSDDateTime(raw)
+		}
 		if err != nil {
 			record("Timestamp", ErrFail, err)
 		} else {

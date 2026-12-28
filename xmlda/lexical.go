@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -18,6 +19,81 @@ import (
 // A value that is none of its type makes the response it is in invalid, for a
 // client that validates also the other items in it. The value is only looked
 // at here: what is passed on is what was received.
+
+// The types it does understand are in understoodTypes. A value of one goes to
+// the backend as a Go value, so what is no literal of the type has to be found
+// here: Go's parsers take 0x1p-2 for 0.25, 1_0 for 10 and T for true.
+
+// understoodTypes are the types that parseScalar parses, each with the check
+// for its literals, in which there is no more whitespace around them. What is a
+// literal but beyond the range of the Go type, such as 300 as a byte or a year
+// after 9999, is for the parser to refuse. Every text is a string.
+var understoodTypes = map[ScalarType]func(literal string) bool{
+	TypeString:  nil,
+	TypeBoolean: isBoolean,
+	TypeFloat:   isFloatLiteral, TypeDouble: isFloatLiteral,
+	TypeDecimal: isDecimalLiteral,
+	TypeLong:    isIntegerLiteral, TypeInt: isIntegerLiteral, TypeShort: isIntegerLiteral, TypeByte: isIntegerLiteral,
+	TypeUnsignedLong: isIntegerLiteral, TypeUnsignedInt: isIntegerLiteral, TypeUnsignedShort: isIntegerLiteral, TypeUnsignedByte: isIntegerLiteral,
+	TypeBase64Binary: isBase64Binary,
+	TypeDateTime:     calendar(dateTimeForm), TypeTime: calendar(timeForm), TypeDate: calendar(dateForm),
+	TypeDuration: ValidDuration,
+	TypeQName:    isQNameLiteral,
+}
+
+// toleratedLiterals are what is accepted from a client although it is no
+// literal of the type, each with the literal it stands for. They are what the
+// client libraries write that this server is tested with
+// (test/dockerintegration/clients), in place of a literal and with nothing else
+// it could mean: str(True), str(math.nan) and str(math.inf) of Python in
+// pyopcxmlda and zeep, the first two of which zeep writes in capitals for a
+// float, and show (1/0) of Haskell in opc-xml-da-client.
+//
+// This is the only place that decides about it: a form that is to be accepted
+// needs a line here, and one that is not to be accepted any more has none.
+var toleratedLiterals = map[ScalarType]map[string]string{
+	TypeBoolean: {"True": "true", "False": "false"},
+	TypeFloat:   toleratedFloats,
+	TypeDouble:  toleratedFloats,
+}
+
+var toleratedFloats = map[string]string{
+	"nan": "NaN", "NAN": "NaN",
+	"inf": "INF", "-inf": "-INF",
+	"Infinity": "INF", "-Infinity": "-INF",
+}
+
+// inboundLiteral returns the literal of type st that text is, which a client sent,
+// without the whitespace around it, except for a string. The error quotes the
+// text: it is for the client, see ClientErrorText.
+func inboundLiteral(st ScalarType, text string) (string, error) {
+	isLiteral, ok := understoodTypes[st]
+	if !ok {
+		return "", fmt.Errorf("xmlda: unsupported scalar type %q", st)
+	}
+	if isLiteral == nil {
+		return text, nil
+	}
+	text = collapse(text)
+	if literal, ok := toleratedLiterals[st][text]; ok {
+		return literal, nil
+	}
+	if !isLiteral(text) {
+		reason := "not in the format XML Schema defines"
+		switch {
+		case st == TypeBoolean:
+			reason = "not a boolean"
+		case st == TypeFloat || st == TypeDouble || st == TypeDecimal:
+			reason = "not a number"
+		case isInteger(st):
+			reason = "not an integer"
+		case st == TypeDateTime || st == TypeDate || st == TypeTime:
+			reason += ", or there is no such date or time"
+		}
+		return "", fmt.Errorf("xmlda: invalid xsd:%s literal %q: %s", st, text, reason)
+	}
+	return text, nil
+}
 
 // The checks are written by hand, not as regular expressions, because a client
 // chooses how long a literal is and how often a backend has to return it. They
@@ -165,6 +241,63 @@ func isFloatNumber(s string) bool {
 	}
 	exponent, _ := cutSign(rest[1:])
 	return exponent != "" && digits(exponent) == len(exponent)
+}
+
+// isFloatLiteral: §3.2.4.1 and §3.2.5.1.
+func isFloatLiteral(s string) bool {
+	return s == "INF" || s == "-INF" || s == "NaN" || isFloatNumber(s)
+}
+
+// isBoolean: §3.2.2.1.
+func isBoolean(s string) bool { return s == "true" || s == "false" || s == "1" || s == "0" }
+
+// isBase64Binary: four characters for every three bytes, with padding at the
+// end, and with whitespace anywhere (§3.2.16). If there is padding, the bits of
+// the last character that belong to no byte are zero.
+func isBase64Binary(s string) bool {
+	characters, padding, last := 0, 0, 0
+	for i := range len(s) {
+		c, value := s[i], 0
+		switch {
+		case strings.IndexByte(xmlSpace, c) >= 0:
+			continue
+		case c == '=':
+			padding++
+			continue
+		case 'A' <= c && c <= 'Z':
+			value = int(c - 'A')
+		case 'a' <= c && c <= 'z':
+			value = int(c-'a') + 26
+		case '0' <= c && c <= '9':
+			value = int(c-'0') + 52
+		case c == '+':
+			value = 62
+		case c == '/':
+			value = 63
+		default:
+			return false
+		}
+		if padding > 0 {
+			return false
+		}
+		characters, last = characters+1, value
+	}
+	switch padding {
+	case 0:
+		return characters%4 == 0
+	case 1:
+		return characters%4 == 3 && last%4 == 0
+	case 2:
+		return characters%4 == 2 && last%16 == 0
+	}
+	return false
+}
+
+// isQNameLiteral: a name that may have a prefix (§3.2.18). Whether the prefix is
+// bound is another matter.
+func isQNameLiteral(s string) bool {
+	prefix, local, ok := strings.Cut(s, ":")
+	return isNCName(prefix) && (!ok || isNCName(local))
 }
 
 // The forms of isCalendar.

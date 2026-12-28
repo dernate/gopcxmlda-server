@@ -35,6 +35,28 @@ var disputed = map[string]string{
 	"gDay  ---01 ":          "whitespace is collapsed",
 	"gMonth  --01 ":         "whitespace is collapsed",
 
+	"date  2026-01-01 ":                "whitespace is collapsed",
+	"dateTime  2026-01-01T00:00:00Z\n": "whitespace is collapsed",
+	"time  12:00:00Z ":                 "whitespace is collapsed",
+	"duration  P1D ":                   "whitespace is collapsed",
+	"float \n-INF ":                    "whitespace is collapsed",
+	"double \n-INF ":                   "whitespace is collapsed",
+
+	// "The exponent must be an integer", and is left out only together with
+	// the E.
+	"float 1e":   "an E is followed by an exponent (§3.2.4.1)",
+	"float 1e+":  "an E is followed by an exponent (§3.2.4.1)",
+	"double 1e":  "an E is followed by an exponent (§3.2.5.1)",
+	"double 1e+": "an E is followed by an exponent (§3.2.5.1)",
+
+	"base64Binary \u00a0AQ==": "there can be whitespace, of which this is none (§3.2.16)",
+	"base64Binary AQ\u2009==": "there can be whitespace, of which this is none (§3.2.16)",
+
+	// The second edition describes the seconds in words only. XML Schema 1.1
+	// Part 2, §3.3.6.2, has the pattern: [0-9]+(\.[0-9]+)?S.
+	"duration PT1.S": "a decimal point has digits on both sides",
+	"duration PT.5S": "a decimal point has digits on both sides",
+
 	"gYear 99999999999999999999": "years have no upper limit (§3.2.7), libxml2's do",
 
 	"NMTOKENS ":  "a list of NMTOKENs is of non-zero length (§3.3.5)",
@@ -118,33 +140,38 @@ func lint(t *testing.T, contents [][]byte) []string {
 	return out
 }
 
-// TestLiterals_LibraryAgreesWithXmllint: which contents a value may have of a
-// type that the library passes through.
+// TestLiterals_LibraryAgreesWithXmllint: which contents a value may have, of
+// every type that is passed through or understood. About those that the table
+// has as tolerated or as unsupported the library is meant to be of another
+// opinion.
 func TestLiterals_LibraryAgreesWithXmllint(t *testing.T) {
 	data, err := os.ReadFile("../../testdata/literals.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var table map[string]struct{ Valid, Invalid []string }
+	var table map[string]struct{ Valid, Invalid, Tolerated, Unsupported []string }
 	if err := json.Unmarshal(data, &table); err != nil {
 		t.Fatal(err)
 	}
 	type row struct {
 		name     string
 		accepted bool
+		apart    bool // the library is not meant to agree
 	}
 	var rows []row
 	var docs [][]byte
 	for _, typeName := range slices.Sorted(maps.Keys(table)) {
-		for _, literal := range slices.Concat(table[typeName].Valid, table[typeName].Invalid) {
+		literals := table[typeName]
+		for _, literal := range slices.Concat(literals.Valid, literals.Invalid, literals.Tolerated, literals.Unsupported) {
 			content := fmt.Sprintf(value, "xsd:"+typeName, literal)
 			var v xmlda.Value
 			err := xmlda.Decode([]byte(content), &v)
-			rows = append(rows, row{typeName + " " + literal, err == nil})
+			apart := slices.Contains(literals.Tolerated, literal) || slices.Contains(literals.Unsupported, literal)
+			rows = append(rows, row{typeName + " " + literal, err == nil, apart})
 			docs = append(docs, written(content))
 			if err == nil {
 				for _, doc := range encoded(t, v) {
-					rows = append(rows, row{typeName + " " + literal, true})
+					rows = append(rows, row{typeName + " " + literal, true, false})
 					docs = append(docs, doc)
 				}
 			}
@@ -153,7 +180,7 @@ func TestLiterals_LibraryAgreesWithXmllint(t *testing.T) {
 	seen := map[string]bool{}
 	for i, verdict := range lint(t, docs) {
 		seen[rows[i].name] = true
-		if (verdict == "") == rows[i].accepted {
+		if (verdict == "") == (rows[i].accepted != rows[i].apart) {
 			continue
 		}
 		if why := disputed[rows[i].name]; why != "" {
@@ -170,8 +197,7 @@ func TestLiterals_LibraryAgreesWithXmllint(t *testing.T) {
 }
 
 // TestUnderstoodValues_MakeValidReplies: every value of the types which the
-// library does understand, if it accepts it, makes a valid reply. It may
-// accept more literals than XML Schema has, since it writes its own.
+// library does understand, if it accepts it, makes a valid reply.
 func TestUnderstoodValues_MakeValidReplies(t *testing.T) {
 	array := func(elem string, literals ...string) string {
 		var sb strings.Builder
