@@ -211,3 +211,60 @@ func TestSuite_NamesTheOneCallThatDidNotReturn(t *testing.T) {
 		}
 	}
 }
+
+// TestSuite_RestoresTheQuality of a backend that keeps it when a value alone
+// is written.
+func TestSuite_RestoresTheQuality(t *testing.T) {
+	shortWaits(t)
+	b := newLab("a Write of a value alone keeps the quality")
+	accepts(t, "a quality that is kept", b.fixture)
+	got, err := b.Read(context.Background(), []backend.ReadRequestItem{{Ref: backend.ItemRef{ItemName: "w"}}})
+	if err != nil || !got[0].Value.Quality.IsGood() {
+		t.Errorf("after the suite the quality is %q, it was good (%v)", got[0].Value.Quality.QualityField(), err)
+	}
+}
+
+// placeKeeper pages with one continuation point and keeps its place itself.
+type placeKeeper struct {
+	*dev
+	next *int
+}
+
+func (p placeKeeper) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
+	start := 0
+	switch req.ContinuationPoint {
+	case "":
+	case "more":
+		start = *p.next
+	default:
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrInvalidContinuationPoint}
+	}
+	limit := req.MaxElementsReturned
+	req.ContinuationPoint, req.MaxElementsReturned = "", 0
+	res, err := p.dev.Browse(ctx, req)
+	if err != nil {
+		return res, err
+	}
+	res.Elements = res.Elements[min(start, len(res.Elements)):]
+	if limit > 0 && limit < len(res.Elements) {
+		res.Elements, res.MoreElements, res.ContinuationPoint = res.Elements[:limit], true, "more"
+		*p.next = start + limit
+	}
+	return res, nil
+}
+
+// TestSuite_AcceptsOneContinuationPointForAllPages: it is the page that must
+// not come again.
+func TestSuite_AcceptsOneContinuationPointForAllPages(t *testing.T) {
+	shortWaits(t)
+	d := newDev()
+	for _, n := range []string{"r", "w", "a", "b", "c"} {
+		d.els = append(d.els, devElement(n))
+	}
+	next := 0
+	accepts(t, "one continuation point for all pages", func() Fixture {
+		f := d.fix(xmlda.NewFloat64(2.5), false)
+		f.Backend.Properties, f.Backend.Browser = nil, placeKeeper{d, &next}
+		return f
+	})
+}
