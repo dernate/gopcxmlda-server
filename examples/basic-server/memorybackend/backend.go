@@ -9,6 +9,7 @@ package memorybackend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"regexp"
@@ -18,17 +19,21 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 type item struct {
-	mu          sync.Mutex
-	value       xmlda.Value
-	quality     xmlda.OPCQuality
-	ts          time.Time
-	writable    bool
+	mu       sync.Mutex
+	value    xmlda.Value
+	quality  xmlda.OPCQuality
+	ts       time.Time
+	writable bool
+	// typ is the item's type if it is a scalar, "" for an array. A Write
+	// does not change it. None of the arrays here can be written.
+	typ         xmlda.ScalarType
 	description string
 	// hasRange/rangeMin/rangeMax demonstrate backend.WriteOutcome.Clamped
 	// (REQ-WRITE-005): a Write of an int32 value outside [rangeMin,
@@ -46,6 +51,8 @@ const VendorNamespace = "http://example.com/gopcxmlda-server/memorybackend"
 type watcher struct {
 	ch   chan backend.ChangeEvent
 	refs map[backend.ItemRef]bool
+	// stop ends the watch, which closes ch.
+	stop context.CancelFunc
 }
 
 // Backend is a small in-memory OPC XML-DA data source with a few static
@@ -125,11 +132,11 @@ func (b *Backend) Close() {
 func (b *Backend) addItem(name string, v xmlda.Value, writable bool, description string) {
 	b.items[backend.ItemRef{ItemName: name}] = &item{
 		value: v, quality: xmlda.NewGoodQuality(), ts: time.Now(),
-		writable: writable, description: description,
+		writable: writable, typ: v.Type(), description: description,
 	}
 }
 
-// simulate periodically updates Counter and Temperature to demonstrate
+// simulate periodically updates Counter, Temperature and Readings to demonstrate
 // Subscribe/SubscriptionPolledRefresh (and, via notify, push-mode
 // delivery) with genuinely changing data. Its only abort path is ctx
 // cancellation (from Close), checked on every tick.
@@ -139,21 +146,21 @@ func (b *Backend) simulate(ctx context.Context) {
 	counterRef := backend.ItemRef{ItemName: "Demo/Counter"}
 	tempRef := backend.ItemRef{ItemName: "Demo/Temperature"}
 	readingsRef := backend.ItemRef{ItemName: "Demo/Readings"}
-	var counter int32
+	var steps int
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			counter++
-			b.setValue(counterRef, xmlda.NewInt32(counter))
+			steps++
+			b.count(counterRef)
 
 			temp := 21.5 + (rand.Float64()-0.5)*2
 			b.setValue(tempRef, xmlda.NewFloat64(temp))
 
 			readings := make([]float64, 4)
 			for i := range readings {
-				readings[i] = float64(counter) + float64(i)/10
+				readings[i] = float64(steps) + float64(i)/10
 			}
 			b.setValue(readingsRef, xmlda.NewArrayValue(xmlda.NewFloat64Array(readings)))
 		}
@@ -168,18 +175,40 @@ func (b *Backend) setValue(ref backend.ItemRef, v xmlda.Value) {
 		return
 	}
 	itm.mu.Lock()
-	itm.value = v
-	itm.ts = time.Now()
-	sample := backend.ItemSample{Value: itm.value, Quality: itm.quality, Timestamp: itm.ts}
-	itm.mu.Unlock()
-	b.notify(ref, sample)
+	defer itm.mu.Unlock()
+	b.store(ref, itm, v, xmlda.NewGoodQuality(), time.Now())
+}
+
+// count steps the counter on from what it holds, which a client may have
+// written, within the item's range.
+func (b *Backend) count(ref backend.ItemRef) {
+	b.mu.RLock()
+	itm, ok := b.items[ref]
+	b.mu.RUnlock()
+	if !ok {
+		return
+	}
+	itm.mu.Lock()
+	defer itm.mu.Unlock()
+	n, err := itm.value.Int32()
+	if err != nil || n >= itm.rangeMax {
+		n = itm.rangeMin - 1
+	}
+	b.store(ref, itm, xmlda.NewInt32(n+1), xmlda.NewGoodQuality(), time.Now())
+}
+
+// store sets the item's state and tells the watchers. The caller holds itm.mu,
+// which keeps the events of an item in the order of its changes.
+func (b *Backend) store(ref backend.ItemRef, itm *item, v xmlda.Value, q xmlda.OPCQuality, ts time.Time) {
+	itm.value, itm.quality, itm.ts = v, q, ts
+	b.notify(ref, backend.ItemSample{Value: v, Quality: q, Timestamp: ts})
 }
 
 // notify pushes sample to every watcher currently interested in ref
-// (push-mode subscription delivery). A watcher whose buffer is full has
-// the update dropped rather than blocking the simulator — an accepted
-// simplification for this example; a production backend would size its
-// buffers and/or block with a bounded timeout instead.
+// (push-mode subscription delivery). It never blocks. A watcher that has fallen
+// so far behind that its buffer is full is given up: the server does not poll
+// watched items, so a change that was merely dropped could be lost for good.
+// Its channel is closed, and the server polls instead.
 func (b *Backend) notify(ref backend.ItemRef, sample backend.ItemSample) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -190,6 +219,7 @@ func (b *Backend) notify(ref backend.ItemRef, sample backend.ItemSample) {
 		select {
 		case w.ch <- backend.ChangeEvent{Ref: ref, Sample: sample}:
 		default:
+			w.stop()
 		}
 	}
 }
@@ -231,14 +261,16 @@ func (b *Backend) WatchItems(ctx context.Context, items []backend.WatchRequest) 
 	for _, it := range items {
 		refs[it.Ref] = true
 	}
-	ch := make(chan backend.ChangeEvent, 16)
-	w := &watcher{ch: ch, refs: refs}
+	ch := make(chan backend.ChangeEvent, 16+len(items))
+	ctx, stop := context.WithCancel(ctx)
+	w := &watcher{ch: ch, refs: refs, stop: stop}
 
 	b.mu.Lock()
 	b.watchers = append(b.watchers, w)
 	b.mu.Unlock()
 
 	b.wg.Go(func() {
+		defer stop()
 		select {
 		case <-ctx.Done():
 		case <-b.ctx.Done():
@@ -275,7 +307,19 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 			out[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrReadOnly}
 			continue
 		}
-		newValue := it.Value
+		// An item has one type. What a client writes is converted to it, or
+		// refused (§3.4.1, p.53). A nil value is refused, too: no item here
+		// can be without one.
+		v, err := it.Value.ConvertTo(itm.typ)
+		switch {
+		case errors.Is(err, xmlda.ErrValueOutOfRange):
+			out[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrRange}
+			continue
+		case err != nil:
+			out[i] = backend.Result[backend.WriteOutcome]{ResultID: xmlda.ErrBadType}
+			continue
+		}
+		newValue := v
 		clamped := false
 		if itm.hasRange {
 			if i32, err := newValue.Int32(); err == nil {
@@ -288,21 +332,16 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 			}
 		}
 
-		itm.mu.Lock()
-		itm.value = newValue
+		quality, ts := xmlda.NewGoodQuality(), time.Now()
 		if it.Quality != nil {
-			itm.quality = *it.Quality
-		} else {
-			itm.quality = xmlda.NewGoodQuality()
+			quality = *it.Quality
 		}
 		if it.Timestamp != nil {
-			itm.ts = *it.Timestamp
-		} else {
-			itm.ts = time.Now()
+			ts = *it.Timestamp
 		}
-		sample := backend.ItemSample{Value: itm.value, Quality: itm.quality, Timestamp: itm.ts}
+		itm.mu.Lock()
+		b.store(it.Ref, itm, newValue, quality, ts)
 		itm.mu.Unlock()
-		b.notify(it.Ref, sample)
 		if clamped {
 			cv := newValue
 			out[i] = backend.Result[backend.WriteOutcome]{Value: backend.WriteOutcome{Clamped: true, Value: &cv}}
@@ -328,25 +367,48 @@ func browseFilterMatches(filter xmlda.BrowseFilter, isItem, hasChildren bool) bo
 	}
 }
 
-// elementNameFilterMatches is this demo backend's own, documented
-// interpretation of ElementNameFilter — the specification leaves its
-// exact matching syntax to the backend (docs/specification/
-// specification-analysis.md notes its interaction with VendorFilter is
-// "undefined... per spec"), so there is no one mandated behavior to
-// implement. Case-insensitive match against name, where "*" matches any
-// run of characters (e.g. "Temp*" matches "Temperature"). An empty
-// filter matches everything; a malformed pattern is treated as
-// "matches everything" rather than silently hiding all results.
-func elementNameFilterMatches(filter, name string) bool {
+// elementNamePattern compiles an ElementNameFilter, whose format is "identical
+// to the format as defined in DA 2.0, and DA 3.0" (§3.8.1, p.70): "*" stands
+// for any characters, "?" for one, "#" for one digit, "[abc]" and "[a-z]" for
+// one of those in the list and "[!abc]" for one that is not in it. This
+// backend ignores the case. An empty filter lets everything pass.
+func elementNamePattern(filter string) (*regexp.Regexp, error) {
 	if filter == "" {
-		return true
+		filter = "*"
 	}
-	pattern := "^(?i:" + strings.ReplaceAll(regexp.QuoteMeta(filter), `\*`, ".*") + ")$"
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return true
+	var p strings.Builder
+	p.WriteString("(?is)^")
+	for rest := filter; rest != ""; {
+		c, size := utf8.DecodeRuneInString(rest)
+		rest = rest[size:]
+		switch c {
+		case '*':
+			p.WriteString(".*")
+		case '?':
+			p.WriteString(".")
+		case '#':
+			p.WriteString("[0-9]")
+		case '[':
+			list, after, closed := strings.Cut(rest, "]")
+			negated := strings.HasPrefix(list, "!")
+			list = strings.TrimPrefix(list, "!")
+			if !closed || list == "" {
+				return nil, fmt.Errorf("memorybackend: incomplete list in %q", filter)
+			}
+			rest = after
+			p.WriteString("[")
+			if negated {
+				p.WriteString("^")
+			}
+			// Only "-" keeps its meaning.
+			p.WriteString(regexp.QuoteMeta(list))
+			p.WriteString("]")
+		default:
+			p.WriteString(regexp.QuoteMeta(string(c)))
+		}
 	}
-	return re.MatchString(name)
+	p.WriteString("$")
+	return regexp.Compile(p.String())
 }
 
 // propertiesFor returns itm's properties the way both GetProperties and
@@ -396,15 +458,14 @@ func propertiesFor(itm *item, all bool, names []xmlda.QName, includeValues bool)
 
 // Browse implements backend.Browser — single-level (this demo address
 // space is exactly two levels deep, so recursion is never needed).
-// Honors Filter, a "*"-wildcard ElementNameFilter (see
-// elementNameFilterMatches), ReturnAllProperties/PropertyNames/
-// ReturnPropertyValues (via the same propertiesFor helper GetProperties
+// Honors Filter, ElementNameFilter (see elementNamePattern),
+// ReturnAllProperties/PropertyNames/ReturnPropertyValues (via the same propertiesFor helper GetProperties
 // uses), and MaxElementsReturned/ContinuationPoint pagination — the
 // continuation point is this backend's own private cursor (a stringified
 // offset into the filtered, sorted result set), opaque to the framework
 // per docs/backend-implementation.md. VendorFilter is accepted but has no
-// effect: this demo backend defines no vendor-specific properties or
-// filtering criteria for it to act on.
+// effect: this demo backend defines no vendor-specific filtering criteria for
+// it to act on.
 func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
 	parent := req.Ref.ItemName
 	b.mu.RLock()
@@ -421,6 +482,10 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
 	}
 	sort.Strings(children) // deterministic order, required for stable pagination across calls
+	pattern, err := elementNamePattern(req.ElementNameFilter)
+	if err != nil {
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrInvalidFilter, Err: err}
+	}
 
 	var candidates []backend.BrowseElement
 	for _, name := range children {
@@ -437,7 +502,7 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		if !browseFilterMatches(req.Filter, isItem, hasChildren) {
 			continue
 		}
-		if !elementNameFilterMatches(req.ElementNameFilter, name) {
+		if !pattern.MatchString(name) {
 			continue
 		}
 
