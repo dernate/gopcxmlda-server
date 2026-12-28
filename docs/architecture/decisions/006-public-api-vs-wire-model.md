@@ -1,7 +1,7 @@
 # ADR-006: No separate DTO layer between the public API and the wire/protocol model
 
 ## Status
-Superseded by ADR-012
+Superseded by [ADR-012](012-public-packages.md)
 
 ## Context
 A common design question for a protocol library is whether callers should ever see the wire-encoding types

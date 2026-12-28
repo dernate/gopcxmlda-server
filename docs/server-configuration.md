@@ -1,102 +1,267 @@
-# Server Configuration
+# Server configuration
 
-## `server.Deps`
+`server.NewServer(addr, deps, cfg)` returns a `server.Server` with its own `net/http` server.
+`server.New(deps, cfg)` returns only the `server.Handler`, an `http.Handler` to mount in a server of your
+own.
 
-```go
-type Deps struct {
-	Backend backend.Backend
-	Clock   clock.Clock       // nil ⇒ clock.Real{}
-	Logger  telemetry.Logger  // nil ⇒ telemetry.NoopLogger()
-	Metrics telemetry.Metrics // nil ⇒ telemetry.NoopMetrics()
-}
-```
+## Dependencies
 
-- **`Backend`** is required; `server.New`/`server.NewServer` call `Backend.Validate()` at construction time,
-  so a missing `Status` or `Reader` fails fast rather than misbehaving at request time.
-- **`Clock`** only needs overriding in tests (`clock/clocktest.Fake`) — production code should leave it nil.
-- **`Logger`** is any type matching `slog`'s leveled methods (`Debug`/`Info`/`Warn`/`Error`, each
-  `(msg string, args ...any)`) — a `*slog.Logger` satisfies it directly, with zero adapter code:
+| `server.Deps` field | Meaning |
+| --- | --- |
+| `Backend` | the data source, see [implementing a backend](backend-implementation.md); `Status` and `Reader` are required |
+| `Clock` | nil: the real clock. For tests there is `clock/clocktest` |
+| `Logger` | nil: **nothing is logged** |
+| `Metrics` | nil: no metrics |
 
-  ```go
-  Deps{Logger: slog.New(slog.NewTextHandler(os.Stdout, nil))}
-  ```
+## Config
 
-  **No log line this library emits by default includes a full SOAP body or an item value** — process data
-  is treated as sensitive by convention across every package. Default log lines carry operation name,
-  handle IDs, item counts, and durations only.
-- **`Metrics`** is a small hook interface (`IncRequest`, `IncRequestError`, `ObserveBackendLatency`,
-  `SetActiveSubscriptions`, `IncSubscriptionError`, `IncParseError`) — implement it against whatever
-  monitoring stack you already use; no specific library is required or assumed.
+`server.Config{}` is a usable configuration: a field left at zero has its default. The specification sets no
+numeric limits; all of them are this library's. The column "Negative" of the tables says what a negative
+value does: "off" switches the limit off, "refused" means that `New` and `NewServer` return an error.
+`Config.WithDefaults()` returns the effective values.
 
-## `server.Config`
+### Sizes of requests and replies
 
-Every field below is an **implementation default, not a specification requirement** — the OPC XML-DA 1.0
-specification defines no numeric limits at all (see
-[`docs/architecture/decisions/011-configuration-limits.md`](architecture/decisions/011-configuration-limits.md)).
-All fields are optional; zero values fall back to the defaults listed here.
+| Field | Default | Negative | What it bounds |
+| --- | --- | --- | --- |
+| `MaxItemsPerRequest` | 1000 | off | Items of one `Read`, `Write`, `Subscribe` or `GetProperties`, handles of a refresh, property names of a `Browse` or `GetProperties`, and items times names of a `GetProperties` |
+| `MaxRequestBodyBytes` | 4 MiB | refused | The request body, and the document decoded from it. Larger: fault `E_OUTOFMEMORY` |
+| `MaxIdentifierLength` | 1024 bytes | off | Each string of a client that is kept, passed to the backend or repeated in the reply: item path and name, handles, locale, `ReqType`, property and type names, namespace URIs. It protects against small requests with huge replies. Too long for one item: that item fails; for the request: fault. Values, continuation points and the `Browse` filters are bounded only by the body size |
+| `MaxElementDepth` | 64 | off | Nesting of elements in a request, checked before decoding, because deep nesting is expensive to decode |
+| `MaxResponseBytes` | 32 MiB | off, only if `MaxBufferedBytes` is negative too | The encoded reply. Larger: fault `E_OUTOFMEMORY`, except as described below |
+| `MaxBufferedBytes` | 256 MiB, or more if one request at both limits above takes more | off | Memory of all requests in flight for their bodies and replies. The first 128 KiB of each request are not counted. A value too small for one request is refused |
+| `MaxBrowseElements` | 5000 | off | Elements of one `Browse` reply; more are reported with `MoreElements`. Smaller pages for a request naming more than 17 properties |
+
+A `Write` whose results would not fit is refused before anything is written; if only the values to be
+returned do not fit, it is carried out and answered without them. A refresh that is too large leaves out the
+oldest changes and sets `DataBufferOverflow`; what still does not fit comes with the next refresh, and a
+single value larger than a reply is replaced by `E_OUTOFMEMORY` for its item, once.
+
+`MaxBufferedBytes` does not count the backend's own values, subscriptions or connection buffers, and the Go
+heap grows to about twice what is in use unless `GOMEMLIMIT` is set. A client that reads slowly holds its
+reply for long (see `ResponseWriteTimeout`); where clients are not trusted to read swiftly, lower
+`MaxResponseBytes`.
+
+### Concurrency
+
+| Field | Default | Negative | What it bounds |
+| --- | --- | --- | --- |
+| `MaxConcurrentRequests` | 1024 | off | Requests in flight. The next one is refused with a fault `E_OUTOFMEMORY`, not queued |
+| `MaxConcurrentPolledRefresh` | 3/4 of `MaxConcurrentRequests` | no separate limit | `SubscriptionPolledRefresh` calls in flight, so that long polls leave room for other operations. Has to be below `MaxConcurrentRequests` |
+| `MaxConcurrentPolls` | 32 | refused | Reads for polled subscriptions that run at once, see [device load](#device-load) |
+
+Size `MaxConcurrentRequests` for the waiting long polls you expect; other requests occupy a slot only
+briefly. These limits do not limit what a client may open: against one that keeps opening connections, limit
+per client in front of the server.
+
+### Subscriptions
+
+| Field | Default | Negative | What it bounds |
+| --- | --- | --- | --- |
+| `MaxConcurrentSubscriptions` | 10000 | off | Subscriptions |
+| `MaxItemsPerSubscription` | 1000, or `MaxTotalSubscribedItems` if less | off | Items of one subscription; not more than the total |
+| `MaxTotalSubscribedItems` | 200000 | off | Items of all subscriptions |
+| `MaxBufferedSamplesPerItem` | 100 | refused | Buffered changes of one item; the oldest are dropped, and `DataBufferOverflow` says so |
+| `MaxTotalBufferedSamples` | 1000000 | off | Buffered changes of all items. When it is used up, an item keeps only its latest change |
+| `DefaultSamplingRate` | 1 s | refused | Sampling rate of an item for which the client names none |
+| `MinSamplingRate` | 100 ms, or `DefaultSamplingRate` if shorter | off; a request for the fastest rate then gets `DefaultSamplingRate` | Shortest sampling interval, and what a requested rate of 0 comes to without a `SamplingRateReviser`. Not longer than `DefaultSamplingRate` |
+| `DefaultSubscriptionPingRate` | 60 s | refused | Used when the client sends a ping rate of 0 or none |
+| `MaxSubscriptionPingRate` | 24 h, or `DefaultSubscriptionPingRate` if longer | off | Longest ping rate honored. A subscription of a vanished client can stay for this times `ReapGraceMultiplier`; a client that polls less often than that finds it gone |
+| `ReapInterval` | 10 s | refused | How often abandoned subscriptions are looked for |
+| `ReapGraceMultiplier` | 2 | refused; so is a value below 1 | A subscription is abandoned after its ping rate times this without a refresh |
+| `MaxPolledRefreshWait` | 120 s | refused | Longest hold and wait of a refresh together |
+| `StrictHoldTime` | false | | A `HoldTime` further ahead is shortened to `MaxPolledRefreshWait`; with `true` it is a fault `E_INVALIDHOLDTIME` |
+
+Some clients send a sampling rate of 0 whenever their user set none, among them gopcxmlda v1.4.0 for every
+item. Without a `SamplingRateReviser` such items are read ten times a second.
+
+### Calls into the backend
+
+| Field | Default | Negative | What it bounds |
+| --- | --- | --- | --- |
+| `RequestTimeout` | 30 s | refused | Processing of every operation except `SubscriptionPolledRefresh`; the deadline of the backend's context |
+| `BackendTimeout` | `RequestTimeout` + 5 s | the wait for a call of a request lasts until the call returns | A second bound on the wait for one call, see below |
+| `PollTimeout` | 30 s | refused | One read for a polled subscription; `BackendTimeout` lowers it if that is shorter |
+| `StatusCacheTTL` | 250 ms | no caching | How long a status is reused for the state check of other requests. `GetStatus` always asks |
+| `ContinuationPointTTL` | 10 min | no expiry | Lifetime of a `Browse` continuation point. None survives a restart |
+
+The server stops waiting for a call made for a request when the context of the call ends, and answers the
+request. `BackendTimeout` ends the wait earlier where it is shorter than that, and it is the only bound for
+the `GetStatus` of the state check, whose context has no deadline. With a negative `BackendTimeout`, the
+server waits for `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` made for a request until they
+return, whatever their context says. `Subscribe` and polls stop waiting with their context in every case; a
+`BackendTimeout` shorter than the context lowers their bound.
+
+### Device load
+
+A call that is given up keeps running, since Go cannot stop it.
+
+- `MaxConcurrentPolls` counts reads of polled subscriptions. While reads run into their timeout, up to three
+  times as many run. For a device that takes *n* requests at once, set it to *n*/3, rounded down; for *n* of
+  1 or 2, set 1.
+- Reads of subscriptions that go on after their context has ended come on top: up to 24 for one
+  subscription, and altogether 4096 or 128 times `MaxConcurrentPolls`, whichever is more.
+- `Subscribe` can leave behind up to 1024 reads, 1024 calls for sampling rates and watches, and 128 for
+  engineering unit ranges. Abandoned calls of `Read`, `Write`, `Browse`, `GetProperties` and of the
+  `GetStatus` operation have no limit; with `StatusCacheTTL` above zero the state check has at most one
+  `GetStatus` under way.
+
+**No setting limits all calls to a device.** A backend for a device that takes one request at a time locks
+it itself, see [serial devices](backend-implementation.md#serial-devices).
+
+### Connections and timeouts
+
+| Field | Default | Negative | What it bounds |
+| --- | --- | --- | --- |
+| `BodyReadTimeout` | 30 s | no deadline | Reading a request body. Then 408, and the connection is closed |
+| `ResponseWriteTimeout` | 30 s | no deadline | How long a client may take none of its reply. It does not limit a long poll's waiting |
+| `ReadHeaderTimeout` | 10 s, or `ReadTimeout` if shorter | refused; not longer than `ReadTimeout` | Reading the headers. It **also bounds the TLS handshake** |
+| `ReadTimeout` | 30 s | refused | Headers and body; the handler replaces it with `BodyReadTimeout` for the body |
+| `IdleTimeout` | 120 s | refused | An idle keep-alive connection |
+
+`ReadHeaderTimeout`, `ReadTimeout` and `IdleTimeout` apply to `server.NewServer` only. There is no
+`http.Server.WriteTimeout`, which would cut long polls short.
+
+A client that reads steadily gets its whole reply if it takes at least 32 KiB per second and 960 KiB per
+`ResponseWriteTimeout`, and no reply takes longer than that timeout plus its size at 32 KiB per second (17
+minutes for 32 MiB). This assumes the 64 KiB send buffer that `server.Server` sets.
+
+### Policy
 
 | Field | Default | Meaning |
-|---|---|---|
-| `MaxItemsPerRequest` | 1000 | Max items in a single Read/Write/Subscribe/GetProperties request. |
-| `MaxItemsPerSubscription` | 1000 | Max items one subscription may hold. |
-| `MaxConcurrentSubscriptions` | 10000 | Max subscriptions across the whole server; 0 = unlimited. |
-| `MaxRequestBodyBytes` | 4 MiB | HTTP body size limit, enforced via `http.MaxBytesReader` before any XML parsing. |
-| `RequestTimeout` | 30s | Bounds every non-`SubscriptionPolledRefresh` operation. |
-| `MaxPolledRefreshWait` | 120s | Caps the client-requested Hold+Wait duration for `SubscriptionPolledRefresh`. A longer `HoldTime` is clamped to this, not rejected — see `StrictHoldTime`. The default matches the specification's own guidance ("generally no more than a minute or two", §3.1.6), since a ceiling below what clients actually pick turns every poll into a clamp. |
-| `StrictHoldTime` | `false` | Reject a `HoldTime` beyond `MaxPolledRefreshWait` with `E_INVALIDHOLDTIME` instead of clamping it. Set this only where a client silently getting a shorter hold than it asked for is the worse failure. (A `HoldTime` of exactly the zero `dateTime` is always rejected either way: it is the signature of an uninitialized value, not a request.) |
-| `MaxConcurrentRequests` | 1024 | Max requests in flight at once across the whole server; the excess is refused with `E_BUSY` rather than queued. Size it above the number of concurrent long-polls you expect, not to your request rate — short operations barely occupy a slot. Negative = unlimited. |
-| `ContinuationPointTTL` | 10m | How long a `Browse` continuation point this server issued stays usable. Tokens are authenticated with a per-process key, so they never survive a restart regardless. Negative = no expiry. |
-| `MaxConcurrentPolls` | 32 | Bounds concurrent poll-mode backend calls across all subscriptions. |
-| `ReapInterval` | 10s | How often the abandonment reaper sweeps for abandoned subscriptions. |
-| `ReapGraceMultiplier` | 2.0 | Abandonment grace period = `SubscriptionPingRate × this`. |
-| `DefaultSubscriptionPingRate` | 60s | Substituted when a client sends `SubscriptionPingRate=0`. |
-| `DefaultSamplingRate` | 1s | Substituted when a client requests `RequestedSamplingRate=0`. |
-| `MaxBufferedSamplesPerItem` | 100 | Per-item buffered-change limit before the oldest are purged. |
-| `MaxTotalBufferedSamples` | 1000000 | Server-wide buffered-sample budget. The per-item cap says nothing about the total, and `MaxTotalSubscribedItems × MaxBufferedSamplesPerItem` alone permits twenty million entries. On exhaustion a buffering item keeps only its Latest Changed Value (which REQ-SUBSCRIPTION-007 preserves regardless) and the next reply sets `DataBufferOverflow`. Negative = unlimited. |
-| `PollTimeout` | 30s | Bounds each individual poll-mode `backend.Reader.Read` call. |
-| `ReadOnly` | `false` | If `true`, every `Write` item resolves to `E_ACCESS_DENIED` regardless of whether the backend has a `Writer` — the specification's own recommended policy hook (§2.8). |
-| `RequiresFault` | `nil` | Decides whether an operation must be rejected outright given the server's current `ServerState`, before any backend call (REQ-SERVER-002). `nil` applies `server.DefaultRequiresFault`, this library's own reading of §2.6. It is a hook because that reading is a policy, not a protocol constant — the default lets `SubscriptionPolledRefresh` through under `suspended` and treats `commFault` and `test` as fully operational, all defensible and none obligatory. |
+| --- | --- | --- |
+| `ReadOnly` | false | Every written item is `E_ACCESS_DENIED`, whatever `Writer` there is (§2.8, p.26) |
+| `RequiresFault` | `server.DefaultRequiresFault` | Which operations are refused in which server state |
+| `AllowedOrigins` | none | Web origins whose pages may use the server, see [requests from browsers](#requests-from-browsers) |
+| `AllowedHosts` | any | Host names by which the server may be addressed |
+| `ErrorText` | English texts | Text for a result code in a locale |
 
-Set only the fields you need to change:
+`server.DefaultRequiresFault` refuses everything but `GetStatus` with `E_SERVERSTATE` in the state
+`failed`, and `Read`, `Write` and `Subscribe` in `suspended` and `noConfig` (§2.6, p.21). A function of your
+own can, for example, also refuse writes in `commFault`.
 
-```go
-server.Config{
-	MaxItemsPerRequest: 200,
-	ReadOnly:           true,
-}
-```
+`ErrorText(code, locale)` should return `xmlda.StandardErrorText` or `""` for codes it does not handle. A
+server that lists further locales needs it, since the built-in texts are English. It is not asked for a
+request refused by `MaxConcurrentRequests` or `MaxConcurrentPolledRefresh`.
 
-Three of these fields follow a convention worth stating once: **zero means "use the default", and a
-negative value means "no limit"**. It applies to `MaxItemsPerRequest`, `MaxItemsPerSubscription`,
-`MaxConcurrentSubscriptions`, `MaxBrowseElements`, `MaxTotalSubscribedItems`, `MaxTotalBufferedSamples`,
-`MaxConcurrentRequests` and `ContinuationPointTTL` — so a `Config{}` caller keeps every safe default, and
-opting out of a limit has to be written down deliberately.
+### Refused configurations
+
+`New` and `NewServer` check in three steps and return the first that fails. A backend without `Status` or
+`Reader` is reported alone. Then the error names all of the following that apply, except the last: entries of
+`AllowedOrigins` and `AllowedHosts` are checked last, and only the first bad one is named.
+
+- a negative value for a field marked "refused" above, or `ReapGraceMultiplier` below 1;
+- `MaxConcurrentPolledRefresh` not below `MaxConcurrentRequests`, including `MaxConcurrentRequests: 1` with
+  the default;
+- `MaxItemsPerSubscription` above `MaxTotalSubscribedItems`;
+- `MinSamplingRate` above `DefaultSamplingRate`;
+- `DefaultSubscriptionPingRate` above `MaxSubscriptionPingRate`;
+- `ReadHeaderTimeout` above `ReadTimeout`;
+- `MaxResponseBytes` negative while `MaxBufferedBytes` is not, or `MaxBufferedBytes` too small for one
+  request;
+- an entry of `AllowedOrigins` or `AllowedHosts` that is not of the form below.
 
 ## TLS and authentication
 
-`server.Handler` and `server.Server` implement/wrap a plain `http.Handler` — this library has **no
-knowledge of TLS or any specific authentication mechanism**, by design (see
-[`docs/architecture/decisions/010-net-http.md`](architecture/decisions/010-net-http.md)). To add either,
-don't modify this library — wrap or front it the way you would any other `http.Handler`:
+A `server.Server` speaks **HTTP/1.1 only**, also with TLS. Set `TLSConfig` for HTTPS; it needs a
+certificate (`Certificates`, `GetCertificate` or `GetConfigForClient`). For client certificates, set
+`ClientCAs` and `ClientAuth`.
+
+The library has no authentication of its own. `Middleware` wraps the handler and is the place for it, and
+for further paths:
 
 ```go
-h, err := server.New(deps, cfg) // an http.Handler
-mux := http.NewServeMux()
-mux.Handle("/opcxmlda", authMiddleware(h))
-
-httpSrv := &http.Server{
-	Addr:      ":8443",
-	Handler:   mux,
-	TLSConfig: myTLSConfig,
+srv, err := server.NewServer(":8443", deps, server.Config{})
+if err != nil {
+	return err
 }
-log.Fatal(httpSrv.ListenAndServeTLS(certFile, keyFile))
+srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+srv.Middleware = func(opc http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/opcxmlda", authenticate(opc))
+	mux.Handle("/healthz", srv.HealthHandler())
+	return mux
+}
+return srv.Start()
 ```
 
-If you go this route instead of `server.NewServer`, call `Handler.BeginShutdown()`/`Handler.Shutdown(ctx)`
-yourself in the same order `server.Server.Shutdown` uses — cancel subscriptions *before* stopping the HTTP
-server — so an in-flight long-poll `SubscriptionPolledRefresh` call doesn't block your shutdown for the
-client's requested Hold+Wait duration. See
-[`docs/architecture/subscription-model.md`](architecture/subscription-model.md).
+The fields are read by `Start` or `Serve`. A `Server` serves once, on one listener; `Serve(ln)` takes a
+listener you made and closes it. A middleware that wraps the `http.ResponseWriter` has to give its wrapper an
+`Unwrap` method, or `BodyReadTimeout` and `ResponseWriteTimeout` have no effect.
 
-A reverse proxy in front of either form works the same way — this library never assumes it owns the
-outermost network boundary.
+To tell the backend who is asking, put the user into the request's context. Not every backend call belongs
+to that user: a status is shared between requests, the polls and watches of a subscription keep the context
+values of its `Subscribe`, and whoever knows a `ServerSubHandle` can use the subscription. The handle is
+random and is to be treated as a secret.
+
+The specification leaves security to the transport and recommends a way to disable writing (§2.8, pp.25-26).
+Without TLS and authentication, anyone who reaches the server can read, and with a `Writer` write.
+
+### Your own http.Server
+
+With `server.New`, the handler still sets the body and write deadlines itself. The rest is yours:
+
+- set `ReadHeaderTimeout` and `IdleTimeout`;
+- set a 64 KiB send buffer in `ConnContext` (`(*net.TCPConn).SetWriteBuffer`);
+- switch HTTP/2 off (`http.Server.Protocols`), or set `http.HTTP2Config.WriteByteTimeout` to
+  `ResponseWriteTimeout`; otherwise a client that stops reading keeps its slots;
+- at shutdown, call `Handler.Shutdown(ctx)`, or `BeginShutdown` first, **before** `http.Server.Shutdown`, so
+  that waiting refreshes return.
+
+## Requests from browsers
+
+Without a check, any web page opened on a machine that reaches the server could make the browser send it a
+`Write`. A request that says, by its `Sec-Fetch-Site` or `Origin` header, that it comes from another origin
+is answered 403 before it is read. OPC clients send neither header.
+
+- `AllowedOrigins`: each as `scheme://host[:port]`, no wildcards. Pages of these may call the server and read
+  replies (CORS, without credentials). A preflight carries no credentials, so authentication has to let
+  `OPTIONS` pass.
+- `AllowedHosts`: each as `host` or `host:port`, IPv6 addresses in brackets, no wildcards. Empty accepts any
+  `Host` header. Set it where browsers reach a server without authentication: it stops DNS rebinding, which
+  the origin check does not.
+
+## Logging, metrics and health
+
+`telemetry.Logger` has `Debug`, `Info`, `Warn` and `Error` with a message and key-value pairs; a
+`*slog.Logger` satisfies it. `telemetry.Metrics` is a small interface for counters and durations, see
+`go doc ./telemetry Metrics`.
+
+The server does not log request or reply bodies. Entries name operations, items and handles and quote error
+texts, and those of the backend or about a malformed request can contain data.
+
+What goes wrong with one item or connection tends to repeat. Such entries are limited: one an hour for each
+kind of problem and subject, up to ten subjects of a kind, the rest counted together, with the number
+reported later.
+
+Entries for requests refused by a limit or by the origin and host checks, and for requests that cannot be
+read, are **not** limited: a client can fill the log with them.
+
+`Server.Stats()` returns counts of subscriptions and requests and the last known backend state.
+`Server.HealthHandler()` serves them as JSON to `GET` and `HEAD`: 200, or 503 while shutting down. It never
+calls the backend, and `AllowedHosts` does not apply to it.
+
+### TLS failures in the log
+
+A failed handshake appears as `net/http reports a problem with a connection` with the reason in `problem`, as
+a warning. They are limited by kind, so that port scans do not fill the log:
+
+| Kind | Typical cause |
+| --- | --- |
+| `TLS handshake` | noise of clients: closed connections, HTTP sent to HTTPS, no common version or cipher |
+| `TLS handshake, certificate of the server` | clients do not accept the server's certificate |
+| `TLS handshake, certificate of a client` | a client certificate is missing or refused |
+| `TLS handshake, configuration` | the server's certificate or key cannot be used |
+| `TLS handshake, callback` | an error of `GetCertificate`, `GetConfigForClient` or `VerifyConnection`, or an unknown reason |
+| `TLS handshake, other` | any other `tls:` error |
+
+The kind decides the limit; it is not a field of the entry. If no client gets in, look for the certificate,
+configuration and callback reasons.
+
+`ReadHeaderTimeout` bounds the handshake, so a handshake that stalls is ended after it.
+
+## Stopping
+
+`Server.Shutdown(ctx)` ends all subscriptions, so that waiting refreshes return, then shuts the HTTP server
+down; if `ctx` ends first it closes the connections. `Start` and `Serve` return nil after it. See
+[getting started](getting-started.md#5-stop-the-server).

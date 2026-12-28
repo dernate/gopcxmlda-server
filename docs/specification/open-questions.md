@@ -1,162 +1,128 @@
-# Open Questions and Conservative Assumptions
+# Open questions
 
-Points where the specification is ambiguous, silent, or internally inconsistent. Each entry states the
-conservative assumption made, why, and how it is encapsulated so it can be revisited without a wide-reaching
-change. None of these block implementation.
+Places where the specification is ambiguous, silent or contradicts itself, with the reading the server
+follows. The first part lists what the specification itself leaves open: another implementation can read it
+differently. The second part lists questions of implementation that are decided. The numbers are stable and
+appear in code comments; gaps in the numbering are intentional. Deviations are in
+[limitations](../limitations.md).
 
-## OQ-1: `E_BADTYPE` and `E_INVALIDITEMID` are not in the master error table
+## Readings of the specification
 
-**Ambiguity**: §3.1.9 (pp. 37-38) lists the "standard" error codes, but `E_BADTYPE` (used by Read/Write/
-Subscribe abnormal-code tables) and `E_INVALIDITEMID` (used by Write) never appear there.
+### OQ-1: `E_BADTYPE` and `E_INVALIDITEMID` are not in the table of codes
 
-**Assumption**: treat both as first-class standard codes in the XML-DA namespace, consistent with their
-usage context. **Encapsulation**: both are defined as ordinary `xmlda.ErrorCode` package-level vars
-alongside the rest of the standard vocabulary in `xmlda/errors.go` — no special-casing needed if the OPC
-Foundation later clarifies their status.
+§3.1.9 (pp. 37-38) lists the standard codes without them, but operations use them (§3.4 pp. 54-55 and
+others). **Reading:** both are standard codes in the XML-DA namespace.
 
-## OQ-2: No error code defined for "unknown/unsupported operation"
+### OQ-2: No code is named for an unknown operation
 
-**Ambiguity**: the spec defines all 8 operations but gives no guidance for what a server should do when a
-client's SOAP Body contains something else.
+The definition of `E_NOTSUPPORTED` (p. 38) is about writing quality and timestamp. **Reading:** an unknown
+operation is answered with a fault with `E_NOTSUPPORTED`, the closest standard code. So are `Browse` and
+`GetProperties` of a backend without them. The specification says nothing about a request for an unknown
+operation (p. 38 defines only the code), so answering it with this fault is a decision of this server, not a
+requirement.
 
-**Assumption**: emit a SOAP fault with `xmlda.ErrNotSupported` ("the data type or operation is not
-supported" is the closest semantic match among standard codes). **Encapsulation**: this mapping lives in one
-place, `wire.IdentifyOperation`'s failure-bucket handling — see `docs/architecture/data-flow.md`.
+### OQ-9: Cancelling an unknown handle
 
-## OQ-3: No spec-mandated resource limits
+`SubscriptionCancelResponse` has no place for an error, and no code is named for this case (§3.7, pp. 67-68).
+**Reading:** cancelling an unknown or cancelled handle succeeds. A client can cancel twice, and a cancel can
+cross the removal of an abandoned subscription.
 
-**Ambiguity**: max items per request/subscription, max concurrent subscriptions, max message size, and rate
-limiting are never mentioned. Only soft guidance exists ("server specific maximum time will generally be no
-more than a minute or two," §3.1.6, p.35).
+### OQ-14: An empty value: `xsi:nil` in the text, not nillable in the schema
 
-**Assumption**: conservative, documented, configurable defaults (see `server.Config` and ADR-011).
-**Encapsulation**: every limit is a `Config` field with an explicit "implementation default, not
-spec-mandated" comment; none are hard-coded in protocol logic.
+The text asks for an empty value element of type `xsi:nil` (§3.3.2 p. 49, §3.4.1 p. 52, §3.5.2 p. 60). The
+schema of Appendix B does not declare `Value` nillable, so such a reply is invalid, and makes it optional.
+**Reading:** the schema has precedence; the server leaves `Value` out, and accepts `xsi:nil` from a client.
 
-## OQ-4: Deadband + buffer overflow interaction
+### OQ-15: Missing required attributes
 
-**Ambiguity**: the spec itself (§2.5.4, p.19) flags that deadband-filtered-out samples which were
-nonetheless buffered can still be purged under buffer pressure, potentially leaving only the final
-in-deadband value — described as a caveat, not resolved.
+§2.6 (p. 21) names a missing required attribute as an example of a fault. Clients omit
+`ReturnValuesOnReply`. **Reading:** the server tolerates it (it counts as `false`), and a missing `ItemName`
+reaches the backend as an empty name. Both depart from the text and are in
+[limitations](../limitations.md#a-missing-returnvaluesonreply-is-accepted).
 
-**Assumption**: implement with best-effort fidelity (oldest-purged-first, Latest Changed Value per item
-always retained) and document the residual imprecision in `docs/limitations.md` rather than attempting
-perfect device-polling fidelity.
+### OQ-16: The first values after `ReturnValuesOnReply="false"`
 
-## OQ-5: `RequestList`/`RequestItem.ClientItemHandle` — required or optional?
+The server must not deliver item values in the `SubscribeResponse` (§3.5.1, p. 57); the text there does not
+say with which call the client gets the first ones. **Reading:** with the first `SubscriptionPolledRefresh`.
 
-**Ambiguity**: the field table on p.30 (§3.1.4) marks `ClientItemHandle` as a "required attribute," but every
-per-operation usage in §3 treats it as optional (freely omittable), and the real fixture
-`testdata/requests/subscribe_679.request.xml` supplies it consistently but nothing in the spec's text
-demands it must always be present.
+### OQ-17: What an item error in a `SubscribeResponse` means
 
-**Assumption**: treat as optional on the wire (matches actual operational text and real traffic); a missing
-`ClientItemHandle` is never itself an error condition. **Encapsulation**: `ItemName`/`ClientItemHandle`
-fields use `omitempty`/pointer semantics consistent with every other genuinely-optional field, not a required
-validation rule.
+A subscription consists of the valid items (§3.5.2, p. 60). **Reading:** an item with an error about the item
+itself (unknown, access denied, `Deadband` out of range, a `ReqType` its type can never be converted to) is
+not subscribed. `E_RANGE` for a `ReqType` conversion of the current value concerns that value only: the item
+is subscribed. An item that is subscribed gets no error because its value was too large to look at; with
+`ReturnValuesOnReply="true"` it is listed with the quality `badWaitingForInitialData`, and the value comes
+with the first refresh.
 
-## OQ-6: Namespace prefix scoping — flat, whole-document table vs. true nested scopes
+### OQ-18: `E_BUSY` or `E_OUTOFMEMORY` for overload
 
-**Ambiguity**: `encoding/xml` does not resolve prefixes appearing inside attribute *values* (`xsi:type`,
-`ResultID`, etc.); implementing a fully correct nested-scope resolver (mirroring XML namespace scoping rules
-exactly, including a prefix rebound to different URIs at different depths) is more complex than anything
-observed in real OPC XML-DA traffic.
+`E_BUSY` is defined for a second polled refresh of a subscription (p. 37); no code is named for an
+overloaded server. **Reading:** overload and every configured limit are `E_OUTOFMEMORY`; `E_BUSY` keeps its
+one meaning.
 
-**Assumption**: build one flat, whole-document prefix→URI table per decode ("last declaration wins" if a
-prefix is redeclared at multiple depths — not observed in any real fixture). **Encapsulation**: isolated
-entirely inside `xmlda.resolveQName`/`buildPrefixTable`; if a future document needs true nested scoping, only
-this one function pair changes, with no ripple into any struct definition.
+### OQ-19: An unsupported locale
 
-## OQ-7: SOAP fault emission style
+A server answers with another locale and names it in `RevisedLocaleID` (§2.4, pp. 10-11), but not which one.
+**Reading:** the requested locale if supported, else one with the same language (`de-AT` gives `de-DE`),
+else the default.
 
-**Ambiguity**: real-world captured traffic shows four distinct fault shapes (spec-conformant SOAP 1.1
-QName-qualified, legacy SOAP 1.1 unqualified-text, generic SOAP 1.1 parse-error, SOAP 1.2 structured) — the
-spec itself only shows the first.
+### OQ-20: HTTP status of a SOAP 1.2 fault
 
-**Decision** (see ADR-004): parse all four tolerantly; always emit the spec-conformant SOAP 1.1,
-QName-qualified shape. Not treated as "open" for output — only input tolerance is variable.
+The specification is written for SOAP 1.1, whose HTTP binding has status 500 for every fault. The HTTP
+binding of SOAP 1.2 has 400 for a `Sender` fault. **Reading:** 500 for every fault, because with 400 some
+client libraries never show the fault to the application.
 
-## OQ-9: `SubscriptionCancel` on an unknown or already-cancelled handle
+### OQ-21: A deadband without engineering unit range
 
-**Ambiguity**: `SubscriptionCancelResponse` (§3.7, p.68) has no `ReplyBase` and no `ResultID`/error slot at
-all — just an echoed `ClientRequestHandle`. The spec's fault list for this operation (`E_FAIL`,
-`E_OUTOFMEMORY`, `E_SERVERSTATE`) has no code analogous to `E_NOSUBSCRIPTION` (which *is* defined for
-`SubscriptionPolledRefresh` when handles are invalid). Section 11 of the project directive explicitly
-requires testing "doppelte Cancellation" (double cancellation), implying this must be a defined, safe
-behavior, not a crash.
+The deadband is a percentage of the full range (§2.5.3, p. 17; §3.5.1, p. 57); the specification does not
+say what applies to an item without one. **Reading:** every change is reported.
 
-**Decision**: treat cancelling an unknown or already-cancelled `ServerSubHandle` as an idempotent no-op
-success — the response still just echoes `ClientRequestHandle`. This is consistent with the response shape
-having no error slot to put a failure in, and makes double-cancellation (including a benign race between a
-client's cancel and the reaper independently reaping the same handle) safe by construction rather than by
-special-cased detection. **Encapsulation**: `subscription.Manager.Cancel` looks up the handle and simply
-returns success whether or not it was found — see REQ-SUBSCRIPTION-014, tested explicitly in
-`internal/subscription/manager_test.go`.
+### OQ-22: A `HoldTime` that is too far ahead
 
-## OQ-10: `SubscriptionPingRate=0` must not mean "reap immediately"
+`E_INVALIDHOLDTIME` means the time is too long, as the server determines (p. 37). **Reading:** by default the
+server shortens the time to `MaxPolledRefreshWait`; with `StrictHoldTime` it refuses it.
 
-**Ambiguity**: the spec states `SubscriptionPingRate=0` means "the server's own algorithm decides" (§3.5.1,
-p.57), i.e. it is a sentinel for "use the server default," not a literal zero-duration ping interval. The
-reaper's grace-period check (`docs/architecture/subscription-model.md`) is
-`now - lastPolledAt > pingRate * ReapGraceMultiplier` — if `pingRate` were used literally as `0`, this
-would evaluate true almost immediately after subscription creation, incorrectly reaping a brand-new,
-never-yet-polled subscription. **This was caught during the Phase 4 self-review** (see
-`docs/development/plan-review.md`) before any code was written.
+### OQ-23: `E_OUTOFMEMORY` for one item
 
-**Decision**: `subscription.Manager` substitutes `server.Config.DefaultSubscriptionPingRate`
-(implementation default, e.g. 60s — not spec-mandated) whenever a Subscribe request's
-`SubscriptionPingRate` is `0`, and uses that resolved value for both the reaper grace calculation and the
-`RevisedSamplingRate`-style echo-back semantics. **Encapsulation**: the substitution happens once, at
-subscription creation, inside `subscription.Manager.Create` — `pingRate` stored in `subState` is always the
-already-resolved, nonzero value; no other code needs to special-case zero.
+§2.6 (p. 21) names `E_OUTOFMEMORY` as an example of the code of a critical error of an item, while the lists
+of the operations have it only among the faults (for example §3.6.2, p. 66). **Reading:** it can be both;
+where one value cannot be delivered, the server says so for that item and delivers the others.
 
-## OQ-12: `time`/`date`/`duration` — direct `xsi:type` vs. `dateTime`+`ValueTypeQualifier`
+### OQ-24: Which `ReqType` conversions exist
 
-**Ambiguity**: §2.7.1 (pp. 23-24) notes `time`/`date` are "not fully supported by .NET tools; transmitted as
-`dateTime` with a `ValueTypeQualifier`," which reads as an interop workaround for one toolchain's
-limitations, not a hard protocol requirement — the type-mapping table still lists `time`/`date`/`duration`
-as legitimate XSD types in their own right, each with a direct `xsi:type` name.
+The specification refers to the OPC DA Custom Specification (§3.1.3, p. 29), which was not available.
+**Reading:** the conversions of [type mapping](type-mapping.md#conversions-reqtype); where the result would
+be doubtful, there is none.
 
-**Decision**: `xmlda.Value` decodes and encodes `xsi:type="xsd:time"`, `"xsd:date"`, `"xsd:duration"`
-directly and symmetrically — self-contained, with no coordination needed with the containing `ItemValue`
-element. This is simpler than the `dateTime`+`ValueTypeQualifier` indirection and remains spec-legal (the
-mapping table lists these as valid types; the qualifier is presented as an interop accommodation, not a
-requirement).
+### OQ-25: The date of a time sent as `dateTime`
 
-**Consequence — implemented, not outstanding.** For tolerance of peers that *do* send the
-`dateTime`+`ValueTypeQualifier` form (as the spec's own text suggests some implementations will),
-`applyValueTypeQualifier` (`internal/wire/itemvalue.go`) recognizes a `ValueTypeQualifier` whose local name is
-`time`/`date`/`duration` alongside a `dateTime`/`string`-typed `Value` and reinterprets accordingly.
-`TestItemValue_ValueTypeQualifierTolerance` pins it. This is decode-side only: `Value`'s own encoding
-always uses the direct, symmetric form.
+`time` is transmitted as `dateTime` (§2.7.1, p. 24); no date is named. **Reading:** `1899-12-30`, the zero
+date of VT_DATE.
 
-A **second**, separate tolerance was added later, for a different problem — see
-`docs/interoperability.md`. `valueTypeFromQualifier` lets the qualifier supply the type when the `<Value>`
-declares none at all, which is what makes NothinRandom/pyopcxmlda's writes decode (it spells the attribute
-`xsi:Type`, a different and meaningless attribute in a case-sensitive language). The two do not overlap:
-this one only fires when there is no `xsi:type` to reinterpret, and the reinterpretation above still runs
-afterwards.
+### OQ-26: The type of a returned value that cannot be converted
 
-## OQ-13: SOAP Fault QName resolution scope is element-local, not whole-document
+The data type of a returned value "shall match" that of the written value (§3.4.2, p. 54); the specification
+does not say what to send if the value read back cannot be converted to it. **Decision:** it is sent in its
+own type. This departs from the "shall" and is in [limitations](../limitations.md#values-and-types).
 
-**Ambiguity/limitation**: `xmlda.resolveQName` does a whole-document prefix-table pre-scan (OQ-6), but
-`soap.Fault` decoding happens mid-stream, inside `Body[T].UnmarshalXML`, without access to the full document
-bytes — only the live `*xml.Decoder`. Building a "soap" package that depends on `xmlda`'s whole-document scan
-would violate the layering (`soap` must not import `xmlda`, and duplicating a second whole-document scan
-mechanism inside `soap` was judged not worth it for this one narrow case).
+### OQ-27: A `dateTime` without time zone
 
-**Decision**: `soap.Fault`'s own resolver (`resolveLenient`) only looks at the *current* element's own
-`xmlns:*` attributes — which matches the specification's own worked example (§2.6, p.21), where `xmlns:q0`
-is declared directly on `<faultcode>` itself, not on an ancestor. A prefix declared only on a remote
-ancestor (e.g. the Envelope root, as real captured SOAP 1.2 traffic does for its `soap:` prefix) will not
-resolve; the fallback (`QName{Local: rawText}`, `Space` left empty) still preserves the literal text for
-logging/matching. **Consequence**: none of the three real captured fault fixtures under `testdata/faults/`
-actually carry a resolvable OPC-namespace-qualified fault code, so this limitation does not affect any
-current test; it is accepted as a documented scope boundary rather than solved with a second full-document
-scanner duplicated inside `soap`.
+XML Schema allows it and the specification does not say what it means. **Reading:** UTC, the zone the server
+sends its own times in.
 
-## OQ-11: Module import path
+### OQ-28: The fastest rate for data that arrives by exception
 
-**Resolved**: `github.com/dernate/gopcxmlda-server`, matching the repository's git remote
-(`https://github.com/dernate/gopcxmlda-server.git`) and the existing `github.com/dernate/gopcxmlda` reference
-client's naming convention.
+A requested rate of 0 is answered with 0 or with the fastest practical rate (§2.5.3, p. 17). **Reading:** the
+server answers with `MinSamplingRate`, or with what `backend.SamplingRateReviser` returns.
+
+## Settled
+
+| No. | Question | Decision |
+|---|---|---|
+| OQ-3 | The specification names no limits on requests, subscriptions or message size. | Every limit is a field of `server.Config` with a default. |
+| OQ-4 | With a deadband and a full buffer, the values that exceeded the deadband can all be discarded (§2.5.4, p. 19). | The oldest values are discarded first and the latest value of an item is kept, as the text describes. |
+| OQ-6 | How namespace prefixes in attribute values are resolved. | By the scope rules of XML namespaces, also for prefixes declared again deeper in a document. |
+| OQ-7 | The form of faults. | A request is answered in its SOAP version; the forms are in [error mapping](error-mapping.md#faults-on-the-wire). |
+| OQ-10 | `SubscriptionPingRate` of 0 lets the server choose (§3.5.1, p. 57). | The server uses `DefaultSubscriptionPingRate`. |
+| OQ-12 | `time`, `date` and `duration` in their own type or as `dateTime` and `string` with `ValueTypeQualifier` (§2.7.1, p. 24). | An item value is sent in the form with the qualifier; both forms are accepted. |
+| OQ-13 | Where the fault decoder of `internal/soap` looks for the prefix of a fault code. | On the element with the code. The server does not receive faults, so this has no effect on clients. |

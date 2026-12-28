@@ -6,374 +6,165 @@ change it, and each such change is listed here.
 
 ## Unreleased
 
-Everything below comes from a full review of the library against the OPC
-XML-DA 1.0 specification, with each item reproduced before it was changed
-and covered by a regression test afterwards.
+Nothing has been released yet. These entries compare the library with the
+`dev1` branch as it was at commit d6df396 (2026-09-04), the last state before the
+work towards the first beta. Code that uses the library: read
+*Changed — breaking*. Clients of a server built with it: read
+*Changed — behaviour on the wire*.
+
+### Changed — breaking (API and backend contract)
+
+#### Does not compile any more (old → new)
+
+- `backend.BackendError{Fault: backend.FaultBusy}` → `backend.Error{Code: xmlda.ErrBusy}`. `backend.FaultCode` and its constants are gone; any OPC or vendor code can be returned.
+- `StatusProvider.GetStatus(ctx, locale string)` → `GetStatus(ctx)`; the locale is in the context (`backend.LocaleFromContext`).
+- `PropertyRequest.PropertyIDs []xmlda.PropertyID` → `PropertyRequest.Names []xmlda.QName`; compare with `Property.QName()`.
+- `Value.String()` → `Value.StringValue()`.
+- `xmlda.NewDuration(s) Value` → `xmlda.NewDuration(s) (Value, error)`.
+- `xmlda.RequiresFault` → `server.DefaultRequiresFault`.
+- Request, response and other message types of `xmlda` (`xmlda.ReadRequest`, `xmlda.ItemValue`, …), its XML functions (`NewDocument`, `NewDocumentLimited`, `Decode`, `IdentifyOperation`, `MergeItemParams`, `ResponseNamespaces`, `DeclareAncestorNamespaces`, `DedupeErrors`, …) and the constants `XSINamespace`, `InterfaceVersion10`, `DefaultMaxElementDepth` → no public replacement. `xmlda` holds the vocabulary only.
+- Packages `soap` and `subscription` → internal, no public replacement.
+
+#### Compiles, but behaves differently
+
+- `xml.Unmarshal` into an `xmlda.Value` returns no error and leaves the value invalid; `Value` and `OPCQuality` no longer have XML methods.
+- A backend cannot construct a value of a vendor's type. It can receive one in `Write`, keep it and return it; `Value.Raw` returns a copy.
+- `RateRequest.RequestedSamplingRate` can be 0, meaning "the fastest practical rate". `RateRequest.Default` says that the client named no rate.
+- Without a `SamplingRateReviser`, a requested rate of 0 means `Config.MinSamplingRate` (100 ms) instead of `DefaultSamplingRate` (1 s). Clients send 0 when no rate is set (gopcxmlda v1.4.0 does for every item whose caller sets none); with a polling backend and default settings such items are read ten times as often.
+- A deadband is a percentage of the engineering unit range. The server asks `PropertyReader` for `highEU` and `lowEU`; an item without both reports every change.
+- `NewTime` and `NewDate` keep the timezone of their argument (UTC is written as `Z`); use `xmlda.NoTimezone` for none. A written time or date without a timezone arrives in that location.
+- After a `Write` with `ReturnValuesOnReply`, the server reads the items back unless the backend reported value, quality and timestamp.
+- `ChangeEvent` has a `ResultID`, read like that of `Result`. An event with `Err` or an `E_` code reports a condition until a later event replaces it; the item stays watched.
+- `New` and `NewServer` refuse negative values in `Config` fields that cannot be switched off, and settings that contradict each other.
+- `server.Server` speaks HTTP/1.1 only and can be started once.
+
+#### What a backend may now fail
+
+- What a backend returns must not be modified afterwards. Its methods are called concurrently. What it is given is its own to keep or change, except that the `PropertyRequest`s of one call can share their `Names`.
+- Wrong number of results from `Read`, `Write` or `GetProperties`: every item of the call is `E_FAIL`.
+- A `ResultID` that begins with neither `E_` nor `S_` is treated as an error. An item without any value (the zero `Value`) and without a bad quality is sent with quality `bad`.
+- A value next to a bad quality other than `badLastKnownValue` is not sent. A property with an `E_` code has no value.
+- A value with a string XML cannot carry (`xmlda.ValidText`), an undefined quality, or a value that is no literal of its type fails its item with `E_FAIL`. Such characters in other strings (diagnostics, names, descriptions, status texts) are sent as U+FFFD and logged.
+- A property of the vendor's without a `Namespace` is left out.
+- An unknown `ServerState` is treated as `failed`; a zero `StartTime` is replaced by the time the handler was created.
+- `Browse` returning more than `MaxElementsReturned`: the list is cut, the cursor dropped, an error logged.
+- A `Browse` of an unknown branch, or with an unusable filter or cursor, is expected to return an `*backend.Error`, not an empty result.
+- `runtime.Goexit` in a backend call counts as a panic.
+- The `backendtest` conformance suite checks much more, so a backend that passed before may fail. See *Added*.
+
+### Changed — behaviour on the wire
+
+#### Faults and result codes
+
+- SOAP 1.2 faults have `Code/Value` `Sender` or `Receiver` and carry the OPC code in `Subcode`.
+- Every SOAP fault is sent with HTTP 500, SOAP 1.2 `Sender` faults included. This departs from the SOAP 1.2 HTTP binding, because .NET clients show no fault for a 400.
+- A request beyond `MaxConcurrentRequests` or `MaxConcurrentPolledRefresh` gets `E_OUTOFMEMORY` instead of `E_BUSY`, which now only refers to a concurrent polled refresh.
+- A `Read` or `Write` without items is an `E_FAIL` fault instead of an empty success.
+- Every fault and vendor code has a text: that of `Config.ErrorText` for the request's locale, else a built-in English one. Refusals for lack of capacity do not ask `Config.ErrorText`.
+- A request is answered in the SOAP version of its envelope, also if it is refused while being read. One refused before that, for lack of a free slot, is answered as its `Content-Type` says.
+- A number that does not fit the requested or written type is `E_RANGE` instead of `E_BADTYPE`.
+- An empty `Body` is a malformed request, not `E_NOTSUPPORTED`.
+- The server says when a failed or late `Write` may have taken effect.
+
+#### Values
+
+- Items of type `time` and `date` are sent as `xsd:dateTime`, `duration` as `xsd:string`, each with a `ValueTypeQualifier`. Properties and `ArrayOfAnyType` elements keep their own type.
+- A nil value is sent by omitting `Value`, for write-only items too.
+- A failing item carries quality `bad`; a successful `Write` without `ReturnValuesOnReply` reports none.
+- An item without a timestamp from the backend has none, instead of the year 1.
+- `ReqType` converts between numbers, booleans and strings, and from dates and times to strings and back. Integers round half to even; numbers become the shortest decimal string (`1.5`, not `1.5E0`). See `Value.ConvertTo`.
+- `Write` with `ReturnValuesOnReply` returns what a `Read` directly afterwards would.
+- A `Write` of quality or timestamp without a value is `E_NOTSUPPORTED`.
+- A request with `LocaleID=""` gets the invariant locale if the backend lists it, instead of the default one.
+- `RequestDeadline` is enforced while the backend works: unfinished items are `E_TIMEDOUT`.
+- For `Subscribe` and a polled refresh, `RequestDeadline` faults the request only if it had passed when the request was received. Items a `Subscribe` did not read in time are `E_TIMEDOUT`.
+
+#### Requests
+
+- Values from a client must be XML Schema literals, else that item is `E_BADTYPE` (out of range: `E_RANGE`) and is not written. Also accepted: `true`/`false` in any letter case, and `nan`, `inf`, `infinity` in any case (infinities with or without sign).
+- Request attributes must be literals too: `T`, `F`, padded enumeration values or a date alone as `RequestDeadline` are refused.
+- A blank numeric, boolean, time or enumeration attribute counts as missing. A blank `ItemPath` or `ReqType` overrides the one from the level above; a blank `LocaleID` asks for the invariant locale.
+- Types that XML Schema and OPC XML-DA do not define, and `ENTITY`, `ENTITIES`, `NOTATION`, `ID`, `IDREF`, `IDREFS`, are `E_BADTYPE`.
+- Refused as a whole: duplicate attributes, several root elements, repeated `Options` or `ItemList`, redefined `xml` or `xmlns` prefixes, character references to characters XML forbids.
+- Elements of a foreign namespace are skipped, never taken for the protocol's elements of the same name. So a foreign operation is `E_NOTSUPPORTED`, a foreign `ItemList` leaves no items, and a foreign `Value` is `E_BADTYPE`.
+- A written value that declares a namespace prefix which is no XML name is refused.
+- A SOAP 1.2 `MustUnderstand` fault names the header blocks in `NotUnderstood`.
+- The charset of `Content-Type` (ISO-8859-1, Windows-1252) now counts if the document declares no encoding.
+
+#### Subscriptions, Browse and HTTP
+
+- With `ReturnValuesOnReply="false"` the first polled refresh delivers every initial value.
+- A `SubscribeResponse` lists only items with a condition unless values were asked for. An item whose value the server did not get to is not an error; the value follows with the next refresh (meanwhile `badWaitingForInitialData`, if values were asked for).
+- `Subscribe` rejects with `E_BADTYPE` an item whose value can never be converted to its `ReqType`; if all items are rejected, no subscription is created.
+- An item with a revised sampling rate has `S_UNSUPPORTEDRATE` and is not reported as bad. The list's `RevisedSamplingRate` is that of the fastest item, or the requested list rate if longer.
+- `SubscriptionPingRate` is capped at `MaxSubscriptionPingRate` (24 h); the client is not told.
+- A value too large for any reply is `E_OUTOFMEMORY` for its item instead of a fault for the refresh. Values that do not fit together are spread over several refreshes; with `ReturnAllItems` those without room are `E_OUTOFMEMORY` until then.
+- A `HoldTime` in the year 1, which some libraries send for "not set", counts as past instead of being `E_INVALIDHOLDTIME`.
+- Items beyond what the server spends on checking the values of one reply are `E_OUTOFMEMORY` in `Read`, `Write` read-back, `Browse` and `GetProperties`.
+- Where the server has to say `S_UNSUPPORTEDRATE` (`Subscribe`) or `S_DATAQUEUEOVERFLOW` (refresh), it replaces a success code of the backend for that item.
+- A result code of the backend that a reply cannot carry (name impossible in XML, namespace not a URI) is sent as `E_FAIL` if it is an error and left out if it is a success code. The server logs it.
+- `Browse` and `GetProperties` find vendor properties by qualified name and accept standard names without a prefix.
+- Requests from another web origin get 403; OPC clients send no `Origin` and are not affected.
+- A request body that arrives too slowly gets 408.
 
 ### Fixed — data loss and correctness
 
-- **A success code no longer silences a subscribed item.** `applyUpdate`
-  treated every non-zero `ResultID` as "no value", including the `S_`
-  codes §2.6 defines as *non-critical exceptions whose value is useful*.
-  An item reporting a persistent `S_CLAMP` — an entirely ordinary clamped
-  analog value — delivered its condition once and then no value at all for
-  the lifetime of the subscription, while `Read` on the same item returned
-  the value correctly. `subscription/poll.go`, `subscription/refresh.go`.
-- **A constant `NaN` no longer reads as a change on every poll.**
-  `Value.Equal` compared floats with `==`, and IEEE-754 says `NaN != NaN`,
-  so a failed analog input produced an endless change storm: every
-  long-poll returned immediately, buffers filled, and `DataBufferOverflow`
-  was raised for a value that never changed. `xmlda/value.go`.
-- **`ReqType` narrowing to `xsd:float` no longer returns `INF` silently.**
-  A finite `double` beyond `±MaxFloat32` was handed back as `INF` with an
-  empty `ResultID` and the backend's quality, contradicting the documented
-  "explicit range checking". It now fails the coercion (`E_BADTYPE`).
-  `server/coerce.go`.
-- **A deadband now applies to array items** (§3.5.1) and is **rejected
-  outside 0–100 %** with `E_RANGE`. Arrays previously bypassed the deadband
-  entirely, and a value above 100 silenced the item without telling anyone.
-  `subscription/poll.go`, `server/subscribe.go`.
-- **One malformed item no longer costs the whole response.** A backend
-  sample whose `Value` was never constructed has no declared type and
-  failed the encode, which turned the entire operation into an opaque
-  `E_FAIL` — up to `MaxItemsPerRequest` items' data discarded over one.
-  `server/itemvalue.go`.
-- **A mistyped array element is now that item's `E_BADTYPE`**, not a
-  whole-request fault. The typed-array decoder gave up with the offending
-  child's start tag already consumed, misaligning the decoder all the way
-  up to `<ItemList>`. `xmlda/value.go`.
-- **`ValueTypeQualifier` now validates the literal it retypes.** A string
-  retyped as `xsd:duration` decoded cleanly, was written to the backend,
-  and only then failed to encode — collapsing the response after the write
-  had happened. `xmlda/itemvalue.go`.
+- Polled items are sampled at their own rate; many samples were skipped on a real clock.
+- Changes are kept when a refresh reply is not delivered. `DataBufferOverflow` and `S_DATAQUEUEOVERFLOW` report those that were dropped.
+- A failed or hung poll is reported on the items it read, instead of the last value staying `good`.
+- A constant `NaN` in an array is not a change.
+- `ReturnAllItems` returns current values and timestamps.
+- Changes made while a watch is being set up, and the order of late events, are preserved.
+- `ReqType` conversion no longer loses digits of large decimals.
+- A value the server cannot encode costs its item, not the whole response.
+- `time` and `date` keep their timezone; missing strings in `ArrayOfString` stay missing.
+- `Browse` never returns a continuation point that skips elements.
+- A value of a vendor's type is sent back as well-formed XML, with its namespaces.
 
 ### Fixed — concurrency and resource handling
 
-- **`Subscribe` racing `Shutdown` no longer risks a process panic.**
-  `startPush` took its `WaitGroup` slots outside the `m.mu`/`rootCtx` gate
-  `armTimer` established, which the race detector reports and
-  `sync.WaitGroup` can panic on. `subscription/push.go`, `manager.go`.
-- **The server-wide buffered-sample budget no longer leaks.** An update in
-  flight when a subscription was cancelled or reaped acquired budget slots
-  after they had been released; enough ordinary client churn eventually
-  degraded every buffering subscription server-wide to "latest value only".
-  `subscription/manager.go`, `poll.go`.
-- **A hanging backend no longer leaks goroutines per request.** The status
-  cache is held across the backend call by design; waiting on it with a
-  context cost one parked goroutine per waiter, and the count grew with the
-  request *rate*. The lock is now a cancellable channel released by the
-  fetch itself, so at most one goroutine is ever parked in a stuck call.
-  `server/handler.go`.
-- **A backend that ignores `ctx` no longer wedges the server.**
-  `RequestTimeout` was a request to stop, not a mechanism: four blocking
-  calls occupied four `MaxConcurrentRequests` slots permanently and their
-  clients got no answer at all. New `Config.BackendTimeout` bounds every
-  backend call for real. `server/itemvalue.go`, `server/config.go`.
-- **`Subscribe` rolls back when its response cannot be written**, instead
-  of leaving a live subscription whose handle the client never saw.
-  `server/subscribe.go`.
-- **Lock hold times reduced**: the server-wide item budget is a counter
-  rather than a scan of every subscription under the global write lock,
-  and the reaper tears a subscription down outside that lock.
-  `subscription/create.go`, `manager.go`, `reaper.go`.
+- Stuck backend calls made for subscriptions are limited, and one dead item no longer stalls healthy ones.
+- A backend that stopped answering is reported as unreachable.
+- A subscription whose handle the client never received is cancelled.
+- One cancelled handle no longer ends a refresh of several subscriptions.
 
 ### Fixed — protocol conformance
 
-- A `mustUnderstand` SOAP header block is answered with a `MustUnderstand`
-  fault (SOAP 1.1 §4.2.3) instead of being ignored — relevant wherever
-  authorization travels in a header.
-- An envelope with more than one `<Body>` is rejected (SOAP 1.1 §4).
-  `encoding/xml` kept the last, so an intermediary inspecting the first saw
-  a different operation than the server executed.
-- Requests in **UTF-16** (required by XML 1.0 §4.3.3) and **ISO-8859-1** /
-  **Windows-1252** are accepted instead of refused with a Go-internal
-  message.
-- A failing item now carries `<Quality QualityField="bad"/>`, as §2.6's own
-  example shows; omitting the element let the schema default read as
-  *good*.
-- `ReturnDiagnosticInfo="true"` always emits the element, blank if there is
-  nothing to say (§3.1.6).
-- `ReturnErrorText="false"` omits the `Errors` list entirely rather than
-  sending entries without the `Text` §3.1.9 says each one carries; the
-  codes remain on each item's `ResultID`.
-- `ReturnErrorText` defaults to **false** on `Browse` and `GetProperties`,
-  which is what their own schema declarations say (only `RequestOptions`
-  defaults to true).
-- `RItemList` is empty when `ReturnValuesOnReply="false"` and no item
-  reports a condition (§3.5.2).
-- Locale resolution falls back to the language subtag before the server
-  default (§2.4): `de-AT` now reaches a server offering `de` or `de-DE`.
-- An empty or absent `<ItemList>` is served as an empty success; both are
-  `minOccurs="0"` in the schema.
-- Schema-legal nilled array elements (`<anyType xsi:nil="true"/>`) are
-  accepted.
-- An unqualified QName in an attribute no longer emits `xmlns=""`, which
-  took its carrier element out of the OPC XML-DA namespace and made the
-  whole response schema-invalid.
-- `GetStatus` with a `LocaleID` runs its re-fetch through the same
-  normalization as every other path, so `ServerState` cannot go missing.
-- HTTP `405` carries an `Allow` header (RFC 9110 §15.5.6); a request whose
-  `Content-Type` names something other than XML/SOAP is refused with `415`.
+- A refresh naming invalid handles lists `E_NOSUBSCRIPTION` in `Errors`; its text is that of the specification.
+- A refresh with a hold time reports the server state at the time of the reply.
 
-- **A successful `Write` no longer reports `Quality="bad"`.** With
-  `ReturnValuesOnReply` at its default of false — the ordinary `Write` —
-  every returned item carried the explicit Bad quality that belongs on a
-  `Read` item which should have produced a value and could not,
-  contradicting the empty `ResultID` beside it. A failed item still
-  states Bad quality (§2.6 p.22). Found by driving the server with
-  NothinRandom/pyopcxmlda, which reads the first typed child of `<Items>`
-  as the item's data type and so reported every successful write as type
-  `opc:OPCQuality`.
+### Security and resource limits
 
-- **An empty optional `dateTime` attribute is treated as absent instead
-  of faulting the whole request.** `RequestDeadline=""`, `HoldTime=""` and
-  `Timestamp=""` are not schema-valid — `xs:dateTime` has no empty lexical
-  form — but clients that assemble requests from string templates emit
-  every attribute they know and leave the unset ones empty. Every
-  request-side `dateTime` attribute in this protocol is optional, so
-  "unset" is the only reading an empty one can have. pyopcxmlda sends
-  `RequestDeadline=""` on every `Subscribe` and `HoldTime=""` on every
-  `SubscriptionPolledRefresh`, so subscriptions were unreachable for it
-  entirely.
-
-- **A qualified fault code's namespace prefix is now bound on the
-  envelope as well as locally.** A fault code is a QName in element
-  content, and the binding was made only on the element carrying it, as
-  the specification's own example does (§2.6 p.21). A parser built on a
-  namespace-normalizing DOM resolves content QNames against the scope it
-  *entered* the element with, so that binding is invisible to it:
-  mlabs-haskell/opc-xml-da-client, which resolves every `xsi:type` this
-  server sends, answered faults with `Namespace not found: q0` and could
-  not read fault codes at all — and §2.5.1's error-handling flow turns on
-  telling `E_NOSUBSCRIPTION` from `E_BUSY` from `E_TIMEDOUT`. The local
-  binding is kept: this package's own fault decoder resolves
-  element-locally by design (OQ-13). Both name the same URI.
-
-- **`ValueTypeQualifier` may now stand in as a `<Value>`'s type when the
-  value declares none.** A deliberate tolerance rather than a reading of
-  the specification, which sides with the previous `E_BADTYPE` (§2.7.1
-  presents the qualifier as an accompaniment to an already-typed value;
-  §3.4 makes `Value` required). It only ever turns a rejected item into an
-  accepted one, cannot change how a conforming request decodes — an
-  explicit `xsi:type` still wins — and is restricted to qualifiers naming
-  an XSD scalar type this library can decode. What it buys: pyopcxmlda
-  spells the attribute `xsi:Type`, a different and meaningless attribute
-  in a case-sensitive language, so `ValueTypeQualifier` is the only type
-  its `Write` states and every write it issued came back `E_BADTYPE`.
-
-### Fixed — resource limits
-
-- **Element nesting is bounded** (`Config.MaxElementDepth`, default 64)
-  during the first tokenizer pass. A 4 MiB body of nested start tags cost
-  roughly 128 MiB of live heap and a second of CPU per request, before any
-  protocol limit applied.
-- **`GetProperties` bounds `PropertyNames`** and the product of items ×
-  names. A 215 KB request produced a 739 MB response, assembled in memory.
-- **Long polls have their own budget** (`Config.MaxConcurrentPolledRefresh`,
-  default ¾ of `MaxConcurrentRequests`). Sharing one semaphore let enough
-  concurrent long polls answer every other client with `E_BUSY` for
-  minutes.
-- A negative `Config.ContinuationPointTTL` means *no expiry*, as
-  documented; it previously expired every token immediately and broke
-  `Browse` pagination outright.
-
-### Performance
-
-- Namespace prefixes are declared once on the SOAP envelope instead of on
-  every element. A 1000-item `Read` response went from **530 KB to 203 KB**
-  (6004 `xmlns` declarations to 4).
-- The operation name is read off the pass that builds the prefix table,
-  removing a second full tokenization of every request.
-- Together with the above, a 1000-item `Read` went from **16.3 ms / 6.8 MB
-  / 54 300 allocations** to **5.5 ms / 4.7 MB / 41 300 allocations**.
+- New limits: `MaxIdentifierLength` (1024 bytes), `MaxResponseBytes` (32 MiB) and `MaxBufferedBytes` (all requests together: 256 MiB, more if one request needs it).
+- `BodyReadTimeout` and `ResponseWriteTimeout` (30 s each) bound what a slow client can occupy.
+- `Subscribe` and polls are bounded by `MinSamplingRate` and `MaxSubscriptionPingRate`.
+- `AllowedOrigins` and `AllowedHosts` control browser access and DNS rebinding.
+- The example server listens on loopback only.
+- Log entries about single items, unreadable texts and TLS handshakes are limited; a client cannot hide a certificate problem among them.
 
 ### Added
 
-- `Config.MaxElementDepth`, `Config.MaxConcurrentPolledRefresh`,
-  `Config.BackendTimeout`.
-- `Handler.Stats()` and `Handler.HealthHandler()` for liveness/readiness
-  probes — the SOAP endpoint answers every `GET` with 405, correctly, so a
-  probe had nowhere to point.
-- `telemetry.Metrics` gained `ObserveRequestLatency`, `IncDroppedSamples`
-  and `ObservePollLag`: server-side latency (only backend latency was
-  measured), the moment process data is discarded, and how far behind
-  schedule polling runs — the three an operator needs and none of which
-  existed.
-- `subscription.Manager.Count()`, `subscription.Config.WithDefaults()`,
-  `xmlda.NewDocumentLimited`, `xmlda.DeclareAncestorNamespaces`,
-  `xmlda.ResponseNamespaces`, `xmlda.Array.NumericFloat64s`,
-  `soap.Envelope.ExtraNamespaces`, `soap.MustUnderstandError`,
-  `soap.HeaderBlock`.
-- `backend.ChangeEvent.DiagnosticInfo`.
+- `server.Config`: `MaxIdentifierLength`, `MaxResponseBytes`, `MaxBufferedBytes`, `MinSamplingRate`, `MaxSubscriptionPingRate`, `AllowedOrigins`, `AllowedHosts`, `BodyReadTimeout`, `ResponseWriteTimeout`. `MaxItemsPerSubscription` above `MaxTotalSubscribedItems` is refused; its default is the smaller of 1000 and that.
+- `server.Server`: `TLSConfig`, `Middleware`, `Serve`, `Stats`, `HealthHandler`. With `TLSConfig`, `ReadHeaderTimeout` also bounds the TLS handshake.
+- `backend`: `LocaleFromContext`, `RequestedLocaleFromContext` (and `ContextWith…` for tests), `ChangeEvent.ResultID`, `Property.QName`, `RateRequest.Default`.
+- `xmlda`: `Value.ConvertTo` with `ConversionError`, `ErrNotConvertible` and `ErrValueOutOfRange`; `NoTimezone`; `CheckEncodable` on `Value` and `OPCQuality`; `ValidText`; `NewNullableStringArray` and `Array.NullableStrings`.
+- `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and filters, push, cancellation and modified results. **It writes to `Fixture.WritableItem`**, also a value of the wrong type, and restores it only as far as the backend allows: run it against a test instance, never a live plant.
+- `backendtest` waits at most 30 s for a backend call (longer for large reads), with no setting to change it. With large fixtures or slow devices, give `go test` a longer `-timeout`.
+- The example backend keeps an item's type and range on `Write`, understands DA name filters, and falls back to polling when a watcher lags.
 
-- **`xmlda.KindQuality`, `xmlda.NewQualityValue` and `Value.Quality`.**
-  `Value` modelled the XSD simple types and their arrays, which left one
-  gap: §3.1.10 p.40 declares standard item property 3 (`quality`) with
-  the data type `OPCQuality`, the one complex type this protocol puts in
-  a `<Value>` position. A backend could therefore serve every standard
-  property except that one, and an `OPCQuality` arriving from a peer
-  decoded as `KindUnknown` — round-trippable opaque bytes, not something
-  a client could inspect. Both directions now work; the real captured
-  fixture in `testdata/responses/getproperties_116.response.xml` contains
-  exactly this property and its assertion in `xmlda/getproperties_test.go`
-  changed from "opaque unknown" to a decoded good/none/0 quality.
+### Performance
 
-  `Kind` gained a variant, so a `switch` over it that used to be
-  exhaustive no longer is, and an `OPCQuality` that used to arrive as
-  `KindUnknown` now arrives as `KindQuality` — see *Changed — breaking*.
-
-- `xmlda.AccessRightsUnknown` / `AccessRightsReadable` /
-  `AccessRightsWritable` / `AccessRightsReadWritable` and
-  `xmlda.EUTypeNoEnum` / `EUTypeAnalog` / `EUTypeEnumerated`, the legal
-  values of standard properties 5 and 7. §3.1.10 p.40 does not merely
-  suggest these spellings — "one of the following valid values must be
-  used" — so leaving them as free strings invited backends to answer
-  `read-write` or `RW`, which a conforming client cannot interpret.
-
-- `soap.FaultCodePrefix`, the prefix a qualified fault code is written
-  with, named once rather than spelled `"q0"` in four places.
-
-### Changed — breaking
-
-- **`xmlda.Kind` gained `KindQuality`, and an `OPCQuality`-typed
-  `<Value>` no longer decodes as `KindUnknown`.** Code switching
-  exhaustively over `Kind`, or relying on a quality property value being
-  opaque bytes reachable through `Value.Raw`, has to handle the new
-  variant. `Value.Quality` is how that value is read now. See *Added*
-  for why the gap was worth closing.
-
-These are source-incompatible for anyone already building against the
-library. All of them are pre-`v1`.
-
-- `telemetry.Metrics` has three new methods. Implementations must add
-  them; embedding `telemetry.NoopMetrics()` is the cheapest way to stay
-  compatible with future additions.
-- `xmlda.ItemValue.DiagnosticInfo` is now `*string`. §3.1.6 makes the
-  element's *presence* the answer to `ReturnDiagnosticInfo`, and a `string`
-  could not distinguish "asked, nothing to say" from "not asked".
-- `xmlda.Array`'s typed accessors return a copy of the array's storage.
-  They previously handed out the internal slice, which made a `Value`
-  mutable through an accessor.
-- `xmlda.BrowseRequest.ReturnErrorTextOrDefault` and
-  `xmlda.GetPropertiesRequest.ReturnErrorTextOrDefault` now default to
-  `false` (their own schema default).
-- A subscription's context is derived from the `Subscribe` request's
-  context values (`context.WithoutCancel`) rather than from
-  `context.Background()`, so an identity placed in the request context by
-  middleware reaches poll-mode reads and `WatchItems`. Backends that
-  authorize per call now see the caller on every poll; previously they saw
-  one authorized call followed by anonymous ones forever.
-- `backend.ChangeEvent.Err`'s documented behavior was wrong and is now
-  described accurately: the engine reports the condition and keeps applying
-  later events for that item, rather than silencing it.
+- Comparing large arrays between polls copies nothing. One poll of 200 items holding the same stored 50,000-element `ArrayOfAnyType` went from several seconds and about 4 GB allocated to under a millisecond.
 
 ### Testing
 
-- **Independent clients now drive the server.** Both integration suites
-  used github.com/dernate/gopcxmlda, which is independently maintained but
-  shares an author with the server: what they prove is that the two agree
-  with each other. `test/dockerintegration/clients/` runs three containers
-  against the server on a shared Docker network, each printing one
-  assertion per line so a failure names what failed:
-
-  - `pyopcxmlda` — a **real OPC XML-DA client** (Python, MIT) that
-    hand-builds every request and parses every response with ElementTree.
-    44 checks.
-  - `haskell` — a **real OPC XML-DA client**
-    (mlabs-haskell/opc-xml-da-client, MIT) whose request construction and
-    response parser are hand-written from the specification. Its parser is
-    strict, it decodes into a typed sum type (so an `ArrayOfDouble` either
-    arrives as a vector of doubles or not at all), and it parses SOAP
-    faults in both shapes. 56 checks.
-  - `zeep` — a **generic SOAP/XSD stack, not an OPC client**, building its
-    proxy from `testdata/schema/opcxmlda.wsdl` — the specification's own
-    WSDL, transcribed alongside the XSD that was already there — and
-    validating every response against the schema strictly, which is
-    precisely where Go's `encoding/xml` is lenient. Counted separately
-    from the two above: that WSDL was transcribed in this repository, so
-    it is no independent opinion on OPC semantics.
-
-  The two real clients found the three protocol defects listed under
-  *Fixed — protocol conformance* above and prompted the
-  `ValueTypeQualifier` tolerance. Notably, both send a **SOAP 1.1 envelope
-  with `Content-Type: application/soap+xml`**, independently of each
-  other — a combination neither binding prescribes, and one a server
-  keying its reply version off the Content-Type would answer wrongly.
-
-  Writing it surfaced one thing worth knowing before building any
-  WSDL-generated client: `ItemValue`'s `<Value>` is declared with no type,
-  so the element's `xsi:type` IS the type, and a client passing a bare
-  language-level number sends no type at all and gets `E_BADTYPE` —
-  correctly. The value has to be typed explicitly.
-
-- **The plant-backend fixture now enforces one canonical data type per
-  item**, coercing a write to it or refusing it with `E_BADTYPE`. Storing
-  the written value verbatim had two quiet consequences: an item's data
-  type changed under it — an `int` written to the double `Speed` item made
-  it report `xsi:type="xsd:int"` from then on, contradicting its own
-  `dataType` property — and range checking stopped working, because the
-  clamp could only read a value that was already a double, so a write in
-  another numeric type bypassed the limit entirely. Every clamp assertion
-  in the suite happened to send a double, so nothing noticed.
-  `rawrequest_test.go` now covers all three directions (coerced, clamped,
-  refused).
-
-  It paid for itself immediately by rejecting an incoherent existing
-  test: `TestDockerServer_AllOperations/WriteThenReadBack` wrote an
-  `ArrayOfInt` into the scalar `Speed` item — because the reference
-  client's *scalar* writes hit a known client-side `xsi:type` mismatch,
-  the test used an array to get an observable write — and passed only
-  because the fixture stored it, turning a double item into an array item
-  for everything that ran afterwards. The fixture now has a writable
-  `ArrayOfInt` item (`Tank1/Setpoints`, deliberately one the simulator
-  does not tick, so a write is actually observable on read-back) and the
-  test targets that instead. Writable-array coverage is new; there was
-  none.
-
-  The soak test's write/read-back worker had the same shape and moved to
-  the same item. Worth noting what it had been measuring: it reported
-  hundreds of successful round trips per window while writing an array
-  into a scalar item, so the "value read back matches the value written"
-  invariant held on a value the item should never have accepted.
-
-- **CI actions moved off the deprecated node20 runtime**:
-  `actions/checkout` v4 → v5, `actions/setup-go` v5 → v6,
-  `golangci/golangci-lint-action` v8 → v9. Each is the lowest major that
-  runs on node24, deliberately rather than the newest available: newer
-  majors carry changes this workflow does not need (checkout v6 moves
-  credential persistence to a separate file and v7 blocks fork-PR
-  checkout for `pull_request_target`/`workflow_run`, triggers this
-  workflow does not use; setup-go v7 migrates to ESM), and none of it is
-  worth adopting untested on a pipeline that gates every push. Each
-  action's `action.yml` was checked at the pinned tag first: the inputs
-  used here still exist and all three now declare `runs.using: node24`.
-
-- **Test-only fixes from the first CI run of this series**, which had
-  never reached CI before being pushed: an `errorlint` violation (a bare
-  type assertion on an error in `soap/version_test.go`, now `errors.As`,
-  which is the exact class of defect that linter was enabled for) and a
-  dead embedded field in `backend/backendtest/backendtest_test.go`. The
-  three root-module CI jobs also pass `cache: false` to `setup-go`: the
-  library depends on nothing outside the standard library, so there is no
-  `go.sum` to key a cache on, and the default logged "Restore cache
-  failed: Dependencies file is not found" — which reads like a broken
-  workflow rather than the property it is.
-
-- Coverage raised from 81.1% to 84.6% per package (87.0% counted across
-  packages), concentrated on code that had none rather than on the number:
-  the backend error-mapping contract that both the server and the
-  subscription engine depend on (0% → 100%), the SOAP 1.2 fault shape and
-  version mapping, the new health endpoint, the buffered-sample budget's
-  exhaustion path, `clock.Real`, and the `Server` convenience wrapper's
-  Start/Shutdown round trip.
+- Foreign clients drive the server in Docker: pyopcxmlda 0.1.3 (with two parser expressions relaxed, without which it cannot read this server's `Browse` replies and `quality` properties), the Haskell client [olafklinke/opc-xml-da-client](https://github.com/olafklinke/opc-xml-da-client) (commit `8a49b61`, SOAP 1.2) and zeep 4.3.1, which is a generic SOAP stack. The only Go client tested is gopcxmlda v1.4.0. No .NET client is tested.
+- Every reply the Go tests produce (not those of the Docker suite) is validated with `xmllint` (`go run ./internal/schemacheck`).
+- Fuzz targets cover request parsing, value codecs, namespaces, literals, faults and the HTTP handler.
+- A separate module builds a server from the public packages alone.
+- CI runs Go 1.26.x and 1.27.x, `govulncheck` and a `go mod tidy` check. The minimum Go version is 1.26.0.
 
 ### Documentation
 
-- `docs/getting-started.md`'s graceful-shutdown example called
-  `log.Fatal(srv.Start())` in a goroutine, which exits with status 1 at
-  exactly the moment `Shutdown` starts working.
-- The traceability matrix's coverage summary said 68 requirements with a
-  distribution summing to 65; the table holds 75 rows.
-- `docs/limitations.md` said every response is schema-validated in CI. It
-  is nine frozen golden documents.
-- The test count in the README is stated exactly rather than rounded up.
+- The package documentation of `backend` states who may modify what; that of `backendtest` lists what the suite cannot detect.
+- `testdata/schema/README.md` states the origin and terms of the schema files.
