@@ -27,6 +27,7 @@ type dev struct {
 	scan   time.Duration // push: compares the values this often
 	els    []backend.BrowseElement
 	anyTyp bool
+	queued chan struct{} // closed once the last write that is on its way is in
 }
 
 func newDev() *dev {
@@ -76,6 +77,23 @@ func (d *dev) set(v xmlda.Value) {
 	d.v, d.q, d.ts = v, xmlda.NewGoodQuality(), time.Now()
 	d.mu.Unlock()
 }
+
+// later puts v into the device after apply, after the writes before it.
+func (d *dev) later(v xmlda.Value) {
+	d.mu.Lock()
+	before, done := d.queued, make(chan struct{})
+	d.queued = done
+	d.mu.Unlock()
+	go func() {
+		defer close(done)
+		time.Sleep(d.apply)
+		if before != nil {
+			<-before
+		}
+		d.set(v)
+	}()
+}
+
 func (d *dev) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
 	if err := d.wait(ctx); err != nil {
 		return nil, err
@@ -112,7 +130,7 @@ func (d *dev) Write(ctx context.Context, items []backend.WriteRequestItem) ([]ba
 			}
 		}
 		if d.apply > 0 {
-			time.AfterFunc(d.apply, func() { d.set(v) })
+			d.later(v)
 		} else {
 			d.set(v)
 		}

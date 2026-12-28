@@ -32,13 +32,31 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 	return func() {
 		t.Helper()
 		var now backend.ItemSample
-		same := func() bool {
-			var ok bool
-			now, ok = readOne(f, ref)
-			return ok && now.Value.Equal(had.Value) && now.Quality.QualityField() == had.Quality.QualityField()
+		// settles reports whether the item reads as ok says for half of
+		// applyWait without a break: a device may apply a write late, and
+		// until then the item still has what it had before.
+		settles := func(ok func(backend.ItemSample) bool) bool {
+			t.Helper()
+			var since time.Time
+			for end := time.Now().Add(2 * applyWait); ; time.Sleep(applyWait / 100) {
+				var readable bool
+				now, readable = readOne(f, ref)
+				switch {
+				case !readable || !ok(now):
+					since = time.Time{}
+					if time.Now().After(end) {
+						return false
+					}
+				case since.IsZero():
+					since = time.Now()
+				case time.Since(since) >= applyWait/2:
+					return true
+				}
+			}
 		}
-		if same() {
-			return
+		value := func(s backend.ItemSample) bool { return s.Value.Equal(had.Value) }
+		both := func(s backend.ItemSample) bool {
+			return value(s) && s.Quality.QualityField() == had.Quality.QualityField()
 		}
 		var refused string
 		write := func(item backend.WriteRequestItem) {
@@ -53,18 +71,18 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 				refused = ""
 			}
 		}
+		// Written back without looking first: a write that is still on its way
+		// would not be seen.
 		write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
-		if !same() && now.Quality.QualityField() != had.Quality.QualityField() {
+		restored := settles(value)
+		if restored && !both(now) {
 			// A backend that cannot write a quality refuses this as a whole.
 			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: &had.Timestamp})
-		}
-		// A device may take a moment.
-		for end := time.Now().Add(applyWait); !same() && time.Now().Before(end); {
-			time.Sleep(applyWait / 100)
+			settles(both)
 		}
 		switch {
-		case same() || moves:
-		case now.Value.IsValid() && now.Value.Equal(had.Value):
+		case moves || restored && both(now):
+		case restored:
 			t.Logf("NOTE: Fixture.WritableItem has its value again, but the quality %q instead of %q",
 				now.Quality.QualityField(), had.Quality.QualityField())
 		default:

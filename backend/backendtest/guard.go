@@ -4,21 +4,41 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
-	"sync"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 )
 
+// runState is what the checks of one Run share.
+type runState struct {
+	// hung holds the names of the methods that did not return: they are not
+	// given the whole of callWait again, or all checks together would outlast
+	// go test.
+	hung map[string]bool
+	// abandoned are the items of the Writes that did not return, each with
+	// the value that may still arrive there.
+	abandoned []string
+}
+
+// abandon notes that a Write of items did not return, and says what follows.
+func (r *runState) abandon(t *testing.T, items []backend.WriteRequestItem) {
+	t.Helper()
+	for _, it := range items {
+		what := fmt.Sprintf("%+v to %s", it.Ref, show(it.Value))
+		if !slices.Contains(r.abandoned, what) {
+			r.abandoned = append(r.abandoned, what)
+		}
+		t.Errorf("The Write that did not return may still change %s. Check the item, and set it back by hand.", what)
+	}
+}
+
 // guard bounds the calls of one check into the backend: a backend that does
 // not return must fail the check that called it, and not keep go test waiting.
 type guard struct {
-	t *testing.T
-	// hung holds the names of the methods that did not return, in any check
-	// of this Run: they are not given the whole of callWait again, or all
-	// checks together would outlast go test.
-	hung *sync.Map
+	t     *testing.T
+	state *runState
 	// wrote, if set, is called before every Write.
 	wrote func()
 }
@@ -29,7 +49,7 @@ type guard struct {
 // With keep, it otherwise stays until the check ends, as that of a watch must.
 //
 // It must be called from the goroutine of the check.
-func within[R any](g *guard, ctx context.Context, method string, keep bool, call func(context.Context) (R, error)) (R, error) {
+func within[R any](g *guard, ctx context.Context, method string, keep bool, call func(context.Context) (R, error), abandoned ...func()) (R, error) {
 	g.t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	if keep {
@@ -38,7 +58,7 @@ func within[R any](g *guard, ctx context.Context, method string, keep bool, call
 		defer cancel()
 	}
 	limit := callWait
-	if _, ok := g.hung.Load(method); ok {
+	if g.state.hung[method] {
 		limit = laterWait
 	}
 	type outcome struct {
@@ -70,8 +90,11 @@ func within[R any](g *guard, ctx context.Context, method string, keep bool, call
 		return o.result, o.err
 	case <-timer.C:
 		cancel()
-		g.hung.Store(method, true)
+		g.state.hung[method] = true
 		g.t.Errorf("%s did not return within %v. The check ends here, and the goroutine of the call is left behind.", method, limit)
+		for _, note := range abandoned {
+			note()
+		}
 		g.t.FailNow()
 		panic("unreachable")
 	}
@@ -179,6 +202,9 @@ func (w guardedWriter) Write(ctx context.Context, items []backend.WriteRequestIt
 	}
 	return within(w.g, ctx, "Write", false, func(ctx context.Context) ([]backend.Result[backend.WriteOutcome], error) {
 		return w.b.Write(ctx, items)
+	}, func() {
+		w.g.t.Helper()
+		w.g.state.abandon(w.g.t, items)
 	})
 }
 

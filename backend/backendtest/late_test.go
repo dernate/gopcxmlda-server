@@ -1,0 +1,77 @@
+package backendtest
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// childCase names what a test does in a process of its own, to see its log.
+const childCase = "BACKENDTEST_CASE"
+
+// output runs the test again in a process of its own, with childCase set to
+// what, and returns what it logs.
+func output(t *testing.T, what string) string {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	cmd.Env = append(os.Environ(), childCase+"="+what)
+	out, _ := cmd.CombinedOutput()
+	return string(out)
+}
+
+// TestSuite_RestoresALateWrite: a device that applies writes some time after
+// it accepted them still has the old value when the check ends.
+func TestSuite_RestoresALateWrite(t *testing.T) {
+	shortWaits(t)
+	applyWait = time.Second
+	d := newDev()
+	d.apply = 150 * time.Millisecond
+	accepts(t, "writes applied late", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), false) })
+	time.Sleep(4 * d.apply)
+	if s, _ := d.get("w"); !s.Value.Equal(xmlda.NewFloat64(3)) {
+		t.Errorf("after the suite the item is %s, it was 3", show(s.Value))
+	}
+}
+
+// slowOnce is a device whose first Write takes longer than the suite waits,
+// ignores its context and is then done.
+type slowOnce struct {
+	*dev
+	writes *atomic.Int64
+}
+
+func (s slowOnce) Write(_ context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	if s.writes.Add(1) == 1 {
+		time.Sleep(3 * callWait / 2)
+	}
+	return s.dev.Write(context.Background(), items)
+}
+
+func TestSuite_SaysThatAnAbandonedWriteMayStillArrive(t *testing.T) {
+	if _, ok := os.LookupEnv(childCase); ok {
+		shortWaits(t)
+		d, writes := newDev(), &atomic.Int64{}
+		Run(t, func(*testing.T) Fixture {
+			f := d.fix(xmlda.NewFloat64(2.5), false)
+			f.Backend.Writer = slowOnce{d, writes}
+			return f
+		})
+		return
+	}
+	out := output(t, "slow write")
+	for _, want := range []string{
+		`may still change {ItemPath: ItemName:w} to "2.5"`,
+		"WARNING: a Write did not return",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log does not say %q", want)
+		}
+	}
+}

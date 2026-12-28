@@ -337,9 +337,12 @@ func testCallsReturnWhenContextIsDone(t *testing.T, f Fixture) {
 	returns("GetStatus", func() { _, _ = f.Backend.Status.GetStatus(ctx) })
 	returns("Read", func() { _, _ = f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}}) })
 	if f.Backend.Writer != nil && f.WritableItem != (backend.ItemRef{}) && f.WriteValue.IsValid() {
-		returns("Write", func() {
+		if !callReturns(t, "Write", func() {
 			_, _ = f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
-		})
+		}) {
+			t.Errorf("The Write that did not return may still change %+v to %s. Check the item, and set it back by hand.",
+				f.WritableItem, show(f.WriteValue))
+		}
 	}
 	if f.Backend.Browser != nil {
 		returns("Browse", func() {

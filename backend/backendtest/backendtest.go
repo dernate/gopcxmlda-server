@@ -87,7 +87,7 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,7 +131,7 @@ type Fixture struct {
 // build a fresh one each time.
 func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	t.Helper()
-	hung := &sync.Map{}
+	state := &runState{hung: map[string]bool{}}
 	for _, tc := range []struct {
 		name string
 		fn   func(*testing.T, Fixture)
@@ -172,7 +172,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			g := &guard{t: t, hung: hung}
+			g := &guard{t: t, state: state}
 			if cleanup := f.Cleanup; cleanup != nil {
 				t.Cleanup(func() {
 					t.Helper()
@@ -209,6 +209,10 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 			}
 			tc.fn(t, f)
 		})
+	}
+	if len(state.abandoned) > 0 {
+		t.Errorf("WARNING: a Write did not return, and the suite cannot know what became of it. It may have changed, "+
+			"or may still change: %s. Check the item, and set it back by hand.", strings.Join(state.abandoned, "; "))
 	}
 }
 
