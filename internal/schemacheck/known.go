@@ -48,6 +48,15 @@ var known = []finding{
 		},
 	},
 	{
+		// The test measures the work for years of 65536 digits, and a refresh has as
+		// many of them as fit. xmllint cuts its message off before it says more.
+		name: "year of many digits",
+		reason: "A gYear may have more than four digits (XML Schema Part 2, 3.2.11), without a limit. " +
+			"xmllint supports only a few.",
+		message: regexp.MustCompile(`: Element '\{http://opcfoundation\.org/webservices/XMLDA/1\.0/\}Value': '9{1000}9+$`),
+		tests:   []string{"server.TestValueCost_PolledRefresh"},
+	},
+	{
 		// KNOWN DEFECT, to be fixed, see hardening list. The test has a backend
 		// that puts "bad\x01" in every text. The schema does not object to the
 		// reply; xmllint's parser does.
