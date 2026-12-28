@@ -269,3 +269,18 @@ func TestSuite_AcceptsOneContinuationPointForAllPages(t *testing.T) {
 		return f
 	})
 }
+
+// TestSuite_WaitsForALateWriteBeforeRestoring of a backend that sends a value
+// to its device only if it is not there yet, and the device takes it late:
+// written back at once, the old value would be swallowed.
+func TestSuite_WaitsForALateWriteBeforeRestoring(t *testing.T) {
+	shortWaits(t)
+	applyWait = 400 * time.Millisecond
+	d := newDev()
+	d.apply, d.onChange = 300*time.Millisecond, true
+	accepts(t, "writes on change, applied late", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), false) })
+	time.Sleep(3 * d.apply)
+	if s, _ := d.get("w"); !s.Value.Equal(xmlda.NewFloat64(3)) {
+		t.Errorf("after the suite the item is %s, it was 3", show(s.Value))
+	}
+}

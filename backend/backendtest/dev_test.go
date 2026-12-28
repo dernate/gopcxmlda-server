@@ -27,7 +27,9 @@ type dev struct {
 	scan   time.Duration // push: compares the values this often
 	els    []backend.BrowseElement
 	anyTyp bool
-	queued chan struct{} // closed once the last write that is on its way is in
+	// onChange: a value that the device shows already is not sent to it.
+	onChange bool
+	queued   chan struct{} // closed once the last write that is on its way is in
 }
 
 func newDev() *dev {
@@ -129,7 +131,7 @@ func (d *dev) Write(ctx context.Context, items []backend.WriteRequestItem) ([]ba
 				continue
 			}
 		}
-		if d.apply > 0 {
+		if d.apply > 0 && !(d.onChange && v.Equal(old)) {
 			d.later(v)
 		} else {
 			d.set(v)

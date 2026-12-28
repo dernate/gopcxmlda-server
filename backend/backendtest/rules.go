@@ -370,13 +370,19 @@ func checkCallsReturn(t *testing.T, f Fixture, state *runState) {
 	returns("GetStatus", func() { _, _ = f.Backend.Status.GetStatus(ctx) })
 	returns("Read", func() { _, _ = f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}}) })
 	if f.Backend.Writer != nil && f.WritableItem != (backend.ItemRef{}) && f.WriteValue.IsValid() {
+		items := []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}}
+		var accepted bool
 		if _, hung := state.hung["Write"]; hung {
 			returns("Write", nil)
 		} else if !callReturns(t, "Write", func() {
-			_, _ = f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
+			got, err := f.Backend.Writer.Write(ctx, items)
+			accepted = err == nil && len(got) == 1 && !got[0].ResultID.IsError()
 		}) {
 			t.Errorf("The Write that did not return may still change %+v to %s. Check the item, and set it back by hand.",
 				f.WritableItem, show(f.WriteValue))
+		} else if accepted {
+			// Restoring has to know of a write that may still be on its way.
+			state.acceptedRaw = items
 		}
 	}
 	if f.Backend.Browser != nil {

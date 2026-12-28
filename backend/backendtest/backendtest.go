@@ -204,19 +204,20 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 			guarded.Backend = g.backend(f.Backend)
 			// What the check writes to is read before its first Write, and put
 			// back after it: registered after Fixture.Cleanup, so run before.
-			var restore func()
+			var restore func([]backend.WriteRequestItem)
 			remember := func() {
 				if restore == nil {
-					restore = func() {} // for the Writes of restoreAfter's own
+					restore = func([]backend.WriteRequestItem) {} // for the Writes of restoreAfter's own
 					restore = restoreAfter(t, guarded)
 				}
 			}
 			g.wrote = remember
+			state.acceptedRaw = nil
 			t.Cleanup(func() {
 				t.Helper()
 				if restore != nil {
 					g.restoring = true
-					restore()
+					restore(slices.Concat(g.accepted, state.acceptedRaw))
 				}
 			})
 			// The one check that writes past the guard.

@@ -21,6 +21,9 @@ type runState struct {
 	// abandoned are the items of the Writes that did not return, each with
 	// the value that may still arrive there.
 	abandoned []string
+	// acceptedRaw are those of the running check's accepted Writes that were
+	// not made through a guard.
+	acceptedRaw []backend.WriteRequestItem
 }
 
 // abandon notes that a Write of items did not return, and says what follows.
@@ -42,6 +45,8 @@ type guard struct {
 	state *runState
 	// wrote, if set, is called before every Write.
 	wrote func()
+	// accepted are the items of the check's Writes that reported success.
+	accepted []backend.WriteRequestItem
 	// restoring says that what the check wrote is being put back, which is
 	// tried with every method.
 	restoring bool
@@ -206,12 +211,18 @@ func (w guardedWriter) Write(ctx context.Context, items []backend.WriteRequestIt
 	if _, hung := w.g.state.hung["Write"]; !hung && w.g.wrote != nil {
 		w.g.wrote()
 	}
-	return within(w.g, ctx, "Write", false, func(ctx context.Context) ([]backend.Result[backend.WriteOutcome], error) {
+	got, err := within(w.g, ctx, "Write", false, func(ctx context.Context) ([]backend.Result[backend.WriteOutcome], error) {
 		return w.b.Write(ctx, items)
 	}, func() {
 		w.g.t.Helper()
 		w.g.state.abandon(w.g.t, items)
 	})
+	for i, r := range got {
+		if err == nil && i < len(items) && !r.ResultID.IsError() {
+			w.g.accepted = append(w.g.accepted, items[i])
+		}
+	}
+	return got, err
 }
 
 type guardedBrowser struct {

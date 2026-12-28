@@ -3,6 +3,7 @@ package backendtest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,15 +14,15 @@ import (
 // restoreAfter reads Fixture.WritableItem before a check writes to it, and
 // returns what puts it back, which is to be done whether the check passes or
 // fails, and looks by reading that it worked.
-func restoreAfter(t *testing.T, f Fixture) (restore func()) {
+func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.WriteRequestItem)) {
 	t.Helper()
 	ref := f.WritableItem
 	if f.Backend.Writer == nil || f.Backend.Reader == nil || ref == (backend.ItemRef{}) || !f.WriteValue.IsValid() {
-		return func() {}
+		return func([]backend.WriteRequestItem) {}
 	}
 	had, ok := readOne(f, ref)
 	if !ok || had.Value.IsNil() {
-		return func() {
+		return func([]backend.WriteRequestItem) {
 			t.Helper()
 			t.Log("NOTE: Fixture.WritableItem had no value that could be read before the Write, so it is NOT restored")
 		}
@@ -29,7 +30,7 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 	// A value that moves by itself cannot be verified.
 	again, ok := readOne(f, ref)
 	moves := ok && !again.Value.Equal(had.Value)
-	return func() {
+	return func(accepted []backend.WriteRequestItem) {
 		t.Helper()
 		done := false
 		// Also if a call does not return, which ends this.
@@ -82,10 +83,28 @@ func restoreAfter(t *testing.T, f Fixture) (restore func()) {
 				refused = ""
 			}
 		}
-		// Written back without looking first: a write that is still on its way
-		// would not be seen.
+		// A device may apply a write late. If something else than the item had
+		// was accepted and is not there yet, it is waited for, so that it
+		// cannot arrive after what is written back.
+		onItsWay := slices.ContainsFunc(accepted, func(w backend.WriteRequestItem) bool {
+			v, err := w.Value.ConvertTo(had.Value.Type())
+			return w.Ref == ref && !(err == nil && v.Equal(had.Value))
+		})
+		for end := time.Now().Add(2 * applyWait); onItsWay && time.Now().Before(end); time.Sleep(applyWait / 100) {
+			s, readable := readOne(f, ref)
+			onItsWay = readable && value(s)
+		}
+		// Written back whether the item looks changed or not.
 		write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
-		restored := settles(value)
+		var restored bool
+		if refused == "" {
+			restored = settles(value)
+		} else {
+			// Nothing to wait for.
+			var readable bool
+			now, readable = readOne(f, ref)
+			restored = readable && value(now)
+		}
 		if restored && !both(now) {
 			// A backend that cannot write a quality refuses this as a whole.
 			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: &had.Timestamp})
