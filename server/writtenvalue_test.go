@@ -278,3 +278,55 @@ func TestWrite_LongLiteralIsNotSentBack(t *testing.T) {
 		}
 	}
 }
+
+// TestWrite_ReferenceToNoCharacter: a reference to what is no character of XML
+// (XML 1.0 §4.1, "Legal Character") makes the document one that is not
+// well-formed, so the reply is a fault and nothing is written, not the good
+// value next to it either. encoding/xml reads one to a surrogate as U+FFFD.
+func TestWrite_ReferenceToNoCharacter(t *testing.T) {
+	write := func(items string) (raw string, written []string) {
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+			Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+				for _, it := range items {
+					written = append(written, it.Ref.ItemName)
+				}
+				return make(writeResults, len(items)), nil
+			})}, Config{}, nil)
+		return readBody(t, postSOAP(t, h, strings.Replace(writeBody("false", "", items), "<Write ", `<Write xmlns:opc="`+xmlda.Namespace+`" `, 1))), written
+	}
+	item := func(value string) string { return `<Items ItemName="A">` + value + `</Items>` }
+	good := `<Items ItemName="B">` + intValue + `</Items>`
+	for _, ref := range []string{"&#xD800;", "&#xdfff;", "&#55296;", "&#x0000D800;", "&#xD83D;&#xDE00;", "&#0;", "&#xFFFE;", "&#x1F;", "&#x110000;"} {
+		for name, items := range map[string]string{
+			"string":           item(typed("string", "a"+ref+"b")),
+			"after CDATA":      item(typed("string", "<![CDATA[a]]>"+ref)),
+			"token":            item(typed("token", ref)),
+			"array":            item(typed("opc:ArrayOfString", "<string>"+ref+"</string>")),
+			"any":              item(typed("opc:ArrayOfAnyType", `<anyType xsi:type="xsd:string">`+ref+"</anyType>")),
+			"vendor's type":    item(typed("opc:Struct", `<a b="`+ref+`"/>`)),
+			"name of the item": `<Items ItemName="A` + ref + `">` + intValue + `</Items>`,
+		} {
+			raw, written := write(items + good)
+			if !strings.Contains(raw, "Fault>") || !strings.Contains(raw, "malformed request") || len(written) != 0 {
+				t.Errorf("%s with %s: wrote %q, the reply is %.400s", name, ref, written, raw)
+			}
+		}
+	}
+	// None of these is such a reference.
+	for content, want := range map[string]string{
+		"&#xFFFD;":                   "\uFFFD",
+		"\uFFFD":                     "\uFFFD",
+		"\uFFFD&#xD7FF;":             "\uFFFD\uD7FF",
+		"&#x1F600;&#xE000;":          "\U0001F600\uE000",
+		"<![CDATA[&#xD800;\uFFFD]]>": "&#xD800;\uFFFD",
+		"\uFFFD&amp;#xD800;":         "\uFFFD&#xD800;",
+		"\uFFFD<!--&#xD800;-->":      "\uFFFD",
+	} {
+		codes, got := writeValues(t, typed("string", content))
+		if codes[0] != "" || got[0] == nil {
+			t.Errorf("%q: refused with %q", content, codes[0])
+		} else if s, err := got[0].String(); err != nil || s != want {
+			t.Errorf("%q: the backend got %q (%v), want %q", content, s, err, want)
+		}
+	}
+}

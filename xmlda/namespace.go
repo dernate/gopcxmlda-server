@@ -185,6 +185,43 @@ type documentHead struct {
 	localeIDSet bool
 }
 
+// checkReferences returns an error if source, from which d has just read tok,
+// has a reference to a surrogate, such as &#xD800;. A document with one is not
+// well-formed (XML 1.0 §4.1, "Legal Character"). encoding/xml says so for all
+// others that are no character, but reads these as U+FFFD, and a client's
+// value would be another one without anybody being told.
+func checkReferences(d *xml.Decoder, tok xml.Token, source []byte) error {
+	const read = "\uFFFD" // what encoding/xml makes of it
+	switch t := tok.(type) {
+	case xml.CharData:
+		if !bytes.Contains(t, []byte(read)) || bytes.HasPrefix(source, []byte("<![CDATA[")) {
+			return nil
+		}
+	case xml.StartElement:
+		if !slices.ContainsFunc(t.Attr, func(a xml.Attr) bool { return strings.Contains(a.Value, read) }) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	for {
+		_, after, ok := bytes.Cut(source, []byte("&#"))
+		if !ok {
+			return nil
+		}
+		number, rest, _ := bytes.Cut(after, []byte(";"))
+		digits, base := string(number), 10
+		if hex, ok := strings.CutPrefix(digits, "x"); ok {
+			digits, base = hex, 16
+		}
+		if n, err := strconv.ParseUint(digits, base, 32); err == nil && 0xD800 <= n && n <= 0xDFFF {
+			line, _ := d.InputPos()
+			return &xml.SyntaxError{Msg: fmt.Sprintf("illegal character code %U", n), Line: line}
+		}
+		source = rest
+	}
+}
+
 // buildPrefixTable scans raw for every namespace declaration
 // (xmlns="uri", the default namespace, and xmlns:prefix="uri") and records
 // it with its scope. It also returns the document's head, also with an
@@ -225,9 +262,13 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 		if tooLong != nil && head.op.Local != "" {
 			return nil, head, tooLong
 		}
+		start := d.InputOffset()
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if err == nil {
+			err = checkReferences(d, tok, raw[start:d.InputOffset()])
 		}
 		if err != nil {
 			return nil, head, fmt.Errorf("xmlda: scanning namespace declarations: %w", err)
