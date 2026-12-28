@@ -203,6 +203,8 @@ func TestImpossibleCode_IsReplaced(t *testing.T) {
 			// Whether an item was written is what the client has to know.
 			if got := itemByHandle(t, write.Body.Content.RItemList.Items, "bad"); got.ResultID != wantCode || deref(got.DiagnosticInfo) == "" {
 				t.Errorf("Write: %+v, want the code %v and the reason", got, wantCode)
+			} else if success != strings.Contains(*got.DiagnosticInfo, "the item was written") {
+				t.Errorf("Write: %q, want it to say whether the item was written", *got.DiagnosticInfo)
 			}
 			for _, field := range []string{"item ResultID", "property ResultID"} {
 				if lines := strings.Join(log.Lines(), "\n"); !strings.Contains(lines, "field "+field+" ") {
