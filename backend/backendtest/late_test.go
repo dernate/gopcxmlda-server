@@ -208,8 +208,14 @@ func TestSuite_NamesTheOneCallThatDidNotReturn(t *testing.T) {
 	if n := strings.Count(out, "Read did not return within 1s. The check ends here"); n != 1 {
 		t.Errorf("%d calls of Read are said not to have returned, want one", n)
 	}
+	// The log of one check that needs Read: it has to fail, and say why.
+	_, check, _ := strings.Cut(out, "=== RUN   TestSuite_NamesTheOneCallThatDidNotReturn/ReadResultShape\n")
+	check, _, _ = strings.Cut(check, "=== RUN")
+	if !strings.Contains(check, "not checked: Read did not return within 1s in LocalesAreAccepted") {
+		t.Errorf("ReadResultShape does not say why it checks nothing: %q", check)
+	}
 	for _, want := range []string{
-		"not checked: Read did not return within 1s in LocalesAreAccepted",
+		"--- FAIL: TestSuite_NamesTheOneCallThatDidNotReturn/ReadResultShape",
 		"--- PASS: TestSuite_NamesTheOneCallThatDidNotReturn/GetPropertiesResultShape",
 	} {
 		if !strings.Contains(out, want) {
@@ -367,5 +373,66 @@ func TestSuite_NotesALateWrite(t *testing.T) {
 	out := output(t, "late")
 	if strings.Contains(out, "choose another") || !strings.Contains(out, "applies a write late") {
 		t.Errorf("the NOTE about a write that has not arrived:\n%s", out)
+	}
+}
+
+// stuckRestoring is a device whose Write of the value it had does not return.
+type stuckRestoring struct {
+	*dev
+	block chan struct{}
+}
+
+func (s stuckRestoring) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	if items[0].Value.Equal(xmlda.NewFloat64(3)) {
+		<-s.block
+	}
+	return s.dev.Write(ctx, items)
+}
+
+func TestSuite_SaysThatItCouldNotRestore(t *testing.T) {
+	if _, ok := os.LookupEnv(childCase); ok {
+		shortWaits(t)
+		d, block := newDev(), make(chan struct{})
+		Run(t, func(*testing.T) Fixture {
+			f := d.fix(xmlda.NewFloat64(2.5), false)
+			f.Backend.Writer = stuckRestoring{d, block}
+			return f
+		})
+		return
+	}
+	if out := output(t, "stuck restoring"); !strings.Contains(out, "was NOT restored") {
+		t.Error("the log does not say that the item was not restored")
+	}
+}
+
+// TestSuite_KnowsOfAWriteWithADoneContext: a backend may do it all the same,
+// and late, which the restoring has to know.
+func TestSuite_KnowsOfAWriteWithADoneContext(t *testing.T) {
+	state := &runState{hung: map[string]string{}}
+	f := newLab("").fixture()
+	if runCapturing(t, "done", testCallsReturnWhenContextIsDone(state), f) {
+		t.Fatal("the check failed for a correct backend")
+	}
+	if len(state.acceptedRaw) != 1 || state.acceptedRaw[0].Ref != f.WritableItem {
+		t.Errorf("the accepted Writes are %+v, want the one of %+v", state.acceptedRaw, f.WritableItem)
+	}
+}
+
+// TestSuite_CatchesAnItemThatOnlyBrieflyHasItsValueAgain: restored is what
+// stays.
+func TestSuite_CatchesAnItemThatOnlyBrieflyHasItsValueAgain(t *testing.T) {
+	shortWaits(t)
+	applyWait = 400 * time.Millisecond
+	d := newDev()
+	d.write = func(_, v xmlda.Value) (xmlda.Value, xmlda.ErrorCode, bool) {
+		if v.Equal(xmlda.NewFloat64(3)) {
+			time.AfterFunc(applyWait/10, func() { d.set(xmlda.NewFloat64(99)) })
+		}
+		return v, xmlda.ErrorCode{}, false
+	}
+	// The restoring alone, so that no later check can be the one that notices.
+	if !runCapturing(t, "restore", func(t *testing.T, f Fixture) { restoreAfter(t, f)(nil) },
+		d.fix(xmlda.NewFloat64(2.5), false)) {
+		t.Error("the suite passed a backend that does not keep the value it is given back")
 	}
 }
