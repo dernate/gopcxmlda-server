@@ -1308,8 +1308,7 @@ func numericAnyAsFloat64(e any) (float64, bool) {
 	}
 }
 
-// elementAt returns element i of a's underlying storage as an any, for
-// NumericFloat64s.
+// elementAt returns element i of a, an array of numbers, for NumericFloat64s.
 func elementAt(a Array, i int) (any, error) {
 	switch d := a.data.(type) {
 	case []int8:
@@ -1331,17 +1330,6 @@ func elementAt(a Array, i int) (any, error) {
 	case []Decimal:
 		return d[i], nil
 	case []float64:
-		return d[i], nil
-	case []bool:
-		return d[i], nil
-	case []string:
-		return d[i], nil
-	case []*string:
-		if d[i] == nil {
-			return nil, nil // the only element that can be missing
-		}
-		return *d[i], nil
-	case []time.Time:
 		return d[i], nil
 	default:
 		return nil, fmt.Errorf("xmlda: array: unsupported element storage type %T", a.data)

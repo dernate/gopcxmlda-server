@@ -395,3 +395,30 @@ func TestResolveQName_ErrorNamesTheEntryPoint(t *testing.T) {
 		t.Errorf("the error does not name the supported entry point: %v", err)
 	}
 }
+
+// TestResolveQName_RefusedBindings: a prefix that is bound, but to nothing or
+// to the namespace of the declarations themselves, on the element or above it.
+func TestResolveQName_RefusedBindings(t *testing.T) {
+	quality := func(items, item string) error {
+		var got struct {
+			Items ItemValue `xml:"Items"`
+		}
+		err := Decode([]byte(`<List `+items+`><Items `+item+` ItemName="A" ResultID="p:E_FAIL"/></List>`), &got)
+		if err == nil {
+			err = got.Items.DecodeErr
+		}
+		return err
+	}
+	const reserved = `xmlns:p="http://www.w3.org/2000/xmlns/"`
+	for name, tc := range map[string]struct{ items, item, want string }{
+		"reserved, here":  {"", reserved, "reserved namespace"},
+		"reserved, above": {reserved, "", "reserved namespace"},
+		"empty, here":     {`xmlns:p="urn:v"`, `xmlns:p=""`, "empty namespace"},
+		"possible":        {reserved, `xmlns:p="urn:v"`, ""},
+	} {
+		err := quality(tc.items, tc.item)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+}

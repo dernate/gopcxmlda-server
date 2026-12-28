@@ -145,3 +145,34 @@ func sentAs(t *testing.T, v xmlda.Value) string {
 	}
 	return text
 }
+
+// TestValueTypeQualifier_ThatDoesNotFit: a qualifier for another type than the
+// value was transmitted as leaves the value as it is.
+func TestValueTypeQualifier_ThatDoesNotFit(t *testing.T) {
+	for _, tc := range []struct {
+		value     xmlda.Value
+		qualifier string
+	}{
+		{xmlda.NewInt32(1), "duration"},
+		{xmlda.NewInt32(1), "time"},
+		{xmlda.NewString("12:00:00Z"), "date"},
+	} {
+		e := ValueElement{Value: tc.value}
+		if err := applyValueTypeQualifier(&e, xmlda.QName{Space: xmlda.XSDNamespace, Local: tc.qualifier}); err != nil || !e.Value.Equal(tc.value) {
+			t.Errorf("%s as %s: %+v, %v", tc.value.TypeName(), tc.qualifier, e.Value, err)
+		}
+	}
+	e := ValueElement{Value: duration("not a duration")}
+	if out, err := xml.Marshal(e); err == nil {
+		t.Errorf("sent %s", out)
+	}
+}
+
+func TestScalarValue_UnknownType(t *testing.T) {
+	if v, err := scalarValue(xmlda.TypeInt, struct{}{}); err == nil {
+		t.Errorf("got %+v", v)
+	}
+	if v, err := scalarOf(xmlda.NewArrayValue(xmlda.NewInt32Array(nil))); err == nil {
+		t.Errorf("got %+v", v)
+	}
+}
