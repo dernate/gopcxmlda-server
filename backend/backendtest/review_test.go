@@ -389,3 +389,10 @@ func TestSuite_CatchesAPushWithoutTheChange(t *testing.T) {
 		"pushes the old value after a write",
 	)
 }
+
+// TestSuite_CatchesARefusedWriteThatChanges - not only the type has to stay.
+func TestSuite_CatchesARefusedWriteThatChanges(t *testing.T) {
+	catches(t,
+		"a wrong-typed write resets the item to 0 and reports E_BADTYPE",
+	)
+}

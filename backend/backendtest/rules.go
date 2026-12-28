@@ -167,6 +167,9 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 		t.Log("NOTE: Fixture.WritableItem cannot be read, so its type cannot be checked")
 		return
 	}
+	// A value that moves by itself cannot be compared.
+	again, ok := readOne(f, f.WritableItem)
+	moves := !ok || !again.Value.Equal(before.Value)
 	anyType := xmlda.QName{Space: xmlda.XSDNamespace, Local: "anyType"}
 	if before.Value.TypeName() == anyType || hasDataType(f, f.WritableItem, anyType) {
 		return // an item that takes any type
@@ -183,7 +186,12 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 	checkCode(t, "Write's ResultID", got[0].ResultID)
 	after, ok := readOne(f, f.WritableItem)
 	switch {
-	case !ok || after.Value.TypeName() == before.Value.TypeName():
+	case !ok:
+	case after.Value.TypeName() == before.Value.TypeName():
+		if got[0].ResultID.IsError() && !moves && !after.Value.Equal(before.Value) {
+			t.Errorf("Write of a %s reports %v, but the item had %s and has %s now; an item that is refused is left "+
+				"as it was", other.TypeName().Local, got[0].ResultID, show(before.Value), show(after.Value))
+		}
 	case f.Backend.Properties == nil && !got[0].ResultID.IsError():
 		t.Logf("NOTE: after a Write of a %s the item is of the type %s, before it was of the type %s. That is right "+
 			"for an item that takes any type, which without a PropertyReader cannot be told. If it is not one, "+
