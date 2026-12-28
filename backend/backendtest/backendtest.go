@@ -84,8 +84,8 @@
 //     not at all if they are the same, or cannot be told apart;
 //   - requests of more than 50 items in a Read, or more than a few in the
 //     other methods;
-//   - an item that takes a value of any type although it should not, if its
-//     property dataType follows the value, or it has no PropertyReader;
+//   - an item that takes a value of any type although it should not, in a
+//     backend without a PropertyReader;
 //   - which E_ code an unknown item gets in Read, Write and GetProperties;
 //   - Browse: a Ref that cannot be read, elements lost only between pages of
 //     other sizes than one and two, a level of more than 1000 pages, anything beyond

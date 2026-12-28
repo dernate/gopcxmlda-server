@@ -164,13 +164,18 @@ func TestSuite_WaitsForASlowScan(t *testing.T) {
 	accepts(t, "a push that scans slowly", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), true) })
 }
 
-// TestSuite_AcceptsAnItemWhoseTypeFollowsItsValue: it takes any type, and its
-// property dataType says which it has at present.
-func TestSuite_AcceptsAnItemWhoseTypeFollowsItsValue(t *testing.T) {
+// TestSuite_CatchesAnItemWhoseTypeFollowsWhatIsWritten: a backend that stores
+// what comes, and takes dataType from what it stored. An item that rightly takes
+// any type has the dataType xsd:anyType.
+func TestSuite_CatchesAnItemWhoseTypeFollowsWhatIsWritten(t *testing.T) {
 	shortWaits(t)
-	d := newDev()
-	d.anyTyp = true
-	accepts(t, "a variant item", func() Fixture { return d.fix(xmlda.NewFloat64(2.5), true) })
+	if !runSuite(t, func() Fixture {
+		d := newDev()
+		d.anyTyp = true
+		return d.fix(xmlda.NewFloat64(2.5), true)
+	}) {
+		t.Error("the suite accepted a backend whose item changes its type with what is written")
+	}
 }
 
 // slowFirst is a backend whose first Read takes longer than the suite waits.

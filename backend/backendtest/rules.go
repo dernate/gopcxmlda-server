@@ -211,14 +211,10 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 			"for an item that takes any type, which without a PropertyReader cannot be told. If it is not one, "+
 			"convert what is written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType.", other.TypeName().Local,
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
-	case !got[0].ResultID.IsError() && hasDataType(f, f.WritableItem, after.Value.TypeName()):
-		t.Logf("NOTE: after a Write of a %s the item is of the type %s, and so says its property dataType; before it "+
-			"was of the type %s. That is taken for an item whose type follows its value, which says that more clearly "+
-			"with the dataType xsd:anyType. If it is not one, convert what is written or answer xmlda.ErrBadType.",
-			other.TypeName().Local, after.Value.TypeName().Local, before.Value.TypeName().Local)
 	default:
 		t.Errorf("after a Write of a %s the item is of the type %s, before it was of the type %s; convert what is "+
-			"written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType", other.TypeName().Local,
+			"written (xmlda.Value.ConvertTo) or answer xmlda.ErrBadType. An item that takes every type declares its "+
+			"dataType as xsd:anyType.", other.TypeName().Local,
 			after.Value.TypeName().Local, before.Value.TypeName().Local)
 	}
 }
