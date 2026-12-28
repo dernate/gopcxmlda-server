@@ -17,6 +17,8 @@ func TestConvertible_AgreesWithCoercion(t *testing.T) {
 		xmlda.NewInt32(0), xmlda.NewInt32(math.MinInt32), xmlda.NewUint64(math.MaxUint64), xmlda.NewInt8(-1),
 		xmlda.NewFloat32(-1.5), xmlda.NewFloat64(1e300), xmlda.NewFloat64(math.NaN()), xmlda.NewFloat64(math.Inf(1)),
 		xmlda.NewBool(true), xmlda.NewDuration("PT1S"), xmlda.NewDate(time.Unix(0, 0)), xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{1})),
+		xmlda.NewBytes([]byte{1}), xmlda.NewDateTime(time.Unix(0, 0)), xmlda.NewTime(time.Unix(0, 0)),
+		xmlda.NewQNameValue(xmlda.QName{Space: "urn:v", Local: "a"}), decodedValue(t, "xsd:token", "1"), decodedValue(t, "v:int", "1"),
 	}
 	for _, text := range []string{"0.5", "123456789012345678901234567890"} {
 		d, err := xmlda.NewDecimal(text)
@@ -27,7 +29,7 @@ func TestConvertible_AgreesWithCoercion(t *testing.T) {
 	}
 	reqTypes := []xmlda.QName{{}, {Space: "urn:v", Local: "int"}, {Space: xmlda.Namespace, Local: "ArrayOfInt"}, {Space: xmlda.XSDNamespace, Local: "nosuch"}}
 	for _, local := range []string{"byte", "unsignedByte", "short", "unsignedShort", "int", "unsignedInt", "long", "unsignedLong",
-		"float", "double", "decimal", "string", "boolean", "dateTime", "date", "time", "duration", "base64Binary", "anyType"} {
+		"float", "double", "decimal", "string", "boolean", "dateTime", "date", "time", "duration", "base64Binary", "QName", "token", "anyType"} {
 		reqTypes = append(reqTypes, xmlda.QName{Space: xmlda.XSDNamespace, Local: local})
 	}
 	for _, v := range values {

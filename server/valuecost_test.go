@@ -417,3 +417,35 @@ func TestRead_RequestDeadlineBetweenValues(t *testing.T) {
 		}
 	}
 }
+
+// TestValueCost_SubscribeDecidesByType: whether an item can have the ReqType
+// is a question about its type, for which its value is not read. Each of the
+// 500 items would add to that, outside of the limit and past the deadline.
+func TestValueCost_SubscribeDecidesByType(t *testing.T) {
+	digits := strings.Repeat("9", costSize)
+	for name, tc := range map[string]struct {
+		value   xmlda.Value
+		reqType string
+	}{
+		"decimal":  {xmlda.NewDecimalValue(xmlda.Decimal("0." + digits)), "xsd:dateTime"},
+		"duration": {xmlda.NewDuration("P" + digits + "Y"), "xsd:int"},
+		"string":   {xmlda.NewString(digits), "xsd:base64Binary"},
+		"token":    {decodedValue(t, "xsd:token", digits), "xsd:string"},
+		"array":    {xmlda.NewArrayValue(xmlda.NewStringArray([]string{digits})), "xsd:string"},
+	} {
+		h := costHandler(t, tc.value, Config{MaxResponseBytes: costLimit})
+		for op, body := range valueRequests(`ReqType="` + tc.reqType + `"`) {
+			if !strings.HasPrefix(op, "Subscribe") {
+				continue
+			}
+			_, read := countChecked(t, nil)
+			raw := readBody(t, postSOAP(t, h, body))
+			if *read != 0 {
+				t.Errorf("%s, %s: %d bytes of values were read, want none", op, name, *read)
+			}
+			if n := strings.Count(raw, `ResultID="opc:E_BADTYPE"`); n != costItems {
+				t.Errorf("%s, %s: E_BADTYPE for %d items: %.300s", op, name, n, raw)
+			}
+		}
+	}
+}

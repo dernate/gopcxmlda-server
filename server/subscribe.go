@@ -40,6 +40,9 @@ func msInt32(d time.Duration) int32 {
 // type's range, or a string that is no literal of it, does not make them
 // inconvertible: the item stays subscribed, reports the condition for that
 // value, and delivers the next one that fits.
+//
+// The value itself is not read. It can be megabytes, for each of a thousand
+// items, and that would be outside of what replyValues bounds.
 func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
 	if undefinedType(reqType) {
 		return false
@@ -51,7 +54,10 @@ func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
 		// comes.
 		return true
 	}
-	for _, v := range append(representatives(v), v) {
+	if _, ok := coerceToReqType(xmlda.NewNil(v.TypeName()), reqType); ok {
+		return true // no conversion is asked for
+	}
+	for _, v := range representatives(v) {
 		if _, ok := coerceToReqType(v, reqType); ok || coercionError(v, *reqType) == xmlda.ErrRange {
 			return true
 		}
@@ -61,6 +67,7 @@ func convertible(v xmlda.Value, reqType *xmlda.QName) bool {
 
 // representatives returns values such that at least one of them converts to
 // each other type that values of the type of v can be converted to at all.
+// It has none for a type without any conversion.
 func representatives(v xmlda.Value) []xmlda.Value {
 	if v.Kind() != xmlda.KindScalar {
 		return nil
