@@ -206,7 +206,7 @@ func TestSlowButReadingClient_GetsItsWholeReply(t *testing.T) {
 	r := newTestReader()
 	r.Set(backend.ItemRef{ItemName: "Big"}, xmlda.NewString(strings.Repeat("v", size)))
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
-		Config{ResponseWriteTimeout: 500 * time.Millisecond}, nil)
+		Config{ResponseWriteTimeout: time.Second}, nil)
 	c := dialTCP(t, serveTCP(t, h))
 	_ = c.SetReadBuffer(64 << 10)
 	sendHTTP(t, c, readRequestBody([]string{"Big"}))
@@ -227,7 +227,10 @@ func TestSlowButReadingClient_GetsItsWholeReply(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cut off after %d bytes and %v: %v", got, time.Since(start), err)
 		}
-		time.Sleep(40 * time.Millisecond) // about 12 MB/s, so well over a second in all
+		// About 8 MB/s: two seconds in all, twice the timeout, and a pause
+		// that leaves a loaded machine more than 900 ms before the client
+		// counts as one that takes nothing.
+		time.Sleep(60 * time.Millisecond)
 	}
 	if got < size {
 		t.Errorf("got %d bytes, want the whole reply of more than %d", got, size)

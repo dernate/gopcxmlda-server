@@ -185,6 +185,23 @@ func (p *testProperties) GetProperties(ctx context.Context, reqs []backend.Prope
 	return out, nil
 }
 
+// bubbleClock is clock.Real for a Handler in a synctest bubble, except that no
+// timer is due at once. Go 1.26 runs such a timer of a bubble on the goroutine
+// that arms it, and with the race detector that crashes now and then (SIGSEGV
+// in runtime.(*timer).modify, or a failed check of ThreadSanitizer). A
+// nanosecond of the bubble's time later the runtime's timer scheduler runs it.
+type bubbleClock struct{ clock.Real }
+
+func (c bubbleClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return c.Real.AfterFunc(max(d, time.Nanosecond), f)
+}
+
+func (c bubbleClock) NewTimer(d time.Duration) clock.Timer {
+	return c.Real.NewTimer(max(d, time.Nanosecond))
+}
+
+func (c bubbleClock) After(d time.Duration) <-chan time.Time { return c.NewTimer(d).C() }
+
 func TestMain(m *testing.M) { logtest.Main(m) }
 
 func newTestHandler(t *testing.T, be backend.Backend, cfg Config, clk clock.Clock) *Handler {
@@ -194,7 +211,7 @@ func newTestHandler(t *testing.T, be backend.Backend, cfg Config, clk clock.Cloc
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		_ = h.Shutdown(ctx)
 	})

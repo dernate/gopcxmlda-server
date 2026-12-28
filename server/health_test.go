@@ -154,7 +154,7 @@ func TestHealthHandler_DoesNotBlockOnAStuckBackend(t *testing.T) {
 			t.Errorf("probe returned %d while the backend was stuck, want 200 — the server itself "+
 				"is still serving", code)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventually):
 		t.Fatal("the health probe blocked on a stuck backend")
 	}
 }

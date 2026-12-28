@@ -29,12 +29,12 @@ func testShutdownWaits(t *testing.T) {
 	r := &blockingReader{fakeReader: newFakeReader(), started: make(chan struct{}, 1), release: make(chan struct{})}
 	ref := backend.ItemRef{ItemName: "Item1"}
 	r.Set(ref, xmlda.NewInt32(1))
-	m := NewManager(backend.Backend{Reader: r}, nil, nil, nil, Config{
+	m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, nil, nil, Config{
 		ReapInterval: time.Hour, BackendTimeout: 20 * time.Millisecond,
 	})
 	handle := createOneItem(t, m, ref, time.Millisecond, false)
 	<-r.started
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(patience)
 	for { // until the read has been given up
 		res, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{handle}})
 		if err != nil {
@@ -55,7 +55,7 @@ func testShutdownWaits(t *testing.T) {
 		t.Errorf("Shutdown = %v while a call into the backend was still running", err)
 	}
 	close(r.release)
-	long, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	long, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
 	if err := m.Wait(long); err != nil {
 		t.Errorf("Wait after the call returned: %v", err)
@@ -118,7 +118,7 @@ func TestPush_LateWatchIsToldAndDrained(t *testing.T) {
 	}
 	select {
 	case <-r.sent:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the backend's sender is blocked on a channel nobody reads")
 	}
 	// Its events are not applied: this subscription polls.

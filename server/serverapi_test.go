@@ -29,7 +29,7 @@ func serve(t *testing.T, srv *Server) (addr string, stopped <-chan error) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	})

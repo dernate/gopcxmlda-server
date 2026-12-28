@@ -8,10 +8,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
-	"github.com/dernate/gopcxmlda-server/clock"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -110,7 +110,7 @@ func (r *stuckReader) letGo() {
 // stuck calls go before it waits for them.
 func newStuckManager(t *testing.T, r *stuckReader, log telemetry.Logger, timeout time.Duration, polls int) *Manager {
 	t.Helper()
-	m := NewManager(backend.Backend{Reader: r}, clock.Real{}, log, nil, Config{
+	m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, log, nil, Config{
 		ReapInterval: time.Hour, BackendTimeout: timeout, MaxConcurrentPolls: polls,
 	})
 	t.Cleanup(func() {
@@ -185,7 +185,10 @@ func checkRate(t *testing.T, what string, got int, elapsed, rate time.Duration) 
 
 func eventually(t *testing.T, within time.Duration, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(within); !ok(); time.Sleep(time.Millisecond) {
+	// Not every millisecond: in a synctest bubble every look is made, and
+	// one at a thousand items costs far more than that.
+	pause := max(time.Millisecond, within/400)
+	for deadline := time.Now().Add(within); !ok(); time.Sleep(pause) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out after %v waiting for %s", within, what)
 		}
@@ -238,48 +241,52 @@ func TestStuck_BoundedPerSubscription(t *testing.T) {
 	for _, mixed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("mixed=%v", mixed), func(t *testing.T) {
 			t.Parallel()
-			r := newStuckReader()
-			m := newStuckManager(t, r, nil, timeout, 4)
-			items := []CreateItemRequest{item("dead", 14*time.Millisecond)}
-			if mixed {
-				items = append(items, item("ok", rate))
-			}
-			h := subscribe(t, m, items...)
-			r.kill("dead")
-			eventually(t, 5*time.Second, "the dead item to be told apart", func() bool {
-				c := conditions(t, m, h)
-				return c["dead"] == xmlda.ErrTimedOut && c["ok"].IsZero()
-			})
-
-			before, start := r.count("ok"), time.Now()
-			var series []int64
-			var ok tally
-			for range 6 {
-				for range 20 {
-					time.Sleep(5 * timeout)
-					if n := r.stuck.Load(); n > maxCallsPerSubscription {
-						t.Fatalf("%d reads are stuck for one subscription, limit %d", n, maxCallsPerSubscription)
-					}
-					c := conditions(t, m, h)
-					ok.look(c["ok"])
-					if c["dead"] != xmlda.ErrTimedOut {
-						t.Fatalf("the dead item reports %v, want E_TIMEDOUT", c["dead"])
-					}
+			synctest.Test(t, func(t *testing.T) {
+				r := newStuckReader()
+				m := newStuckManager(t, r, nil, timeout, 4)
+				items := []CreateItemRequest{item("dead", 14*time.Millisecond)}
+				if mixed {
+					items = append(items, item("ok", rate))
 				}
-				series = append(series, r.stuck.Load())
-			}
-			t.Logf("stuck reads after each 100 timeouts: %v", series)
-			if mixed {
-				ok.check(t)
-				checkRate(t, "the healthy item", r.count("ok")-before, time.Since(start), rate)
-			}
+				h := subscribe(t, m, items...)
+				r.kill("dead")
+				eventually(t, 5*time.Second, "the dead item to be told apart", func() bool {
+					c := conditions(t, m, h)
+					return c["dead"] == xmlda.ErrTimedOut && c["ok"].IsZero()
+				})
+
+				before, start := r.count("ok"), time.Now()
+				var series []int64
+				var ok tally
+				for range 6 {
+					for range 20 {
+						time.Sleep(5 * timeout)
+						if n := r.stuck.Load(); n > maxCallsPerSubscription {
+							t.Fatalf("%d reads are stuck for one subscription, limit %d", n, maxCallsPerSubscription)
+						}
+						c := conditions(t, m, h)
+						ok.look(c["ok"])
+						if c["dead"] != xmlda.ErrTimedOut {
+							t.Fatalf("the dead item reports %v, want E_TIMEDOUT", c["dead"])
+						}
+					}
+					series = append(series, r.stuck.Load())
+				}
+				t.Logf("stuck reads after each 100 timeouts: %v", series)
+				if mixed {
+					ok.check(t)
+					checkRate(t, "the healthy item", r.count("ok")-before, time.Since(start), rate)
+				}
+			})
 		})
 	}
 }
 
 // TestStuck_OthersKeepTheirRate: the healthy subscriptions next to many
 // dead ones are neither refused nor reported as failing, nor slowed down.
-func TestStuck_OthersKeepTheirRate(t *testing.T) {
+func TestStuck_OthersKeepTheirRate(t *testing.T) { synctest.Test(t, testStuck_OthersKeepTheirRate) }
+
+func testStuck_OthersKeepTheirRate(t *testing.T) {
 	const timeout, rate = 100 * time.Millisecond, 50 * time.Millisecond
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, timeout, 2)
@@ -330,7 +337,9 @@ func TestStuck_OthersKeepTheirRate(t *testing.T) {
 // TestStuck_GlobalLimit fills the limit across all subscriptions with
 // distinct dead items. What cannot be read any more says so, the reason is
 // logged once, and everything recovers when the calls return.
-func TestStuck_GlobalLimit(t *testing.T) {
+func TestStuck_GlobalLimit(t *testing.T) { synctest.Test(t, testStuck_GlobalLimit) }
+
+func testStuck_GlobalLimit(t *testing.T) {
 	const limit = 32
 	const timeout, rate = 50 * time.Millisecond, 50 * time.Millisecond
 	r, log := newStuckReader(), newLogCounter()
@@ -369,6 +378,10 @@ func TestStuck_GlobalLimit(t *testing.T) {
 // TestStuck_RecoversWithinOnePeriod: the first stuck read that returns ends
 // the backoff, however long that has become.
 func TestStuck_RecoversWithinOnePeriod(t *testing.T) {
+	synctest.Test(t, testStuck_RecoversWithinOnePeriod)
+}
+
+func testStuck_RecoversWithinOnePeriod(t *testing.T) {
 	const timeout, rate = 20 * time.Millisecond, 50 * time.Millisecond
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, timeout, 4)
@@ -533,7 +546,9 @@ func TestCallGate_RationsTheLastRepeats(t *testing.T) {
 // TestCreate_StuckReads: with no help from its caller, Create returns when
 // the backend does not. Repeating it for a dead item is refused in the end,
 // and neither that nor its stuck calls affect a Subscribe to another item.
-func TestCreate_StuckReads(t *testing.T) {
+func TestCreate_StuckReads(t *testing.T) { synctest.Test(t, testCreate_StuckReads) }
+
+func testCreate_StuckReads(t *testing.T) {
 	const timeout = 50 * time.Millisecond
 	r, log := newStuckReader(), newLogCounter()
 	m := newStuckManager(t, r, log, timeout, 1)
@@ -576,7 +591,9 @@ func TestCreate_StuckReads(t *testing.T) {
 // TestPoll_WithoutASlotIsReported: a sample that is not taken because all
 // MaxConcurrentPolls slots stay occupied must not leave the old value
 // looking good.
-func TestPoll_WithoutASlotIsReported(t *testing.T) {
+func TestPoll_WithoutASlotIsReported(t *testing.T) { synctest.Test(t, testPoll_WithoutASlotIsReported) }
+
+func testPoll_WithoutASlotIsReported(t *testing.T) {
 	r := newStuckReader()
 	m := newStuckManager(t, r, nil, 20*time.Millisecond, 1)
 	m.pollSem <- struct{}{}

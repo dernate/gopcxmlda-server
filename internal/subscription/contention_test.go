@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -40,29 +41,31 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 		{64, 32, 1, 40}, {200, 32, 1, 60}, {200, 32, 5, 60}, {5, 1, 1, 60},
 	} {
 		t.Run(fmt.Sprintf("others=%d polls=%d dead=%d", tc.others, tc.polls, tc.dead), func(t *testing.T) {
-			r := newSlowDevice(false)
-			r.honours = true
-			m := newSlowManager(t, r, timeout, tc.polls)
-			var others []string
-			for i := range tc.others {
-				others = append(others, fmt.Sprint("other", i))
-				subscribe(t, m, item(others[i], timeout))
-			}
-			items, names, dead := manyItems(1000, 5*timeout, every(1000, tc.dead))
-			h := subscribe(t, m, items...)
-			r.set(0, others...)
-			time.Sleep(time.Duration(5+tc.others/tc.polls) * timeout)
-
-			r.set(0, names...)
-			eventually(t, 20*timeout, "the hung read", func() bool { return healthyFailing(t, m, dead, h) > 0 })
-			start := time.Now()
-			for healthyFailing(t, m, dead, h) > 0 {
-				if time.Since(start) > time.Duration(tc.within)*timeout {
-					t.Fatalf("%d healthy items are still failing after %d timeouts", healthyFailing(t, m, dead, h), tc.within)
+			synctest.Test(t, func(t *testing.T) {
+				r := newSlowDevice(false)
+				r.honours = true
+				m := newSlowManager(t, r, timeout, tc.polls)
+				var others []string
+				for i := range tc.others {
+					others = append(others, fmt.Sprint("other", i))
+					subscribe(t, m, item(others[i], timeout))
 				}
-				time.Sleep(timeout / 10)
-			}
-			t.Logf("cleared after %.1f timeouts", float64(time.Since(start))/float64(timeout))
+				items, names, dead := manyItems(1000, 5*timeout, every(1000, tc.dead))
+				h := subscribe(t, m, items...)
+				r.set(0, others...)
+				time.Sleep(time.Duration(5+tc.others/tc.polls) * timeout)
+
+				r.set(0, names...)
+				eventually(t, 20*timeout, "the hung read", func() bool { return healthyFailing(t, m, dead, h) > 0 })
+				start := time.Now()
+				for healthyFailing(t, m, dead, h) > 0 {
+					if time.Since(start) > time.Duration(tc.within)*timeout {
+						t.Fatalf("%d healthy items are still failing after %d timeouts", healthyFailing(t, m, dead, h), tc.within)
+					}
+					time.Sleep(timeout / 10)
+				}
+				t.Logf("cleared after %.1f timeouts", float64(time.Since(start))/float64(timeout))
+			})
 		})
 	}
 }
@@ -71,6 +74,10 @@ func TestSuspects_NotStarvedByOtherSubscriptions(t *testing.T) {
 // are tested singly, and reads are slow. A small subscription must not have
 // to wait until a large one has cleared all of its items.
 func TestSuspects_LongSearchLetsOthersIn(t *testing.T) {
+	synctest.Test(t, testSuspects_LongSearchLetsOthersIn)
+}
+
+func testSuspects_LongSearchLetsOthersIn(t *testing.T) {
 	const timeout = 200 * time.Millisecond
 	r := newSlowDevice(false)
 	m := newSlowManager(t, r, timeout, 1)
@@ -100,6 +107,10 @@ func TestSuspects_LongSearchLetsOthersIn(t *testing.T) {
 // all the time must give its slot to others between two tests, or one whose
 // device is back would never find that out.
 func TestSuspects_HungRetriesTakeTurns(t *testing.T) {
+	synctest.Test(t, testSuspects_HungRetriesTakeTurns)
+}
+
+func testSuspects_HungRetriesTakeTurns(t *testing.T) {
 	const timeout = 100 * time.Millisecond
 	r := newSlowDevice(false)
 	r.honours = true
@@ -130,6 +141,10 @@ func TestSuspects_HungRetriesTakeTurns(t *testing.T) {
 // TestSuspects_GroupsOnTheRealPath: with a backend that honours its context
 // and is slow, 200 items are cleared with far fewer reads than one for each.
 func TestSuspects_GroupsOnTheRealPath(t *testing.T) {
+	synctest.Test(t, testSuspects_GroupsOnTheRealPath)
+}
+
+func testSuspects_GroupsOnTheRealPath(t *testing.T) {
 	const timeout = 200 * time.Millisecond
 	r := newSlowDevice(false)
 	r.honours = true
@@ -150,6 +165,10 @@ func TestSuspects_GroupsOnTheRealPath(t *testing.T) {
 // TestSuspects_RetriesKeepTheSamplingRate: a dead item is not read more often
 // than the client asked for, even if nothing else limits its retries.
 func TestSuspects_RetriesKeepTheSamplingRate(t *testing.T) {
+	synctest.Test(t, testSuspects_RetriesKeepTheSamplingRate)
+}
+
+func testSuspects_RetriesKeepTheSamplingRate(t *testing.T) {
 	const timeout, rate = 20 * time.Millisecond, 400 * time.Millisecond
 	r := newSlowDevice(false)
 	r.honours = true
@@ -255,6 +274,10 @@ func TestReadForPoll_TimeoutIsAHungRead(t *testing.T) {
 // of them are stuck than one subscription may have, but the healthy items
 // of every subscription are cleared, and none stays in error later.
 func TestSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
+	synctest.Test(t, testSuspects_ManySubscriptionsWithADeadItem)
+}
+
+func testSuspects_ManySubscriptionsWithADeadItem(t *testing.T) {
 	const timeout = 50 * time.Millisecond
 	const subs = 25
 	r := newStuckReader()

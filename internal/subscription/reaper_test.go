@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -244,8 +245,12 @@ func TestReaper_OnlyAbandonedSubscriptionsAreReaped(t *testing.T) {
 // MaxPolledRefreshWait — was destroyed mid-call. The call returned early
 // with an empty, formally successful response, and the handle was gone.
 func TestReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
+	synctest.Test(t, testReaper_DoesNotReapDuringPolledRefresh)
+}
+
+func testReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
 	m := NewManager(
-		backend.Backend{Status: fixStatus{}, Reader: fixReader{}}, nil, nil, nil,
+		backend.Backend{Status: fixStatus{}, Reader: fixReader{}}, bubbleClock{}, nil, nil,
 		Config{
 			ReapInterval:        10 * time.Millisecond,
 			ReapGraceMultiplier: 1.0,
@@ -294,9 +299,11 @@ func TestReaper_DoesNotReapDuringPolledRefresh(t *testing.T) {
 // TestReaper_StillReapsAbandoned is the counterpart: the fix must not
 // disable abandonment cleanup, only exempt a subscription that is
 // genuinely being polled right now.
-func TestReaper_StillReapsAbandoned(t *testing.T) {
+func TestReaper_StillReapsAbandoned(t *testing.T) { synctest.Test(t, testReaper_StillReapsAbandoned) }
+
+func testReaper_StillReapsAbandoned(t *testing.T) {
 	m := NewManager(
-		backend.Backend{Status: fixStatus{}, Reader: fixReader{}}, nil, nil, nil,
+		backend.Backend{Status: fixStatus{}, Reader: fixReader{}}, bubbleClock{}, nil, nil,
 		Config{
 			ReapInterval:        10 * time.Millisecond,
 			ReapGraceMultiplier: 1.0,
@@ -313,7 +320,7 @@ func TestReaper_StillReapsAbandoned(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(patience)
 	for m.count() > 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("an abandoned subscription was never reaped")

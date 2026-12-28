@@ -36,7 +36,7 @@ func TestPush_ChangeEventUpdatesSubscription(t *testing.T) {
 	// always-alive goroutine (ADR-008), not a simulation of protocol
 	// timing, which is why it's a short bounded poll rather than a fixed
 	// sleep.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		res2, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
 		if err != nil {
@@ -120,7 +120,7 @@ func TestPush_DuplicateItemRef_BothClientHandlesUpdated(t *testing.T) {
 	// poll (before the drain goroutine has processed the pushed event
 	// yet) is unambiguous and safe to just retry, not a false positive.
 	seen := map[string]int32{}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(patience)
 	for len(seen) < 2 {
 		res2, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
 		if err != nil {
@@ -177,7 +177,7 @@ func TestPush_ChangeEventError_ReportedThenRecovers(t *testing.T) {
 	// refresh may come between them; the entries are collected until both
 	// are there.
 	var items []RefreshItemResult
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(patience)
 	for len(items) < 2 {
 		res2, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{res.Handle}})
 		if err != nil {
@@ -268,7 +268,7 @@ func TestPush_WatchItemsTimeout_FallsBackToPoll(t *testing.T) {
 	// Wait for startPush's bounded wait (m.clock.After(PollTimeout)) to
 	// register, then advance the fake clock past it — WatchItems is still
 	// blocked (Unblock is only deferred, not called yet).
-	if !fake.WaitForPending(before+1, 2*time.Second) {
+	if !fake.WaitForPending(before+1, patience) {
 		t.Fatalf("timed out waiting for the WatchItems wait-timeout to register")
 	}
 	fake.Advance(5 * time.Second)
@@ -276,7 +276,7 @@ func TestPush_WatchItemsTimeout_FallsBackToPoll(t *testing.T) {
 	var got createOutcome
 	select {
 	case got = <-outcome:
-	case <-time.After(2 * time.Second):
+	case <-time.After(patience):
 		t.Fatalf("Create did not return after the WatchItems wait timed out")
 	}
 	if got.err != nil {
@@ -348,7 +348,7 @@ func TestPush_UncleanChannelClose_FallsBackToPoll(t *testing.T) {
 	r.CloseUnclean()
 	// Real-time synchronization with drainPush's genuine background
 	// goroutine observing the close, not simulated protocol timing.
-	if !fake.WaitForPending(before+1, 2*time.Second) {
+	if !fake.WaitForPending(before+1, patience) {
 		t.Fatalf("timed out waiting for drainPush to fall back to poll-mode scheduling after an unclean channel close")
 	}
 
@@ -443,7 +443,7 @@ func TestPush_ChangeBeforeTheWatchIsNotLost(t *testing.T) {
 			h := createOneItem(t, m, ref, time.Second, true)
 
 			var got []int32
-			for deadline := time.Now().Add(5 * time.Second); len(got) < len(tc.want) && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			for deadline := time.Now().Add(patience); len(got) < len(tc.want) && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 				got = append(got, drainInts(t, m, h)...)
 			}
 			// Anything wrongly reported on top would follow shortly.

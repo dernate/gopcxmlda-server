@@ -86,13 +86,13 @@ func TestServer_Shutdown_UnblocksLongPollBeforeWaitingOnHTTP(t *testing.T) {
 		done <- result{resp, err}
 	}()
 
-	if !fake.WaitForPending(before+1, 2*time.Second) {
+	if !fake.WaitForPending(before+1, eventually) {
 		t.Fatalf("timed out waiting for the Hold timer to register")
 	}
 
 	shutdownDone := make(chan error, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		shutdownDone <- srv.Shutdown(ctx)
 	}()
@@ -105,8 +105,8 @@ func TestServer_Shutdown_UnblocksLongPollBeforeWaitingOnHTTP(t *testing.T) {
 		if r.resp.StatusCode != http.StatusOK {
 			t.Fatalf("got status %d, want 200 after shutdown unblocked the poll", r.resp.StatusCode)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("PolledRefresh did not unblock within 3s of Shutdown — shutdown must not wait out the client's Hold time")
+	case <-time.After(eventually):
+		t.Fatalf("PolledRefresh did not unblock after Shutdown — shutdown must not wait out the client's Hold time")
 	}
 
 	if err := <-shutdownDone; err != nil {

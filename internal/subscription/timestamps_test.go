@@ -64,7 +64,7 @@ func (r *exceptionReader) push(t *testing.T, m *Manager, h Handle) {
 	m.mu.RLock()
 	it := m.subs[h].items[0]
 	m.mu.RUnlock()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Microsecond) {
+	for deadline := time.Now().Add(patience); ; time.Sleep(100 * time.Microsecond) {
 		it.mu.Lock()
 		arrived := it.cached.Timestamp.Equal(sample.Timestamp)
 		it.mu.Unlock()

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -202,7 +203,7 @@ func TestHandlePolledRefresh_RequestContextCancelled_ServerStateFault(t *testing
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		_ = h.Shutdown(ctx)
 	})
@@ -224,14 +225,14 @@ func TestHandlePolledRefresh_RequestContextCancelled_ServerStateFault(t *testing
 		close(done)
 	}()
 
-	if !fake.WaitForPending(before+1, 2*time.Second) {
+	if !fake.WaitForPending(before+1, eventually) {
 		t.Fatalf("timed out waiting for the Hold timer to register")
 	}
 	cancel()
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventually):
 		t.Fatalf("ServeHTTP did not return promptly after request context cancellation")
 	}
 
@@ -379,7 +380,7 @@ func TestHandlePolledRefresh_ItemEntersErrorState_ValidResponseNoValue(t *testin
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		_ = h.Shutdown(ctx)
 	})
@@ -432,13 +433,13 @@ func TestServer_ShutdownDuringLongPoll(t *testing.T) {
 		done <- doPostSOAP(h, polledRefreshRequestBody(handle, holdTime, 1000, false))
 	}()
 
-	if !fake.WaitForPending(before+1, 2*time.Second) {
+	if !fake.WaitForPending(before+1, eventually) {
 		t.Fatalf("timed out waiting for the Hold timer to register")
 	}
 
 	shutdownDone := make(chan error, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventually)
 		defer cancel()
 		shutdownDone <- h.Shutdown(ctx)
 	}()
@@ -448,7 +449,7 @@ func TestServer_ShutdownDuringLongPoll(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("got status %d, want 200 after shutdown unblocked the poll", resp.StatusCode)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventually):
 		t.Fatalf("PolledRefresh did not unblock within 2s of Shutdown — shutdown must not wait out the client's Hold time")
 	}
 
@@ -568,9 +569,13 @@ func TestHandlePolledRefresh_OffsetlessHoldTime(t *testing.T) {
 // shorter ceiling used to fault on every single poll and never receive its
 // subscription's data at all.
 func TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault(t *testing.T) {
+	synctest.Test(t, testHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault)
+}
+
+func testHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault(t *testing.T) {
 	be, _, r := newRWBackend(t)
 	r.Set(backend.ItemRef{ItemName: "Item1"}, xmlda.NewInt32(1))
-	h := newTestHandler(t, be, Config{MaxPolledRefreshWait: 150 * time.Millisecond}, clock.Real{})
+	h := newTestHandler(t, be, Config{MaxPolledRefreshWait: 150 * time.Millisecond}, bubbleClock{})
 
 	sub := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, subscribeRequestBody("Item1", "CIH1", true)))
 

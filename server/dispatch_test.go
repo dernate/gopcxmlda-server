@@ -348,7 +348,7 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsFault(t *testing.T) {
 	inFlight := make(chan *http.Response, 1)
 	go func() { inFlight <- doPostSOAP(h, readRequestBody([]string{"A"})) }()
 
-	if !blocking.WaitEntered(2 * time.Second) {
+	if !blocking.WaitEntered(eventually) {
 		t.Fatal("the first request never reached the backend")
 	}
 
@@ -388,7 +388,7 @@ func TestServeHTTP_MaxConcurrentRequests_ExcessIsFault(t *testing.T) {
 		if first.StatusCode != http.StatusOK {
 			t.Errorf("the admitted request failed with status %d", first.StatusCode)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventually):
 		t.Fatal("the admitted request never completed")
 	}
 
