@@ -171,12 +171,7 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 	if before.Value.TypeName() == anyType || hasDataType(f, f.WritableItem, anyType) {
 		return // an item that takes any type
 	}
-	// Neither converts to the other: a text that is no number, or a number for
-	// a text, which would have to be stored as one.
-	other := xmlda.NewString("backendtest: not a number")
-	if before.Value.Type() == xmlda.TypeString {
-		other = xmlda.NewInt32(7)
-	}
+	other := otherType(before.Value)
 	got, err := f.Backend.Writer.Write(context.Background(), []backend.WriteRequestItem{{Ref: f.WritableItem, Value: other}})
 	if err != nil {
 		t.Fatalf("Write of a %s to an item of the type %s returned a whole-operation error: %v — that is the item's "+

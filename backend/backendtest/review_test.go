@@ -170,6 +170,10 @@ func (b *lab) Write(ctx context.Context, items []backend.WriteRequestItem) ([]ba
 			}
 		}
 	}
+	if b.is("results of writes to known items reversed") &&
+		!slices.ContainsFunc(out, func(r backend.Result[backend.WriteOutcome]) bool { return r.ResultID == xmlda.ErrUnknownItemName }) {
+		slices.Reverse(out)
+	}
 	return out, nil
 }
 
@@ -361,5 +365,14 @@ func TestSuite_EndsWhenACallDoesNotReturn(t *testing.T) {
 		"Browse never returns, live context",
 		"GetProperties never returns, live context",
 		"WatchItems never returns, live context",
+	)
+}
+
+// TestSuite_CatchesResultsInTheWrongOrder: of known items, too.
+func TestSuite_CatchesResultsInTheWrongOrder(t *testing.T) {
+	catches(t,
+		"results of two different known items swapped",
+		"properties of every request are those of the first",
+		"results of writes to known items reversed",
 	)
 }

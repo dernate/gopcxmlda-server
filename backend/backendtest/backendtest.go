@@ -99,6 +99,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"LocalesAreAccepted", testLocales, false},
 		{"ReadResultShape", testReadResultShape, false},
 		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem, false},
+		{"ResultsFollowTheRequests", testResultsFollowRequests, false},
 		{"ReadEmptyRequest", testReadEmptyRequest, false},
 		{"ReadValuesAreEncodable", testReadValuesAreEncodable, false},
 		{"ReadHonorsContext", testReadHonorsContext, true},
