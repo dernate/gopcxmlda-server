@@ -32,8 +32,8 @@ reply has the SOAP version of the envelope, and SOAP 1.1 if there is none to see
 `mustUnderstand` that the server does not know is a `MustUnderstand` fault, also without an OPC code. **What
 to do:** do not expect an OPC code in every fault; correct the request before sending it again.
 
-Other refusals are different: an operation that does not exist is `E_NOTSUPPORTED`, a request over a limit
-is `E_OUTOFMEMORY`, and 403, 405, 408 and 415 are plain HTTP errors without a SOAP fault.
+Other refusals are different: an operation that does not exist is `E_NOTSUPPORTED`, a request over another
+limit is `E_OUTOFMEMORY`, and 403, 405, 408 and 415 are plain HTTP errors without a SOAP fault.
 
 ### A nil value is sent by leaving out `Value`
 
