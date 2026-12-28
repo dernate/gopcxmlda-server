@@ -42,15 +42,26 @@ func countChecked(t *testing.T, during func(values int)) (values, bytes *int64) 
 // requestTimeEnds sends body to h and lets the time for the request end once
 // the test calls end, which waits for that. If the machine is so busy that it
 // ends before, it tries again with more time.
+//
+// What end waits for is the context of the handler, not that of the request
+// it is derived from: that one ends first, and for a moment the handler's has
+// not ended although the other has.
 func requestTimeEnds(t *testing.T, h *Handler, body string, prepare func(end func())) *http.Response {
 	t.Helper()
+	status := &contextOfStatus{StatusProvider: h.backend.Status}
+	h.backend.Status = status
+	h.cfg.StatusCacheTTL = -1 // each request asks for the status, with its context
 	for timeout := 200 * time.Millisecond; timeout < 20*time.Second; timeout *= 4 {
 		ctx, cancel := context.WithTimeout(t.Context(), timeout)
 		defer cancel()
 		reached := false
+		status.ctx = nil
 		prepare(func() {
-			reached = reached || ctx.Err() == nil
-			<-ctx.Done()
+			reached = reached || status.ctx.Err() == nil
+			<-status.ctx.Done()
+			if err := status.ctx.Err(); err != context.DeadlineExceeded {
+				t.Errorf("the context of the handler ended with %v", err)
+			}
 		})
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
 		req.Header.Set("Content-Type", "text/xml")
@@ -62,6 +73,19 @@ func requestTimeEnds(t *testing.T, h *Handler, body string, prepare func(end fun
 	}
 	t.Fatal("the request never got as far as it should have")
 	return nil
+}
+
+// contextOfStatus keeps the context of the first call since ctx was reset.
+type contextOfStatus struct {
+	backend.StatusProvider
+	ctx context.Context
+}
+
+func (s *contextOfStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
+	if s.ctx == nil {
+		s.ctx = ctx
+	}
+	return s.StatusProvider.GetStatus(ctx)
 }
 
 // decodedValue is a value as a client could have written it.
