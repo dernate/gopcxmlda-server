@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // ClientErrorText returns the text of an error from decoding a request for
@@ -61,7 +63,7 @@ func replaceCause(text, cause, value, reason string) string {
 	if !found {
 		return text
 	}
-	if quoted := strconv.Quote(shortened(value)); !strings.Contains(before, quoted) {
+	if quoted := strconv.Quote(lexical.Shortened(value)); !strings.Contains(before, quoted) {
 		reason = quoted + " is " + reason
 	}
 	return before + reason + after

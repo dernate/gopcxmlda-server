@@ -30,6 +30,8 @@ import (
 	"sync"
 
 	"github.com/dernate/gopcxmlda-server/internal/element"
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // Namespace is the single XML namespace used by every OPC XML-DA 1.0
@@ -67,16 +69,7 @@ func (q QName) String() string {
 	if q.Space == "" {
 		return q.Local
 	}
-	return "{" + shortened(q.Space) + "}" + q.Local
-}
-
-// shortened returns the beginning of s, of at most 256 bytes.
-func shortened(s string) string {
-	const limit = 256
-	if len(s) <= limit {
-		return s
-	}
-	return strings.ToValidUTF8(s[:limit], "") + "..."
+	return "{" + lexical.Shortened(q.Space) + "}" + q.Local
 }
 
 // prefixScope is one decoded document's namespace-prefix context, used
@@ -107,19 +100,6 @@ type prefixBinding struct {
 	noURI bool
 }
 
-// countSteps, if a test has set it, is told how many entries a search over
-// something a client chose the size of has looked at. A request must not be
-// able to make that grow faster than itself, and counting shows it where
-// measuring time would depend on the machine. Every such search in this
-// package reports here; a new one has to as well.
-var countSteps func(n int)
-
-func steps(n int) {
-	if countSteps != nil {
-		countSteps(n)
-	}
-}
-
 // lookup returns the URI prefix is bound to at offset. ok is false if no
 // declaration of it is in scope there.
 func (t *prefixTable) lookup(prefix string, offset int64) (uri string, ok bool) {
@@ -133,7 +113,7 @@ func (t *prefixTable) bindingAt(prefix string, offset int64) prefixBinding {
 	}
 	bindings := t.bindings[prefix]
 	i := sort.Search(len(bindings), func(i int) bool {
-		steps(1)
+		valuecheck.CountSteps(1)
 		return bindings[i].offset > offset
 	}) - 1
 	if i < 0 {
@@ -507,11 +487,11 @@ func declaredPrefix(n xml.Name) (string, bool) {
 func localPrefixBinding(attrs []xml.Attr, prefix string) (string, bool) {
 	for i, a := range attrs {
 		if p, ok := declaredPrefix(a.Name); ok && p == prefix {
-			steps(i + 1)
+			valuecheck.CountSteps(i + 1)
 			return a.Value, true
 		}
 	}
-	steps(len(attrs))
+	valuecheck.CountSteps(len(attrs))
 	return "", false
 }
 
@@ -531,7 +511,7 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 	if uri, ok := localPrefixBinding(elemAttrs, prefix); ok {
 		switch {
 		case uri == xmlnsNamespace:
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", shortened(raw), shortened(prefix), uri)
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", lexical.Shortened(raw), lexical.Shortened(prefix), uri)
 		case uri != "":
 			return QName{Space: uri, Local: local}, nil
 		case prefix == "":
@@ -539,7 +519,7 @@ func resolveQNameIn(d *xml.Decoder, elemAttrs []xml.Attr, raw string) (QName, er
 			// this library's own encoder emits for an unqualified QName.
 			return QName{Local: local}, nil
 		default:
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is locally bound to the empty namespace", shortened(raw), shortened(prefix))
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is locally bound to the empty namespace", lexical.Shortened(raw), lexical.Shortened(prefix))
 		}
 	}
 	return resolveQName(d, raw)
@@ -550,8 +530,8 @@ func isLongNoURI(uri string) bool {
 	if len(uri) <= DefaultMaxNamespaceLength {
 		return false
 	}
-	steps(len(uri))
-	return !isAnyURI(uri)
+	valuecheck.CountSteps(len(uri))
+	return !lexical.IsAnyURI(uri)
 }
 
 // namesNoURI reports whether the prefix of raw, which resolveQNameIn has
@@ -605,12 +585,12 @@ func resolveQName(d *xml.Decoder, raw string) (QName, error) {
 	uri, ok := ps.table.lookup(prefix, d.InputOffset())
 	if !ok || (uri == "" && prefix != "") {
 		if prefix == "" {
-			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: %w", shortened(raw), errNoDefaultNamespace)
+			return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: %w", lexical.Shortened(raw), errNoDefaultNamespace)
 		}
-		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", shortened(raw), shortened(prefix))
+		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: unbound prefix %q", lexical.Shortened(raw), lexical.Shortened(prefix))
 	}
 	if uri == xmlnsNamespace {
-		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", shortened(raw), shortened(prefix), uri)
+		return QName{}, fmt.Errorf("xmlda: unresolvable QName %q: prefix %q is bound to the reserved namespace %s", lexical.Shortened(raw), lexical.Shortened(prefix), uri)
 	}
 	return QName{Space: uri, Local: local}, nil
 }
@@ -1011,7 +991,7 @@ func isNamespaceDecl(a xml.Attr) bool {
 // hasIdenticalDecl reports whether attrs already binds want's exact
 // prefix to want's exact URI.
 func hasIdenticalDecl(attrs []xml.Attr, want xml.Attr) bool {
-	steps(len(attrs))
+	valuecheck.CountSteps(len(attrs))
 	for _, a := range attrs {
 		if a.Name.Local == want.Name.Local && a.Value == want.Value {
 			return true
@@ -1115,8 +1095,8 @@ func decodePropertyNameElement(d *xml.Decoder, start xml.StartElement) (QName, e
 		// xs:QName, without a namespace.
 		qn, err = QName{Local: strings.TrimSpace(holder.Text)}, nil
 	}
-	if err == nil && !isNCName(qn.Local) {
-		err = fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", shortened(holder.Text))
+	if err == nil && !lexical.IsNCName(qn.Local) {
+		err = fmt.Errorf("xmlda: PropertyNames %q is not a qualified name", lexical.Shortened(holder.Text))
 	}
 	if err != nil {
 		return QName{}, &propertyNameError{err}

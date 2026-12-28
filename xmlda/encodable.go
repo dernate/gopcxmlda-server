@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // otherBuiltInTypes are the types that every schema has without defining them,
@@ -28,15 +30,15 @@ import (
 // must refer to one (XML Schema Part 1, §3.3.4, cvc-id). The value of one item
 // cannot know what else is in a response.
 var otherBuiltInTypes = map[string]func(literal string) bool{
-	"anyType": nil, "anySimpleType": isAnyText,
+	"anyType": nil, "anySimpleType": lexical.IsAnyText,
 
-	"gYearMonth": calendar("Y-M"), "gYear": calendar("Y"), "gMonthDay": calendar("--M-D"), "gDay": calendar("---D"), "gMonth": calendar("--M"),
-	"hexBinary": isHexBinary, "anyURI": isAnyURI,
+	"gYearMonth": lexical.Calendar("Y-M"), "gYear": lexical.Calendar("Y"), "gMonthDay": lexical.Calendar("--M-D"), "gDay": lexical.Calendar("---D"), "gMonth": lexical.Calendar("--M"),
+	"hexBinary": lexical.IsHexBinary, "anyURI": lexical.IsAnyURI,
 
-	"normalizedString": isAnyText, "token": isAnyText, "language": isLanguage,
-	"NMTOKEN": isNMTOKENLiteral, "NMTOKENS": isNMTOKENSLiteral, "Name": isNameLiteral, "NCName": isNCNameLiteral,
-	"integer": isIntegerLiteral, "nonPositiveInteger": isNonPositiveInteger, "negativeInteger": isNegativeInteger,
-	"nonNegativeInteger": isNonNegativeInteger, "positiveInteger": isPositiveInteger,
+	"normalizedString": lexical.IsAnyText, "token": lexical.IsAnyText, "language": lexical.IsLanguage,
+	"NMTOKEN": lexical.IsNMTOKEN, "NMTOKENS": lexical.IsNMTOKENS, "Name": lexical.IsName, "NCName": lexical.IsNCNameLiteral,
+	"integer": lexical.IsInteger, "nonPositiveInteger": lexical.IsNonPositiveInteger, "negativeInteger": lexical.IsNegativeInteger,
+	"nonNegativeInteger": lexical.IsNonNegativeInteger, "positiveInteger": lexical.IsPositiveInteger,
 }
 
 // CheckEncodable reports whether v can be put on the wire, and if not,
@@ -62,7 +64,7 @@ func (v Value) CheckEncodable() error {
 	if !v.IsValid() {
 		return errors.New("xmlda: the value was never constructed and has no type")
 	}
-	if !isNCName(v.typeName.Local) || !v.possibleNamespace(v.typeName.Space) {
+	if !lexical.IsNCName(v.typeName.Local) || !v.possibleNamespace(v.typeName.Space) {
 		return fmt.Errorf("xmlda: %s is not a possible name of a type", v.typeName)
 	}
 	if v.kind == KindUnknown {
@@ -90,11 +92,11 @@ func (v Value) CheckEncodable() error {
 	switch v.kind {
 	case KindScalar:
 		if qn, ok := v.scalar.(QName); ok {
-			checkedBytes(len(qn.Local))
+			valuecheck.CountBytes(len(qn.Local))
 			switch {
-			case !isNCName(qn.Local) || !v.possibleNamespace(qn.Space):
+			case !lexical.IsNCName(qn.Local) || !v.possibleNamespace(qn.Space):
 				reason = "it is not a qualified name"
-			case !v.longNamespaceOK && !isAnyURI(qn.Space):
+			case !v.longNamespaceOK && !lexical.IsAnyURI(qn.Space):
 				reason = noNamespaceURI
 			}
 			break
@@ -149,6 +151,18 @@ func (v Value) CheckEncodable() error {
 	return nil
 }
 
+// simpleContent returns the text of raw, the content of a value of a simple
+// type; ok is false if there is an element in it.
+func simpleContent(raw []byte) (text string, ok bool) {
+	valuecheck.CountBytes(len(raw))
+	if !lexical.HasMarkup(raw) {
+		// Without markup it is the text itself, if it is one at all.
+		text = string(raw)
+		return text, ValidText(text)
+	}
+	return valuecheck.RawText(raw)
+}
+
 // noNamespaceURI is what is wrong with a QName whose namespace could be
 // written, but not be part of a value: "an anyURI and an NCName" (XML Schema
 // Part 2 §3.2.18).
@@ -163,7 +177,7 @@ func (v Value) possibleNamespace(uri string) bool {
 	if v.longNamespaceOK {
 		return true
 	}
-	steps(len(uri))
+	valuecheck.CountSteps(len(uri))
 	return ValidText(uri)
 }
 
@@ -173,38 +187,15 @@ func (v Value) possibleNamespace(uri string) bool {
 // anything else, so that a client gets another string than the one meant.
 // Text from devices often is in another encoding, such as ISO-8859-1, and has
 // to be converted, or is no text but bytes, for which there is NewBytes.
-func ValidText(s string) bool {
-	if !utf8.ValidString(s) {
-		return false
-	}
-	for i := 0; i < len(s); {
-		// Eight bytes at a time as long as they are ASCII without control
-		// characters, which nearly all text is.
-		if i+8 <= len(s) {
-			const each, high = 0x0101010101010101, 0x8080808080808080
-			w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
-				uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
-			if w&high == 0 && (w-0x20*each)&high == 0 {
-				i += 8
-				continue
-			}
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
-			return false
-		}
-	}
-	return true
-}
+func ValidText(s string) bool { return lexical.ValidText(s) }
 
 // unencodableScalar returns why val has no literal in type t, "" if it has
 // one. Types not listed have one for every value their Go type can hold.
 func unencodableScalar(val any, t ScalarType) string {
 	switch val := val.(type) {
 	case Decimal:
-		checkedBytes(len(val))
-		if !isDecimalLiteral(string(val)) {
+		valuecheck.CountBytes(len(val))
+		if !lexical.IsDecimal(string(val)) {
 			return "it is not a decimal literal"
 		}
 	case string:
@@ -214,7 +205,7 @@ func unencodableScalar(val any, t ScalarType) string {
 			}
 			break
 		}
-		checkedBytes(len(val))
+		valuecheck.CountBytes(len(val))
 		if !ValidText(val) {
 			return "it contains bytes that are not UTF-8, or characters that XML does not have"
 		}
@@ -224,7 +215,7 @@ func unencodableScalar(val any, t ScalarType) string {
 		if t == TypeDateTime && val.UTC().Year() < 1 || t == TypeDate && val.Year() < 1 {
 			return "it lies before the year 1"
 		}
-		if t == TypeDate && !hasXSDTimezone(val) {
+		if t == TypeDate && !lexical.HasTimezone(val) {
 			return "its timezone offset is not a whole number of minutes up to 14 hours"
 		}
 	}

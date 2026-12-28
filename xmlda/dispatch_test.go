@@ -1,8 +1,6 @@
 package xmlda
 
-import (
-	"testing"
-)
+import "testing"
 
 func envelopeFor(prefixDecl, bodyContent string) []byte {
 	return []byte(`<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" ` + prefixDecl + `>` +

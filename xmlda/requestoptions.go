@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // RequestOptions carries the common per-request options accepted by Read,
@@ -52,7 +54,7 @@ func (o RequestOptions) RequestedLocaleID() (id string, ok bool) {
 // MarshalXML implements xml.Marshaler.
 //
 // It exists so RequestDeadline goes out in this library's single
-// canonical wire time form (formatWireTime: UTC, millisecond precision)
+// canonical wire time form (lexical.FormatDateTime: UTC, millisecond precision)
 // rather than through time.Time's own MarshalText, which encoding/xml
 // would otherwise call for an ",attr" field and which emits the process's
 // local offset and nanosecond precision.
@@ -68,7 +70,7 @@ func (o RequestOptions) MarshalXML(e *xml.Encoder, start xml.StartElement) error
 	addBool("ReturnItemPath", o.ReturnItemPath)
 	addBool("ReturnItemName", o.ReturnItemName)
 	if o.RequestDeadline != nil {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "RequestDeadline"}, Value: formatWireTime(*o.RequestDeadline)})
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "RequestDeadline"}, Value: lexical.FormatDateTime(*o.RequestDeadline)})
 	}
 	if o.ClientRequestHandle != "" {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "ClientRequestHandle"}, Value: o.ClientRequestHandle})

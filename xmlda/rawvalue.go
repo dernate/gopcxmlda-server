@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // This file handles the content of a <Value> whose xsi:type this package
@@ -36,37 +38,6 @@ func checkDeclaration(prefix, uri string) error {
 	return nil
 }
 
-// isNCName reports whether s is a name without colon, which is what each
-// half of a qualified name has to be (Namespaces in XML 1.0 §4; the
-// character classes are those of XML 1.0, fifth edition, §2.3).
-func isNCName(s string) bool {
-	for i, r := range s {
-		if !isNameStartChar(r) && (i == 0 || !isLaterNameChar(r)) {
-			return false
-		}
-	}
-	return s != ""
-}
-
-func isNameStartChar(r rune) bool {
-	switch {
-	case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', r == '_',
-		0xC0 <= r && r <= 0x2FF && r != 0xD7 && r != 0xF7,
-		0x370 <= r && r <= 0x1FFF && r != 0x37E,
-		0x200C <= r && r <= 0x200D, 0x2070 <= r && r <= 0x218F,
-		0x2C00 <= r && r <= 0x2FEF, 0x3001 <= r && r <= 0xD7FF,
-		0xF900 <= r && r <= 0xFDCF, 0xFDF0 <= r && r < 0xFFFD,
-		0x10000 <= r && r <= 0xEFFFF:
-		return true
-	}
-	return false
-}
-
-func isLaterNameChar(r rune) bool {
-	return '0' <= r && r <= '9' || r == '-' || r == '.' || r == 0xB7 ||
-		0x300 <= r && r <= 0x36F || 0x203F <= r && r <= 0x2040
-}
-
 // decodeUnknown always reports consumed=true, for the same reason
 // decodeScalar does: an innerxml decode reads through the end tag.
 func (v *Value) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) (bool, error) {
@@ -76,7 +47,7 @@ func (v *Value) decodeUnknown(d *xml.Decoder, start xml.StartElement, tn QName) 
 	if err := d.DecodeElement(&holder, &start); err != nil {
 		return true, fmt.Errorf("xmlda: decoding unrecognized-type value %s: %w", tn, err)
 	}
-	if !isNCName(tn.Local) {
+	if !lexical.IsNCName(tn.Local) {
 		return true, fmt.Errorf("xmlda: xsi:type %s is not a qualified name", tn)
 	}
 	// A map, not a search per prefix: a client chooses how many
@@ -184,7 +155,7 @@ func checkRawContent(inner []byte, outside func(prefix string) (string, bool)) (
 // scope: its own declarations included.
 func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, error)) error {
 	check := func(n xml.Name) (uri string, err error) {
-		if !isNCName(n.Local) {
+		if !lexical.IsNCName(n.Local) {
 			return "", fmt.Errorf("%q is not a qualified name", flatName(n).Local)
 		}
 		return resolve(n.Space)
@@ -196,7 +167,7 @@ func checkRawNames(t xml.StartElement, resolve func(prefix string) (string, erro
 		if _, ok := declaredPrefix(a.Name); ok {
 			continue
 		}
-		if a.Name.Space == "" && isNCName(a.Name.Local) {
+		if a.Name.Space == "" && lexical.IsNCName(a.Name.Local) {
 			continue // the default namespace is not for attributes
 		}
 		uri, err := check(a.Name)
@@ -302,7 +273,7 @@ func (v Value) marshalUnknown(e *xml.Encoder, start xml.StartElement) error {
 // it is not allowed or not expected, with no error to signal it. Comments
 // are dropped because they carry no value.
 func writeRawInnerXML(e *xml.Encoder, raw []byte) error {
-	if !hasMarkup(raw) && ValidText(string(raw)) {
+	if !lexical.HasMarkup(raw) && ValidText(string(raw)) {
 		return e.EncodeToken(xml.CharData(raw)) // what the loop does, ten times as fast
 	}
 	// RawToken, not Token: the names are to be written as they were read.

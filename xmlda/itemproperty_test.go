@@ -1,8 +1,6 @@
 package xmlda
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestStandardPropertyName(t *testing.T) {
 	cases := []struct {

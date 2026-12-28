@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // repeatf concatenates format for 0..n-1.
@@ -21,7 +23,7 @@ func repeatf(n int, format string) string {
 // used to cost n*n steps: seconds to minutes of CPU for one request below
 // the body limit, spent before any limit on items applies.
 //
-// It counts steps (see countSteps) instead of measuring time, so it does
+// It counts steps (see valuecheck.Steps) instead of measuring time, so it does
 // not depend on the machine.
 func TestScopeCost_IsLinear(t *testing.T) {
 	const n = 1000
@@ -56,8 +58,9 @@ func TestScopeCost_IsLinear(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			total := 0
-			countSteps = func(n int) { total += n }
-			defer func() { countSteps = nil }()
+			count := func(n int) { total += n }
+			valuecheck.Steps.Store(&count)
+			defer valuecheck.Steps.Store(nil)
 
 			var values struct {
 				Items []ItemValue `xml:"Items"`

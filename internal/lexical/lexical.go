@@ -1,126 +1,22 @@
-package xmlda
-
-import (
-	"bytes"
-	"encoding/xml"
-	"errors"
-	"fmt"
-	"io"
-	"strconv"
-	"strings"
-
-	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
-)
-
-// This file says which literals the built-in types of XML Schema have that
-// this package passes through without understanding them (otherBuiltInTypes).
-// The sections are those of XML Schema Part 2: Datatypes, second edition.
+// Package lexical says which texts are literals of the types of XML Schema, and
+// reads and writes those of dates, times and floats. It is what packages xmlda
+// and wire have in common of that; it knows only strings and neither values nor
+// XML documents.
+//
+// The sections it names are those of XML Schema Part 2: Datatypes, second
+// edition, which has all the types here.
 //
 // A value that is none of its type makes the response it is in invalid, for a
 // client that validates also the other items in it. The value is only looked
 // at here: what is passed on is what was received.
+package lexical
 
-// The types it does understand are in understoodTypes. A value of one goes to
-// the backend as a Go value, so what is no literal of the type has to be found
-// here: Go's parsers take 0x1p-2 for 0.25, 1_0 for 10 and T for true.
-
-// understoodTypes are the types that parseScalar parses, each with the check
-// for its literals, in which there is no more whitespace around them. What is a
-// literal but beyond the range of the Go type, such as 300 as a byte or a year
-// after 9999, is for the parser to refuse. Every text is a string.
-var understoodTypes = map[ScalarType]func(literal string) bool{
-	TypeString:  nil,
-	TypeBoolean: isBoolean,
-	TypeFloat:   isFloatLiteral, TypeDouble: isFloatLiteral,
-	TypeDecimal: isDecimalLiteral,
-	TypeLong:    isIntegerLiteral, TypeInt: isIntegerLiteral, TypeShort: isIntegerLiteral, TypeByte: isIntegerLiteral,
-	TypeUnsignedLong: isIntegerLiteral, TypeUnsignedInt: isIntegerLiteral, TypeUnsignedShort: isIntegerLiteral, TypeUnsignedByte: isIntegerLiteral,
-	TypeBase64Binary: isBase64Binary,
-	TypeDateTime:     calendar(dateTimeForm), TypeTime: calendar(timeForm), TypeDate: calendar(dateForm),
-	TypeDuration: ValidDuration,
-	TypeQName:    isQNameLiteral,
-}
-
-// toleratedLiterals are NOT literals of XML Schema, but accepted from a client in
-// any letter case, each for the literal it stands for. The keys are in lower
-// case. This is a deliberate deviation, decided by the owner of this library on
-// 2026-12-28, because known client libraries write them with their language's
-// own means:
-//
-//   - pyopcxmlda 0.1.3, client.py:862, puts Python's str(value) into <Value>:
-//     True, False, nan, inf, -inf
-//   - zeep 4.3.1, zeep/xsd/types/builtins.py:118 (double, str(value)) and :105
-//     (float, the same in upper case): nan, inf, -inf, NAN
-//   - opc-xml-da-client (Haskell, 2f92644),
-//     library/OpcXmlDaClient/Protocol/XmlConstruction.hs:421-425, uses show:
-//     Infinity, -Infinity
-//
-// Each has only one possible meaning, so no value is guessed. Nothing else is
-// accepted: not T or 0x1p-2, which Go's parsers would take. What the server
-// sends are always the literals of XML Schema.
-var toleratedLiterals = map[ScalarType]map[string]string{
-	TypeBoolean: {"true": "true", "false": "false"},
-	TypeFloat:   toleratedFloats,
-	TypeDouble:  toleratedFloats,
-}
-
-var toleratedFloats = map[string]string{
-	"nan": "NaN",
-	"inf": "INF", "+inf": "INF", "-inf": "-INF",
-	"infinity": "INF", "+infinity": "INF", "-infinity": "-INF",
-}
-
-// tolerated returns the literal that text stands for, if it is one of
-// toleratedLiterals.
-func tolerated(st ScalarType, text string) (literal string, ok bool) {
-	const longest = len("-infinity")
-	if len(text) > longest {
-		return "", false
-	}
-	var lower [longest]byte
-	for i := range len(text) {
-		c := text[i]
-		if 'A' <= c && c <= 'Z' { // only these: strings.ToLower makes an i of the Turkish İ
-			c += 'a' - 'A'
-		}
-		lower[i] = c
-	}
-	literal, ok = toleratedLiterals[st][string(lower[:len(text)])]
-	return literal, ok
-}
-
-// inboundLiteral returns the literal of type st that text is, or stands for
-// (toleratedLiterals), which a client sent, without the whitespace around it,
-// except for a string. The error quotes the
-// beginning of the text: it is for the client, see ClientErrorText.
-func inboundLiteral(st ScalarType, text string) (string, error) {
-	isLiteral, ok := understoodTypes[st]
-	if !ok {
-		return "", fmt.Errorf("xmlda: unsupported scalar type %q", st)
-	}
-	if isLiteral == nil {
-		return text, nil
-	}
-	text = collapse(text)
-	if literal, ok := tolerated(st, text); ok {
-		return literal, nil
-	}
-	if !isLiteral(text) {
-		reason := "not in the format XML Schema defines"
-		switch {
-		case st == TypeBoolean:
-			reason = "not a boolean"
-		case st == TypeFloat || st == TypeDouble || st == TypeDecimal:
-			reason = "not a number"
-		case isInteger(st):
-			reason = "not an integer"
-		case st == TypeDateTime || st == TypeDate || st == TypeTime:
-			reason += ", or there is no such date or time"
-		}
-		return "", fmt.Errorf("xmlda: invalid xsd:%s literal %q: %s", st, shortened(text), reason)
-	}
-	return text, nil
-}
+import (
+	"bytes"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
 
 // The checks are written by hand, not as regular expressions, because a client
 // chooses how long a literal is and how often a backend has to return it. They
@@ -130,60 +26,27 @@ func inboundLiteral(st ScalarType, text string) (string, error) {
 // after the other. A year or a duration has several at every digit, which made
 // that 130 to 170 nanoseconds.
 
-// checkedBytes tells a test how many bytes of a value are looked at.
-func checkedBytes(n int) {
-	if f := valuecheck.Counter.Load(); f != nil {
-		(*f)(n)
-	}
-}
-
-// simpleContent returns the text of raw, the content of a value of a simple
-// type; ok is false if there is an element in it, which no simple type allows
-// (XML Schema Part 1, §3.3.4, cvc-type 3.1.2).
-func simpleContent(raw []byte) (text string, ok bool) {
-	checkedBytes(len(raw))
-	if !hasMarkup(raw) {
-		// Without markup it is the text itself, if it is one at all.
-		text = string(raw)
-		return text, ValidText(text)
-	}
-	var sb strings.Builder
-	d := xml.NewDecoder(bytes.NewReader(raw))
-	for {
-		tok, err := d.RawToken()
-		if err != nil {
-			return sb.String(), errors.Is(err, io.EOF)
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			return "", false
-		case xml.CharData:
-			sb.Write(t)
-		}
-	}
-}
-
-// hasMarkup reports whether raw, the content of an element, may be something
+// HasMarkup reports whether raw, the content of an element, may be something
 // else than the text it stands for.
-func hasMarkup(raw []byte) bool {
+func HasMarkup(raw []byte) bool {
 	return bytes.IndexByte(raw, '<') >= 0 || bytes.IndexByte(raw, '&') >= 0 ||
 		bytes.IndexByte(raw, '>') >= 0 || bytes.IndexByte(raw, '\r') >= 0
 }
 
-// collapse removes the whitespace around s that does not count for any type
+// Collapse removes the whitespace around s that does not count for any type
 // but xsd:string and xsd:normalizedString (§4.3.6). Whitespace within s, which
 // becomes one space each, is allowed in the literals of NMTOKENS and
 // base64Binary only.
-func collapse(s string) string { return strings.Trim(s, xmlSpace) }
+func Collapse(s string) string { return strings.Trim(s, Space) }
 
-// xmlSpace is what XML 1.0 calls whitespace (§2.3), which is less than what
+// Space is what XML 1.0 calls whitespace (§2.3), which is less than what
 // strings.TrimSpace removes.
-const xmlSpace = " \t\r\n"
+const Space = " \t\r\n"
 
-// isAnyText is for the types for which every text is a literal, once its
+// IsAnyText is for the types for which every text is a literal, once its
 // whitespace has been replaced or collapsed: normalizedString (§3.3.1) and
 // token (§3.3.2), and anySimpleType, which has the literals of all types.
-func isAnyText(string) bool { return true }
+func IsAnyText(string) bool { return true }
 
 // digits returns how many digits s begins with.
 func digits(s string) int {
@@ -206,33 +69,34 @@ func cutSign(s string) (rest string, negative bool) {
 // number of digits, and on which side of zero it is. Zero may have either
 // sign, so -0 is a nonNegativeInteger.
 func integerLiteral(s string) (negative, zero, ok bool) {
-	s, negative = cutSign(collapse(s))
+	s, negative = cutSign(Collapse(s))
 	zero = strings.Trim(s, "0") == ""
 	return negative && !zero, zero, s != "" && digits(s) == len(s)
 }
 
-func isIntegerLiteral(s string) bool {
+// IsInteger: §3.3.13.
+func IsInteger(s string) bool {
 	_, _, ok := integerLiteral(s)
 	return ok
 }
 
-// isNonPositiveInteger and the next three: §3.3.14, 3.3.15, 3.3.20 and 3.3.25.
-func isNonPositiveInteger(s string) bool {
+// IsNonPositiveInteger and the next three: §3.3.14, 3.3.15, 3.3.20 and 3.3.25.
+func IsNonPositiveInteger(s string) bool {
 	negative, zero, ok := integerLiteral(s)
 	return ok && (negative || zero)
 }
 
-func isNegativeInteger(s string) bool {
+func IsNegativeInteger(s string) bool {
 	negative, _, ok := integerLiteral(s)
 	return ok && negative
 }
 
-func isNonNegativeInteger(s string) bool {
+func IsNonNegativeInteger(s string) bool {
 	negative, _, ok := integerLiteral(s)
 	return ok && !negative
 }
 
-func isPositiveInteger(s string) bool {
+func IsPositiveInteger(s string) bool {
 	negative, zero, ok := integerLiteral(s)
 	return ok && !negative && !zero
 }
@@ -250,15 +114,15 @@ func cutDecimal(s string) (rest string, ok bool) {
 	return s, before+after > 0
 }
 
-// isDecimalLiteral is for text without whitespace around it.
-func isDecimalLiteral(s string) bool {
+// IsDecimal is for text without whitespace around it.
+func IsDecimal(s string) bool {
 	rest, ok := cutDecimal(s)
 	return ok && rest == ""
 }
 
-// isFloatNumber: a literal of float or double (§3.2.4.1), without whitespace
+// IsFloatNumber: a literal of float or double (§3.2.4.1), without whitespace
 // around it, which is not one of INF, -INF and NaN.
-func isFloatNumber(s string) bool {
+func IsFloatNumber(s string) bool {
 	rest, ok := cutDecimal(s)
 	if !ok || rest == "" {
 		return ok
@@ -270,23 +134,23 @@ func isFloatNumber(s string) bool {
 	return exponent != "" && digits(exponent) == len(exponent)
 }
 
-// isFloatLiteral: §3.2.4.1 and §3.2.5.1.
-func isFloatLiteral(s string) bool {
-	return s == "INF" || s == "-INF" || s == "NaN" || isFloatNumber(s)
+// IsFloat: §3.2.4.1 and §3.2.5.1.
+func IsFloat(s string) bool {
+	return s == "INF" || s == "-INF" || s == "NaN" || IsFloatNumber(s)
 }
 
-// isBoolean: §3.2.2.1.
-func isBoolean(s string) bool { return s == "true" || s == "false" || s == "1" || s == "0" }
+// IsBoolean: §3.2.2.1.
+func IsBoolean(s string) bool { return s == "true" || s == "false" || s == "1" || s == "0" }
 
-// isBase64Binary: four characters for every three bytes, with padding at the
+// IsBase64Binary: four characters for every three bytes, with padding at the
 // end, and with whitespace anywhere (§3.2.16). If there is padding, the bits of
 // the last character that belong to no byte are zero.
-func isBase64Binary(s string) bool {
+func IsBase64Binary(s string) bool {
 	characters, padding, last := 0, 0, 0
 	for i := range len(s) {
 		c, value := s[i], 0
 		switch {
-		case strings.IndexByte(xmlSpace, c) >= 0:
+		case strings.IndexByte(Space, c) >= 0:
 			continue
 		case c == '=':
 			padding++
@@ -320,28 +184,28 @@ func isBase64Binary(s string) bool {
 	return false
 }
 
-// isQNameLiteral: a name that may have a prefix (§3.2.18). Whether the prefix is
+// IsQName: a name that may have a prefix (§3.2.18). Whether the prefix is
 // bound is another matter.
-func isQNameLiteral(s string) bool {
+func IsQName(s string) bool {
 	prefix, local, ok := strings.Cut(s, ":")
-	return isNCName(prefix) && (!ok || isNCName(local))
+	return IsNCName(prefix) && (!ok || IsNCName(local))
 }
 
-// The forms of isCalendar.
+// The forms of IsCalendar.
 const (
-	dateForm     = "Y-M-D"
-	timeForm     = "h:m:s"
-	dateTimeForm = dateForm + "T" + timeForm
+	DateForm     = "Y-M-D"
+	TimeForm     = "h:m:s"
+	DateTimeForm = DateForm + "T" + TimeForm
 )
 
-// calendar returns a check for the literals that consist of parts of a date
+// Calendar returns a check for the literals that consist of parts of a date
 // and time (§3.2.7 to 3.2.14), each part with a letter in form, and of an
 // optional timezone.
-func calendar(form string) func(string) bool {
-	return func(s string) bool { return isCalendar(form, collapse(s)) }
+func Calendar(form string) func(string) bool {
+	return func(s string) bool { return IsCalendar(form, Collapse(s)) }
 }
 
-func isCalendar(form, s string) bool {
+func IsCalendar(form, s string) bool {
 	month, day, hour, late := 0, 0, 0, false
 	leap := true // February has 29 days if no year is named
 	for i := range len(form) {
@@ -420,9 +284,9 @@ func isTimezone(s string) bool {
 	return okHours && okMinutes && (hours < 14 || minutes == 0)
 }
 
-// isHexBinary: two digits for each byte, of which there may be none (§3.2.15).
-func isHexBinary(s string) bool {
-	s = collapse(s)
+// IsHexBinary: two digits for each byte, of which there may be none (§3.2.15).
+func IsHexBinary(s string) bool {
+	s = Collapse(s)
 	for i := range len(s) {
 		if !isHexDigit(s[i]) {
 			return false
@@ -437,10 +301,10 @@ func isHexDigit(c byte) bool {
 
 func isLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 
-// isLanguage: the pattern of the type is [a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*
+// IsLanguage: the pattern of the type is [a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*
 // (§3.3.3).
-func isLanguage(s string) bool {
-	s = collapse(s)
+func IsLanguage(s string) bool {
+	s = Collapse(s)
 	first, length := true, 0
 	for i := range len(s) {
 		c := s[i]
@@ -456,10 +320,10 @@ func isLanguage(s string) bool {
 	return length > 0
 }
 
-// isNMTOKENLiteral: one or more characters that a name can have, in any order
+// IsNMTOKEN: one or more characters that a name can have, in any order
 // (§3.3.4; XML 1.0 §2.3).
-func isNMTOKENLiteral(s string) bool {
-	s = collapse(s)
+func IsNMTOKEN(s string) bool {
+	s = Collapse(s)
 	for _, r := range s {
 		if !isNameChar(r) {
 			return false
@@ -470,22 +334,22 @@ func isNMTOKENLiteral(s string) bool {
 
 func isNameChar(r rune) bool { return r == ':' || isNameStartChar(r) || isLaterNameChar(r) }
 
-// isNMTOKENSLiteral: at least one NMTOKEN, with whitespace between them
+// IsNMTOKENS: at least one NMTOKEN, with whitespace between them
 // (§3.3.5).
-func isNMTOKENSLiteral(s string) bool {
-	s = collapse(s)
+func IsNMTOKENS(s string) bool {
+	s = Collapse(s)
 	for _, r := range s {
-		if !isNameChar(r) && !strings.ContainsRune(xmlSpace, r) {
+		if !isNameChar(r) && !strings.ContainsRune(Space, r) {
 			return false
 		}
 	}
 	return s != ""
 }
 
-// isNameLiteral: an NCName that may have colons, also as its first character
+// IsName: an NCName that may have colons, also as its first character
 // (§3.3.6; XML 1.0 §2.3).
-func isNameLiteral(s string) bool {
-	s = collapse(s)
+func IsName(s string) bool {
+	s = Collapse(s)
 	for i, r := range s {
 		if !isNameChar(r) || i == 0 && r != ':' && !isNameStartChar(r) {
 			return false
@@ -494,8 +358,8 @@ func isNameLiteral(s string) bool {
 	return s != ""
 }
 
-// isNCNameLiteral: a name without a colon (§3.3.7).
-func isNCNameLiteral(s string) bool { return isNCName(collapse(s)) }
+// IsNCNameLiteral: a name without a colon (§3.3.7).
+func IsNCNameLiteral(s string) bool { return IsNCName(Collapse(s)) }
 
 // isScheme: the name of a URI scheme (RFC 2396, §3.1).
 func isScheme(s string) bool {
@@ -523,7 +387,7 @@ func isIPv6Authority(s string) bool {
 	return (ok || port == "") && digits(port) == len(port)
 }
 
-// isAnyURI: what is a URI reference (RFC 2396, amended by RFC 2732) once the
+// IsAnyURI: what is a URI reference (RFC 2396, amended by RFC 2732) once the
 // characters that a URI cannot have are escaped (§3.2.17). These are blanks,
 // quotes, brackets like < and {, and all that are not ASCII, so what is left to
 // check is where %, #, : and square brackets are. The latter are reserved
@@ -531,8 +395,8 @@ func isIPv6Authority(s string) bool {
 // what follows the scheme if that is no path (opaque_part), except as its first
 // character. An authority has them around an IPv6 address, and a path not at
 // all. As in later RFCs a scheme can stand alone.
-func isAnyURI(s string) bool {
-	s = collapse(s)
+func IsAnyURI(s string) bool {
+	s = Collapse(s)
 	for rest := s; ; {
 		var found bool
 		if _, rest, found = strings.Cut(rest, "%"); !found {
@@ -571,4 +435,110 @@ func isAnyURI(s string) bool {
 	}
 	path, _, _ := strings.Cut(s, "?")
 	return !strings.ContainsAny(path, "[]")
+}
+
+// IsNCName reports whether s is a name without colon, which is what each
+// half of a qualified name has to be (Namespaces in XML 1.0 §4; the
+// character classes are those of XML 1.0, fifth edition, §2.3).
+func IsNCName(s string) bool {
+	for i, r := range s {
+		if !isNameStartChar(r) && (i == 0 || !isLaterNameChar(r)) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func isNameStartChar(r rune) bool {
+	switch {
+	case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', r == '_',
+		0xC0 <= r && r <= 0x2FF && r != 0xD7 && r != 0xF7,
+		0x370 <= r && r <= 0x1FFF && r != 0x37E,
+		0x200C <= r && r <= 0x200D, 0x2070 <= r && r <= 0x218F,
+		0x2C00 <= r && r <= 0x2FEF, 0x3001 <= r && r <= 0xD7FF,
+		0xF900 <= r && r <= 0xFDCF, 0xFDF0 <= r && r < 0xFFFD,
+		0x10000 <= r && r <= 0xEFFFF:
+		return true
+	}
+	return false
+}
+
+func isLaterNameChar(r rune) bool {
+	return '0' <= r && r <= '9' || r == '-' || r == '.' || r == 0xB7 ||
+		0x300 <= r && r <= 0x36F || 0x203F <= r && r <= 0x2040
+}
+
+// ValidText reports whether an XML document can contain s: whether it is
+// valid UTF-8 and has only characters of XML 1.0 (§2.2), which leaves out
+// most control characters. The encoder would write U+FFFD in place of
+// anything else, so that a client gets another string than the one meant.
+// Text from devices often is in another encoding, such as ISO-8859-1, and has
+// to be converted, or is no text but bytes, for which there is NewBytes.
+func ValidText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for i := 0; i < len(s); {
+		// Eight bytes at a time as long as they are ASCII without control
+		// characters, which nearly all text is.
+		if i+8 <= len(s) {
+			const each, high = 0x0101010101010101, 0x8080808080808080
+			w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+				uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+			if w&high == 0 && (w-0x20*each)&high == 0 {
+				i += 8
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
+			return false
+		}
+	}
+	return true
+}
+
+// Shortened returns the beginning of s, of at most 256 bytes.
+func Shortened(s string) string {
+	const limit = 256
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "..."
+}
+
+// IsDuration: an optional sign, a mandatory "P", at least one component, in
+// their order, and a "T" if and only if a time component follows (§3.2.6.1).
+func IsDuration(s string) bool {
+	s, ok := strings.CutPrefix(strings.TrimPrefix(s, "-"), "P")
+	if !ok {
+		return false
+	}
+	units, inTime, found := "YMD", false, false // the units that can still come
+	for s != "" {
+		if s[0] == 'T' && !inTime {
+			units, inTime, found = "HMS", true, false
+			s = s[1:]
+			continue
+		}
+		n := digits(s)
+		if n == 0 || n == len(s) {
+			return false
+		}
+		if s[n] == '.' { // only seconds have a fraction
+			fraction := digits(s[n+1:])
+			n += 1 + fraction
+			if fraction == 0 || !inTime || n == len(s) || s[n] != 'S' {
+				return false
+			}
+		}
+		i := strings.IndexByte(units, s[n])
+		if i < 0 {
+			return false
+		}
+		units, found = units[i+1:], true
+		s = s[n+1:]
+	}
+	return found
 }

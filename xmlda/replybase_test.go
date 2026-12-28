@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 func TestReplyBase_RoundTrip(t *testing.T) {
@@ -74,7 +76,7 @@ func TestWireTime_IsUTCMilliseconds(t *testing.T) {
 	berlin := time.FixedZone("CEST", 2*60*60)
 	ts := time.Date(2026, 3, 4, 11, 30, 0, 123456789, berlin)
 
-	if got, want := formatWireTime(ts), "2026-03-04T09:30:00.123Z"; got != want {
+	if got, want := lexical.FormatDateTime(ts), "2026-03-04T09:30:00.123Z"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 

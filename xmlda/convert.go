@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // The two reasons for which ConvertTo fails, for use with errors.Is. A
@@ -149,11 +152,14 @@ func (v Value) convertScalar(t ScalarType) (Value, error) {
 		}
 	case time.Time:
 		if t == TypeString {
-			text, err := formatScalar(v.typ, val)
-			if err != nil {
-				return Value{}, ErrNotConvertible
+			switch v.typ {
+			case TypeDateTime:
+				return NewString(lexical.FormatDateTime(val)), nil
+			case TypeTime:
+				return NewString(lexical.FormatTime(val)), nil
+			case TypeDate:
+				return NewString(lexical.FormatDate(val)), nil
 			}
-			return NewString(text), nil
 		}
 	case bool:
 		switch {
@@ -367,10 +373,13 @@ func decimalTo(d Decimal, t ScalarType) (Value, error) {
 
 // stringTo converts a string, which has to be a literal of type t.
 func stringTo(s string, t ScalarType) (Value, error) {
-	s = collapse(s)
-	checkedBytes(len(s))
+	s = lexical.Collapse(s)
+	valuecheck.CountBytes(len(s))
 	var out Value
-	form := "" // of a date or time, see isCalendar
+	// Of a date or time, see lexical.IsCalendar.
+	form := ""
+	var parse func(string) (time.Time, error)
+	var construct func(time.Time) Value
 	switch t {
 	case TypeBoolean:
 		switch s {
@@ -389,7 +398,7 @@ func stringTo(s string, t ScalarType) (Value, error) {
 		case "NaN":
 			return floatTo(math.NaN(), 64, t)
 		}
-		if !isFloatNumber(s) {
+		if !lexical.IsFloatNumber(s) {
 			return Value{}, ErrNotConvertible
 		}
 		return parseFloatTo(s, t)
@@ -402,13 +411,13 @@ func stringTo(s string, t ScalarType) (Value, error) {
 	case TypeDuration:
 		out = NewDuration(s)
 	case TypeDateTime:
-		out, form = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, dateTimeForm
+		form, parse, construct = lexical.DateTimeForm, lexical.ParseDateTime, NewDateTime
 	case TypeTime:
-		out, form = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, timeForm
+		form, parse, construct = lexical.TimeForm, lexical.ParseTime, NewTime
 	case TypeDate:
-		out, form = Value{kind: KindScalar, typ: t, typeName: QName{XSDNamespace, string(t)}}, dateForm
+		form, parse, construct = lexical.DateForm, lexical.ParseDate, NewDate
 	default:
-		if !isIntegerLiteral(s) {
+		if !lexical.IsInteger(s) {
 			return Value{}, ErrNotConvertible
 		}
 		magnitude, err := strconv.ParseUint(strings.TrimLeft(s, "+-"), 10, 64)
@@ -418,14 +427,14 @@ func stringTo(s string, t ScalarType) (Value, error) {
 		return integerTo(s[0] == '-', magnitude, t)
 	}
 	if form != "" {
-		if !isCalendar(form, s) {
+		if !lexical.IsCalendar(form, s) {
 			return Value{}, ErrNotConvertible
 		}
-		parsed, err := parseScalar(t, s)
+		parsed, err := parse(s)
 		if err != nil {
 			return Value{}, ErrNotConvertible
 		}
-		out.scalar = parsed
+		out = construct(parsed)
 	}
 	if out.CheckEncodable() != nil {
 		return Value{}, ErrNotConvertible
@@ -456,7 +465,7 @@ func floatText(f float64, bitSize int) string {
 		return strconv.FormatFloat(f, 'f', -1, bitSize)
 	}
 	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return formatXSDFloat(f, bitSize)
+		return lexical.FormatFloat(f, bitSize)
 	}
 	return strconv.FormatFloat(f, 'e', -1, bitSize)
 }

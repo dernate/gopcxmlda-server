@@ -5,31 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
-
-// wireTimeLayout is the xsd:dateTime form this library emits everywhere:
-// UTC, fixed millisecond precision, with Go's "Z" spelling of the zero
-// offset (e.g. RcvTime="2026-08-24T18:22:45.921Z"). The real captured
-// traffic under testdata/responses/ spells the same instant
-// "…921+00:00"; both are the identical xsd:dateTime value, and "Z" is
-// what Go's Z07:00 layout produces for UTC.
-//
-// The previous time.RFC3339Nano emitted the process's local offset and a
-// variable-length fractional part ("…12:06:56.123718397+02:00"). Both are
-// legal xsd:dateTime, but neither is what peers expect: the specification
-// treats item timestamps as UTC throughout (property 108, timeZone, is
-// defined as the offset "between the item's UTC Timestamp and…"), and
-// clients that compare or subtract timestamps naively — without applying
-// the offset — silently read a server in a non-UTC zone as hours off.
-const wireTimeLayout = "2006-01-02T15:04:05.000Z07:00"
-
-// formatWireTime renders t as an xsd:dateTime in this library's single
-// canonical wire form. Used for every dateTime the server emits:
-// ReplyBase's RcvTime/ReplyTime, ItemValue's Timestamp, Status's
-// StartTime, and dateTime-typed Values.
-func formatWireTime(t time.Time) string {
-	return t.UTC().Format(wireTimeLayout)
-}
 
 // wireTime carries an xsd:dateTime that arrives as an XML *attribute*.
 //
@@ -40,7 +18,7 @@ func formatWireTime(t time.Time) string {
 // "T24:00:00" and surrounding whitespace. A conforming peer sending
 // HoldTime="2026-08-30T12:00:00" (no offset) therefore used to fault the
 // whole request, which for SubscriptionPolledRefresh means the client
-// cannot poll its subscription at all. parseXSDDateTime already accepted
+// cannot poll its subscription at all. lexical.ParseDateTime already accepted
 // those forms for element content; this type is what routes attribute
 // values through the same parser.
 //
@@ -78,7 +56,7 @@ func (w *wireTime) UnmarshalXMLAttr(attr xml.Attr) error {
 		w.absent = true
 		return nil
 	}
-	t, err := parseXSDDateTime(attr.Value)
+	t, err := lexical.ParseDateTime(attr.Value)
 	if err != nil {
 		return err
 	}
@@ -163,8 +141,8 @@ type ReplyBase struct {
 func (r ReplyBase) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	start.Attr = mergeAttrs(start.Attr, typeAttrs(e, start.Attr, QName{Space: Namespace, Local: "ReplyBase"})...)
 	start.Attr = append(start.Attr,
-		xml.Attr{Name: xml.Name{Local: "RcvTime"}, Value: formatWireTime(r.RcvTime)},
-		xml.Attr{Name: xml.Name{Local: "ReplyTime"}, Value: formatWireTime(r.ReplyTime)},
+		xml.Attr{Name: xml.Name{Local: "RcvTime"}, Value: lexical.FormatDateTime(r.RcvTime)},
+		xml.Attr{Name: xml.Name{Local: "ReplyTime"}, Value: lexical.FormatDateTime(r.ReplyTime)},
 	)
 	if r.ClientRequestHandle != "" {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "ClientRequestHandle"}, Value: r.ClientRequestHandle})

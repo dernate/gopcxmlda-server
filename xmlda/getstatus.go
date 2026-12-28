@@ -3,6 +3,8 @@ package xmlda
 import (
 	"encoding/xml"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // InterfaceVersion10 is the only SupportedInterfaceVersions value defined
@@ -54,12 +56,12 @@ type Status struct {
 }
 
 // MarshalXML implements xml.Marshaler. It exists only so StartTime goes
-// out in this library's canonical wire time form (formatWireTime: UTC,
+// out in this library's canonical wire time form (lexical.FormatDateTime: UTC,
 // millisecond precision) rather than through time.Time's own MarshalText,
 // which encoding/xml would otherwise call for an ",attr" field and which
 // emits the process's local offset and nanosecond precision.
 func (s Status) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
-	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "StartTime"}, Value: formatWireTime(s.StartTime)})
+	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "StartTime"}, Value: lexical.FormatDateTime(s.StartTime)})
 	if s.ProductVersion != "" {
 		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "ProductVersion"}, Value: s.ProductVersion})
 	}

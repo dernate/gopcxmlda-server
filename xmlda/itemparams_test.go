@@ -1,8 +1,6 @@
 package xmlda
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestMergeItemParams_Precedence(t *testing.T) {
 	reqPath, listPath, itemPath := "req", "list", "item"

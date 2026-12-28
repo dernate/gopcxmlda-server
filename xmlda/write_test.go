@@ -1,8 +1,6 @@
 package xmlda
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestWriteRequest_RoundTrip(t *testing.T) {
 	v1 := NewInt32(42)

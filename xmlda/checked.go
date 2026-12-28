@@ -5,6 +5,7 @@ import (
 	"hash/maphash"
 	"time"
 
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
@@ -82,6 +83,11 @@ func (v *Value) checkOnce() error {
 func init() {
 	valuecheck.Check = func(value any) error { return value.(*Value).checkOnce() }
 	valuecheck.Size = func(value any) (sent, content int64) { return value.(*Value).size() }
+	valuecheck.SetRaw = func(value, raw any) {
+		r := raw.(RawValue)
+		*value.(*Value) = Value{kind: KindUnknown, typeName: r.TypeName, raw: r}
+	}
+	valuecheck.AllowLongNamespace = func(value any) { value.(*Value).longNamespaceOK = true }
 }
 
 // size is valuecheck.Size. The first size is smaller for a raw value, whose
@@ -93,7 +99,7 @@ func (v *Value) size() (sent, content int64) {
 	switch v.kind {
 	case KindUnknown:
 		n := int64(len(v.raw.InnerXML))
-		if v.typeName.Space == XSDNamespace && !hasMarkup(v.raw.InnerXML) {
+		if v.typeName.Space == XSDNamespace && !lexical.HasMarkup(v.raw.InnerXML) {
 			return n, n
 		}
 		return 0, n

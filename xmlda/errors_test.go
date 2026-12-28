@@ -1,8 +1,6 @@
 package xmlda
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestErrorCode_IsErrorIsSuccess(t *testing.T) {
 	cases := []struct {

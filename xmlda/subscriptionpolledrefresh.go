@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // SubscriptionPolledRefreshRequest is the request for the
@@ -42,7 +44,7 @@ type SubscriptionPolledRefreshRequest struct {
 func (r SubscriptionPolledRefreshRequest) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	start.Name = xml.Name{Local: "SubscriptionPolledRefresh"}
 	if r.HoldTime != nil {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "HoldTime"}, Value: formatWireTime(*r.HoldTime)})
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "HoldTime"}, Value: lexical.FormatDateTime(*r.HoldTime)})
 	}
 	start.Attr = append(start.Attr,
 		xml.Attr{Name: xml.Name{Local: "WaitTime"}, Value: strconv.FormatInt(int64(r.WaitTime), 10)},

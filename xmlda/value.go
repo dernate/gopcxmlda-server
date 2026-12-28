@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // ScalarType identifies an OPC XML-DA scalar wire type by its xsi:type
@@ -85,37 +88,8 @@ func (k Kind) String() string {
 // least one component, in their order, and a "T" if and only if a time
 // component follows.
 func ValidDuration(s string) bool {
-	checkedBytes(len(s))
-	s, ok := strings.CutPrefix(strings.TrimPrefix(s, "-"), "P")
-	if !ok {
-		return false
-	}
-	units, inTime, found := "YMD", false, false // the units that can still come
-	for s != "" {
-		if s[0] == 'T' && !inTime {
-			units, inTime, found = "HMS", true, false
-			s = s[1:]
-			continue
-		}
-		n := digits(s)
-		if n == 0 || n == len(s) {
-			return false
-		}
-		if s[n] == '.' { // only seconds have a fraction
-			fraction := digits(s[n+1:])
-			n += 1 + fraction
-			if fraction == 0 || !inTime || n == len(s) || s[n] != 'S' {
-				return false
-			}
-		}
-		i := strings.IndexByte(units, s[n])
-		if i < 0 {
-			return false
-		}
-		units, found = units[i+1:], true
-		s = s[n+1:]
-	}
-	return found
+	valuecheck.CountBytes(len(s))
+	return lexical.IsDuration(s)
 }
 
 // Decimal preserves the exact lexical xsd:decimal wire text. VT_CY (the
@@ -127,8 +101,8 @@ type Decimal string
 // NewDecimal validates s as an xsd:decimal literal and returns it as a
 // Decimal. It returns an error if s is not a valid decimal lexical form.
 func NewDecimal(s string) (Decimal, error) {
-	checkedBytes(len(s))
-	if !isDecimalLiteral(s) {
+	valuecheck.CountBytes(len(s))
+	if !lexical.IsDecimal(s) {
 		return "", fmt.Errorf("xmlda: %q is not a valid xsd:decimal literal", s)
 	}
 	return Decimal(s), nil
@@ -1371,77 +1345,6 @@ func elementAt(a Array, i int) (any, error) {
 
 // --- scalar parsing/formatting ---
 
-// dateTimeLayouts are the accepted lexical forms of an xsd:dateTime.
-//
-// The list is wider than RFC 3339 on purpose. xsd:dateTime's timezone
-// offset is OPTIONAL (XSD Part 2 §3.2.7: a value with no offset denotes
-// an unspecified/local zone), and a date alone is accepted as an interop
-// tolerance for peers that shorten a midnight value. That one is for the
-// attributes that say how a request is to be processed (RequestDeadline,
-// HoldTime): a value to be written and its Timestamp have to be a literal, see
-// inboundLiteral. Go's own
-// time.Time.UnmarshalText — which encoding/xml calls for any time.Time
-// field — accepts only RFC 3339 and so rejects a conforming offsetless
-// value outright; that is why no dateTime anywhere in this package is
-// decoded through a plain time.Time field. See wireTime (replybase.go).
-var dateTimeLayouts = []string{
-	time.RFC3339Nano,
-	"2006-01-02T15:04:05.999999999",
-	"2006-01-02Z07:00",
-	"2006-01-02",
-}
-
-// normalizeEndOfDay rewrites the xsd:dateTime end-of-day form
-// "<date>T24:00:00" into the equivalent "<date+1>T00:00:00", reporting
-// whether it did. XSD Part 2 defines 24:00:00 as a synonym for midnight
-// of the following day; Go's time.Parse rejects hour 24 outright, so a
-// conforming peer using that form would otherwise fault the request.
-//
-// The rewrite only applies when the matched text is the whole time
-// component — what follows must be either nothing or a timezone
-// designator — so a value that merely contains those digits elsewhere is
-// left alone.
-func normalizeEndOfDay(s string) (string, bool) {
-	const endOfDay = "T24:00:00"
-	i := strings.Index(s, endOfDay)
-	if i < 0 {
-		return s, false
-	}
-	rest := s[i+len(endOfDay):]
-	if fraction, ok := strings.CutPrefix(rest, ".0"); ok {
-		rest = strings.TrimLeft(fraction, "0")
-	}
-	if rest != "" && rest != "Z" && !strings.HasPrefix(rest, "+") && !strings.HasPrefix(rest, "-") {
-		return s, false
-	}
-	return s[:i] + "T00:00:00" + rest, true
-}
-
-// parseXSDDateTime parses an xsd:dateTime literal. One without a timezone
-// is taken for UTC, which is what the specification uses throughout.
-func parseXSDDateTime(s string) (time.Time, error) {
-	t, err := parseXSDDateTimeZone(s)
-	if t.Location() == NoTimezone {
-		t = t.UTC()
-	}
-	return t, err
-}
-
-// parseXSDDateTimeZone is parseXSDDateTime, except that the result is in
-// NoTimezone if the literal has none.
-func parseXSDDateTimeZone(s string) (time.Time, error) {
-	s = strings.TrimSpace(s)
-	base, endOfDay := normalizeEndOfDay(s)
-	t, err := parseLayouts(base, dateTimeLayouts)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:dateTime value: %w", s, err)
-	}
-	if endOfDay {
-		t = t.AddDate(0, 0, 1)
-	}
-	return t, nil
-}
-
 // NoTimezone is the location of a time.Time that came from an xsd:time or
 // xsd:date literal without a timezone. XSD Part 2 §3.2.8 makes the
 // timezone optional, and leaving it out says something else than Z does,
@@ -1457,113 +1360,14 @@ func parseXSDDateTimeZone(s string) (time.Time, error) {
 // allows it, but there are clients that reject such a dateTime, and with it
 // the whole response, all other items included. Values that such clients are
 // to read should be given a timezone. Any other location has one.
-var NoTimezone = time.FixedZone("unspecified", 0)
-
-// parseLayouts parses s by the first of layouts that fits. The result is
-// in NoTimezone if that layout has no timezone.
-func parseLayouts(s string, layouts []string) (time.Time, error) {
-	var lastErr error
-	for _, layout := range layouts {
-		var t time.Time
-		var err error
-		if strings.HasSuffix(layout, "Z07:00") {
-			t, err = time.Parse(layout, s)
-		} else {
-			t, err = time.ParseInLocation(layout, s, NoTimezone)
-		}
-		if err == nil {
-			return t, nil
-		}
-		lastErr = err
-	}
-	return time.Time{}, lastErr
-}
-
-// maxTimezoneOffset is the largest offset a timezone may have, in seconds
-// (XSD Part 2 §3.2.7.3).
-const maxTimezoneOffset = 14 * 60 * 60
-
-// hasXSDTimezone reports whether t's offset is one XML Schema can express:
-// whole minutes, and no more than 14 hours either way.
-func hasXSDTimezone(t time.Time) bool {
-	_, offset := t.Zone()
-	return offset%60 == 0 && -maxTimezoneOffset <= offset && offset <= maxTimezoneOffset
-}
-
-// formatTimezone renders t's timezone the way an xsd:time or xsd:date
-// literal ends in it.
-func formatTimezone(t time.Time) string {
-	if t.Location() == NoTimezone {
-		return ""
-	}
-	return t.Format("Z07:00")
-}
-
-// timeLayouts are the accepted lexical forms of a standalone xsd:time
-// literal (OQ-12): an optional fractional-second component, and an
-// optional timezone (either "Z" or a numeric offset) — tried most-specific
-// first since time.Parse requires the whole string to match one layout
-// exactly (no partial/leftover match).
-var timeLayouts = []string{
-	"15:04:05.999999999Z07:00",
-	"15:04:05Z07:00",
-	"15:04:05.999999999",
-	"15:04:05",
-}
-
-// parseXSDTime parses a standalone xsd:time literal. Go's time.Parse fills
-// in the fields absent from the layout (year 0, month 1, day 1) — exactly
-// the "drop the component this type doesn't carry" behavior xsd:time
-// needs, with no separate zeroing step. For the timezone see parseLayouts.
-// 24:00:00 is midnight here as well, and without a date the same as 00:00:00.
-func parseXSDTime(s string) (time.Time, error) {
-	s = strings.TrimSpace(s)
-	normalized, _ := normalizeEndOfDay("T" + s)
-	t, err := parseLayouts(normalized[1:], timeLayouts)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:time value: %w", s, err)
-	}
-	return t, nil
-}
-
-// dateLayouts are the accepted lexical forms of a standalone xsd:date
-// literal (OQ-12): the calendar date, with an optional (and, per real
-// traffic, non-conformant but tolerated) timezone suffix.
-var dateLayouts = []string{
-	"2006-01-02Z07:00",
-	"2006-01-02",
-}
-
-// parseXSDDate parses a standalone xsd:date literal, dropping any
-// time-of-day component the same way parseXSDTime drops the date.
-func parseXSDDate(s string) (time.Time, error) {
-	s = strings.TrimSpace(s)
-	t, err := parseLayouts(s, dateLayouts)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("xmlda: %q is not a valid xsd:date value: %w", s, err)
-	}
-	return t, nil
-}
-
-func formatXSDFloat(f float64, bitSize int) string {
-	switch {
-	case math.IsNaN(f):
-		return "NaN"
-	case math.IsInf(f, 1):
-		return "INF"
-	case math.IsInf(f, -1):
-		return "-INF"
-	default:
-		return strconv.FormatFloat(f, 'g', -1, bitSize)
-	}
-}
+var NoTimezone = lexical.NoTimezone
 
 func parseBytesLiteral(s string) ([]byte, error) {
 	// What inboundLiteral lets through is such a literal; this is only the
 	// second line of defense. There may be whitespace between the characters
 	// (XML Schema Part 2 §3.2.16).
 	s = strings.Map(func(r rune) rune {
-		if strings.ContainsRune(xmlSpace, r) {
+		if strings.ContainsRune(lexical.Space, r) {
 			return -1
 		}
 		return r
@@ -1609,19 +1413,19 @@ func parseScalar(st ScalarType, text string) (any, error) {
 	case TypeBoolean:
 		b, err := strconv.ParseBool(text)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:boolean literal %q: %w", lexical.Shortened(text), err)
 		}
 		return b, nil
 	case TypeFloat:
 		f, err := strconv.ParseFloat(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:float literal %q: %w", lexical.Shortened(text), err)
 		}
 		return float32(f), nil
 	case TypeDouble:
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:double literal %q: %w", lexical.Shortened(text), err)
 		}
 		return f, nil
 	case TypeDecimal:
@@ -1629,59 +1433,59 @@ func parseScalar(st ScalarType, text string) (any, error) {
 	case TypeLong:
 		i, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:long literal %q: %w", lexical.Shortened(text), err)
 		}
 		return i, nil
 	case TypeInt:
 		i, err := strconv.ParseInt(text, 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:int literal %q: %w", lexical.Shortened(text), err)
 		}
 		return int32(i), nil
 	case TypeShort:
 		i, err := strconv.ParseInt(text, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:short literal %q: %w", lexical.Shortened(text), err)
 		}
 		return int16(i), nil
 	case TypeByte:
 		i, err := strconv.ParseInt(text, 10, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:byte literal %q: %w", lexical.Shortened(text), err)
 		}
 		return int8(i), nil
 	case TypeUnsignedLong:
 		u, err := parseUnsigned(text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedLong literal %q: %w", lexical.Shortened(text), err)
 		}
 		return u, nil
 	case TypeUnsignedInt:
 		u, err := parseUnsigned(text, 32)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedInt literal %q: %w", lexical.Shortened(text), err)
 		}
 		return uint32(u), nil
 	case TypeUnsignedShort:
 		u, err := parseUnsigned(text, 16)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedShort literal %q: %w", lexical.Shortened(text), err)
 		}
 		return uint16(u), nil
 	case TypeUnsignedByte:
 		u, err := parseUnsigned(text, 8)
 		if err != nil {
-			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", shortened(text), err)
+			return nil, fmt.Errorf("xmlda: invalid xsd:unsignedByte literal %q: %w", lexical.Shortened(text), err)
 		}
 		return uint8(u), nil
 	case TypeBase64Binary:
 		return parseBytesLiteral(text)
 	case TypeDateTime:
-		return parseXSDDateTime(text)
+		return lexical.ParseDateTime(text)
 	case TypeTime:
-		return parseXSDTime(text)
+		return lexical.ParseTime(text)
 	case TypeDate:
-		return parseXSDDate(text)
+		return lexical.ParseDate(text)
 	case TypeDuration:
 		d := text
 		if !ValidDuration(d) {
@@ -1726,13 +1530,13 @@ func formatScalar(st ScalarType, val any) (string, error) {
 		if !ok {
 			return bad("float32")
 		}
-		return formatXSDFloat(float64(v), 32), nil
+		return lexical.FormatFloat(float64(v), 32), nil
 	case TypeDouble:
 		v, ok := val.(float64)
 		if !ok {
 			return bad("float64")
 		}
-		return formatXSDFloat(v, 64), nil
+		return lexical.FormatFloat(v, 64), nil
 	case TypeDecimal:
 		v, ok := val.(Decimal)
 		if !ok {
@@ -1798,26 +1602,19 @@ func formatScalar(st ScalarType, val any) (string, error) {
 		if !ok {
 			return bad("time.Time")
 		}
-		return formatWireTime(v), nil
+		return lexical.FormatDateTime(v), nil
 	case TypeTime:
 		v, ok := val.(time.Time)
 		if !ok {
 			return bad("time.Time")
 		}
-		// Only the time-of-day component is ever on the wire for xsd:time —
-		// Format simply ignores the date fields of the stored time.Time
-		// (which NewTime keeps as originally passed, e.g. a caller's
-		// "now"), symmetric with parseXSDTime dropping them on decode.
-		if !hasXSDTimezone(v) {
-			v = v.UTC() // the same point in time, in a timezone that can be written
-		}
-		return v.Format("15:04:05.999999999") + formatTimezone(v), nil
+		return lexical.FormatTime(v), nil
 	case TypeDate:
 		v, ok := val.(time.Time)
 		if !ok {
 			return bad("time.Time")
 		}
-		return v.Format("2006-01-02") + formatTimezone(v), nil
+		return lexical.FormatDate(v), nil
 	case TypeDuration:
 		v, ok := val.(string)
 		if !ok {
@@ -2092,7 +1889,7 @@ func standardType(types map[QName]ScalarType, qn QName) (ScalarType, bool) {
 	if len(qn.Space) > max(len(XSDNamespace), len(Namespace)) {
 		return "", false
 	}
-	steps(len(qn.Space))
+	valuecheck.CountSteps(len(qn.Space))
 	t, ok := types[qn]
 	return t, ok
 }
@@ -2198,7 +1995,7 @@ func (v *Value) unmarshalXML(d *xml.Decoder, start xml.StartElement, depth int) 
 // attribute is a missing one (§3.1.2 p.28).
 func isNilled(attrs []xml.Attr) (bool, error) {
 	v, _ := attrValue(attrs, xml.Name{Space: XSINamespace, Local: "nil"})
-	if collapse(v) == "" {
+	if lexical.Collapse(v) == "" {
 		return false, nil
 	}
 	v, err := inboundLiteral(TypeBoolean, v)
@@ -2250,7 +2047,7 @@ var errDirective = errors.New("xmlda: a markup declaration in a value")
 // noContent is textContent for an element that must be empty.
 func noContent(d *xml.Decoder, reason error) error {
 	text, err := textContent(d)
-	if err == nil && collapse(text) != "" {
+	if err == nil && lexical.Collapse(text) != "" {
 		err = reason
 	}
 	return err
@@ -2346,7 +2143,7 @@ func (v *Value) decodeScalar(d *xml.Decoder, start xml.StartElement, st ScalarTy
 		// With the timezone, or the lack of one, because a
 		// ValueTypeQualifier may yet turn this into an xsd:time or
 		// xsd:date, where it matters.
-		scalar, err = parseXSDDateTimeZone(text)
+		scalar, err = lexical.ParseDateTimeZone(text)
 	}
 	if err != nil {
 		return true, err
@@ -2488,7 +2285,7 @@ func (v *Value) decodeArray(d *xml.Decoder, elemType ScalarType, tn QName, depth
 func textInArray(tok xml.Token) error {
 	switch t := tok.(type) {
 	case xml.CharData:
-		if len(bytes.Trim(t, xmlSpace)) > 0 {
+		if len(bytes.Trim(t, lexical.Space)) > 0 {
 			return errors.New("text between the elements")
 		}
 	case xml.Directive:

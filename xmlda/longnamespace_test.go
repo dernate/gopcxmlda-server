@@ -7,13 +7,15 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 )
 
 // TestLongNamespace_IsNotReadForEveryValue: without a limit on identifiers,
 // all values of a request can have a type in one namespace whose name is
 // megabytes long. Each one read that name, to check and to look up the type,
 // so that a request of 4 MiB took from 30 seconds to over two minutes. It
-// counts steps (see countSteps) instead of measuring time.
+// counts steps (see valuecheck.Steps) instead of measuring time.
 func TestLongNamespace_IsNotReadForEveryValue(t *testing.T) {
 	const n, length = 200, 50_000
 	array := func(elem string) string {
@@ -29,8 +31,9 @@ func TestLongNamespace_IsNotReadForEveryValue(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			total := 0
-			countSteps = func(n int) { total += n }
-			defer func() { countSteps = nil }()
+			count := func(n int) { total += n }
+			valuecheck.Steps.Store(&count)
+			defer valuecheck.Steps.Store(nil)
 			doc, err := NewDocumentWithLimits([]byte(`<ItemList xmlns="`+Namespace+`" xmlns:xsd="`+XSDNamespace+`" xmlns:xsi="`+XSINamespace+
 				`" xmlns:q="`+strings.Repeat("n", length)+`">`+items+`</ItemList>`), DocumentLimits{})
 			if err != nil {

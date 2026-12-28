@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // ItemValueList is the shared <RItemList> shape used by Read and Write
@@ -159,7 +161,7 @@ func (iv ItemValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		start.Attr = mergeAttrs(start.Attr, qnameAttr(e, start.Attr, "ResultID", iv.ResultID.QName)...)
 	}
 	if iv.Timestamp != nil {
-		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "Timestamp"}, Value: formatWireTime(*iv.Timestamp)})
+		start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "Timestamp"}, Value: lexical.FormatDateTime(*iv.Timestamp)})
 	}
 	value := iv.Value
 	if value != nil {
@@ -248,7 +250,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	if raw, ok := attrValue(start.Attr, xml.Name{Local: "Timestamp"}); ok && strings.TrimSpace(raw) != "" {
 		// An empty Timestamp is "no timestamp", for the same reason an
 		// empty RequestDeadline is (see wireTime, replybase.go).
-		// parseXSDDateTime, not a time.Time struct field: xsd:dateTime's
+		// lexical.ParseDateTime, not a time.Time struct field: xsd:dateTime's
 		// timezone offset is optional and time.Time.UnmarshalText's is
 		// not, so a conforming Write carrying
 		// Timestamp="2026-08-30T12:00:00" used to fault the entire
@@ -256,7 +258,7 @@ func (iv *ItemValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		var t time.Time
 		raw, err := inboundLiteral(TypeDateTime, raw)
 		if err == nil {
-			t, err = parseXSDDateTime(raw)
+			t, err = lexical.ParseDateTime(raw)
 		}
 		if err != nil {
 			record("Timestamp", ErrFail, err)
@@ -423,7 +425,7 @@ func (v Value) withQualifier() (Value, QName, error) {
 		text = timeOfDayDate + "T" + text
 	case TypeDate:
 		t := v.scalar.(time.Time)
-		text = t.Format("2006-01-02") + "T00:00:00" + formatTimezone(t)
+		text = t.Format("2006-01-02") + "T00:00:00" + lexical.FormatTimezone(t)
 	}
 	// Held as text, because a dateTime would be written in UTC.
 	// What it consists of has just been checked.

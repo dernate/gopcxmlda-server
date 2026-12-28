@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // marshalValue marshals v with its own root element (Value.MarshalXML
@@ -939,7 +941,7 @@ func TestParseXSDDateTime_AcceptsFullLexicalSpace(t *testing.T) {
 		{"2026-08-30", time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)},
 	}
 	for _, c := range cases {
-		got, err := parseXSDDateTime(c.in)
+		got, err := lexical.ParseDateTime(c.in)
 		if err != nil {
 			t.Errorf("parseXSDDateTime(%q): %v", c.in, err)
 			continue
@@ -951,7 +953,7 @@ func TestParseXSDDateTime_AcceptsFullLexicalSpace(t *testing.T) {
 
 	// An offset is still honored where present, rather than silently
 	// treated as UTC.
-	got, err := parseXSDDateTime("2026-08-30T12:00:00+02:00")
+	got, err := lexical.ParseDateTime("2026-08-30T12:00:00+02:00")
 	if err != nil {
 		t.Fatalf("offset form: %v", err)
 	}
@@ -960,7 +962,7 @@ func TestParseXSDDateTime_AcceptsFullLexicalSpace(t *testing.T) {
 	}
 
 	for _, bad := range []string{"", "junk", "2026-13-01T00:00:00Z", "2026-08-30T25:00:00Z", "2026-08-30T24:30:00Z"} {
-		if _, err := parseXSDDateTime(bad); err == nil {
+		if _, err := lexical.ParseDateTime(bad); err == nil {
 			t.Errorf("parseXSDDateTime(%q) unexpectedly succeeded", bad)
 		}
 	}
