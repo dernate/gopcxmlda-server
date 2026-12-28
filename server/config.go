@@ -186,10 +186,11 @@ type Config struct {
 	MaxConcurrentPolledRefresh int
 	// BackendTimeout bounds how long the server waits for a backend call, also
 	// for a backend that ignores its context. It ends the waiting, not the
-	// call: the call runs on a goroutine of its own, which Go cannot cancel,
-	// and is left behind. A context deadline alone is only a request to stop,
-	// and a call blocked in a device library would hold its request, and the
-	// request's MaxConcurrentRequests slot, for as long as it blocks.
+	// call: the call runs on a goroutine of its own, which Go cannot stop, and
+	// is left behind. Its context is cancelled then, so a backend that honours
+	// it leaves nothing behind. A context deadline alone is only a request to
+	// stop, and a call blocked in a device library would hold its request, and
+	// the request's MaxConcurrentRequests slot, for as long as it blocks.
 	//
 	// The calls a request makes (Read, Write, Browse, GetProperties,
 	// GetStatus, and those of Subscribe) are given up after BackendTimeout or

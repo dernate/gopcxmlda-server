@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -166,4 +169,139 @@ func TestBackendTimeout_AbandonedStatusFetchesPileUp(t *testing.T) {
 			})
 		})
 	}
+}
+
+// ctxBackend blocks the calls of the named method, and counts those, until
+// their context is done. Reads of a Write without return values do not exist.
+type ctxBackend struct {
+	calledBackend
+	method    string
+	inBackend *atomic.Int64
+}
+
+func (c ctxBackend) wait(ctx context.Context, method string) {
+	if c.method != method {
+		return
+	}
+	c.inBackend.Add(1)
+	<-ctx.Done()
+	c.inBackend.Add(-1)
+}
+
+func (c ctxBackend) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
+	c.wait(ctx, "GetStatus")
+	return c.calledBackend.GetStatus(ctx)
+}
+
+func (c ctxBackend) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	c.wait(ctx, "Read")
+	return c.calledBackend.Read(ctx, items)
+}
+
+func (c ctxBackend) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	c.wait(ctx, "Write")
+	return c.calledBackend.Write(ctx, items)
+}
+
+func (c ctxBackend) Browse(ctx context.Context, _ backend.BrowseRequest) (backend.BrowseResult, error) {
+	c.wait(ctx, "Browse")
+	return backend.BrowseResult{}, nil
+}
+
+func (c ctxBackend) GetProperties(ctx context.Context, items []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+	c.wait(ctx, "GetProperties")
+	return make([]backend.Result[[]backend.Property], len(items)), nil
+}
+
+// heldWriter takes the reply only once release is closed: a request that is
+// still under way after its backend call was given up.
+type heldWriter struct {
+	*httptest.ResponseRecorder
+	release chan struct{}
+}
+
+func (w heldWriter) Write(b []byte) (int, error) {
+	<-w.release
+	return w.ResponseRecorder.Write(b)
+}
+
+// WriteString is what io.WriteString would use of the recorder.
+func (w heldWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
+
+// TestBackendTimeout_CancelsTheContextOfTheCall: a backend learns from its
+// context that the server has given the call up, so that one that honours it
+// leaves nothing behind. It does not have to wait for the end of the request.
+func TestBackendTimeout_CancelsTheContextOfTheCall(t *testing.T) {
+	const items = `<ItemList><Items ItemName="A"/></ItemList>`
+	read := opElement("Read", "", items)
+	write := opElement("Write", `ReturnValuesOnReply="true"`, `<ItemList>`+writeItem("A", intValue)+`</ItemList>`)
+	for name, tc := range map[string]struct {
+		method, body string
+		noCache      bool
+	}{
+		"Read":                         {method: "Read", body: read},
+		"Write":                        {method: "Write", body: write},
+		"the read of what was written": {method: "Read", body: write},
+		"Browse":                       {method: "Browse", body: opElement("Browse", "", "")},
+		"GetProperties":                {method: "GetProperties", body: opElement("GetProperties", "", `<ItemIDs ItemName="A"/>`)},
+		"GetStatus":                    {method: "GetStatus", body: getStatusRequestBody("c")},
+		"the server state":             {method: "GetStatus", body: read},
+		"the server state, not cached": {method: "GetStatus", body: read, noCache: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				be := ctxBackend{calledBackend{&atomic.Int64{}}, tc.method, &atomic.Int64{}}
+				cfg := Config{RequestTimeout: time.Hour, BackendTimeout: 10 * time.Second, ReapInterval: 24 * time.Hour}
+				if tc.noCache {
+					cfg.StatusCacheTTL = -1
+				}
+				h := newTestHandler(t, backend.Backend{Status: be, Reader: be, Writer: be, Browser: be, Properties: be}, cfg, bubbleClock{})
+				w := heldWriter{httptest.NewRecorder(), make(chan struct{})}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+					req.Header.Set("Content-Type", "text/xml")
+					h.ServeHTTP(w, req)
+				}()
+				time.Sleep(9 * time.Second)
+				synctest.Wait()
+				if n := be.inBackend.Load(); n != 1 {
+					t.Errorf("%d calls in the backend before BackendTimeout, want 1", n)
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if n := be.inBackend.Load(); n != 0 {
+					t.Errorf("%d calls left behind after BackendTimeout, want none", n)
+				}
+				close(w.release)
+				<-done
+				synctest.Wait()
+				_ = h.Shutdown(context.Background())
+			})
+		})
+	}
+}
+
+// TestBackendTimeout_StatusFetchesLeaveNothingBehind: request after request, of
+// a GetStatus that honours its context.
+func TestBackendTimeout_StatusFetchesLeaveNothingBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		be := ctxBackend{calledBackend{&atomic.Int64{}}, "GetStatus", &atomic.Int64{}}
+		h := newTestHandler(t, backend.Backend{Status: be, Reader: be},
+			Config{RequestTimeout: 30 * time.Second, BackendTimeout: 10 * time.Second, ReapInterval: time.Hour}, bubbleClock{})
+		for range 5 {
+			start := time.Now()
+			resp := doPostSOAP(h, opElement("Read", "", `<ItemList><Items ItemName="A"/></ItemList>`))
+			_ = resp.Body.Close()
+			if got := time.Since(start); got != 10*time.Second {
+				t.Errorf("answered after %v, want 10s", got)
+			}
+		}
+		synctest.Wait()
+		if n := be.inBackend.Load(); n != 0 {
+			t.Errorf("%d calls of GetStatus left behind, want none", n)
+		}
+		_ = h.Shutdown(context.Background())
+	})
 }

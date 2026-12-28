@@ -269,7 +269,7 @@ func (h *Handler) writeRecovered(ctx context.Context, items []backend.WriteReque
 			err = errBackendPanicked
 		}
 	}()
-	return observeBackend(ctx, h, "Write", h.cfg.BackendTimeout, func() ([]backend.Result[backend.WriteOutcome], error) {
+	return observeBackend(ctx, h, "Write", h.cfg.BackendTimeout, func(ctx context.Context) ([]backend.Result[backend.WriteOutcome], error) {
 		return h.backend.Writer.Write(ctx, items)
 	})
 }

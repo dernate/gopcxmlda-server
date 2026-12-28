@@ -102,7 +102,7 @@ func (h *Handler) handleRead(ctx context.Context, w http.ResponseWriter, doc *wi
 			results[i] = timedOut
 		}
 	default:
-		backendResults, err := observeBackend(ctx, h, "Read", h.cfg.BackendTimeout, func() ([]backend.Result[backend.ItemSample], error) {
+		backendResults, err := observeBackend(ctx, h, "Read", h.cfg.BackendTimeout, func(ctx context.Context) ([]backend.Result[backend.ItemSample], error) {
 			return h.backend.Reader.Read(ctx, readItems)
 		})
 		if err != nil && requestDeadlineExpired(ctx) {

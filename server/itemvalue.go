@@ -276,9 +276,24 @@ func msToDuration(ms int32) time.Duration {
 // data source behind it is slow", which is usually the first question
 // asked when a client complains, so wiring it is worth more than deleting
 // it.
-func observeBackend[T any](ctx context.Context, h *Handler, operation string, timeout time.Duration, call func() (T, error)) (T, error) {
+//
+// call is to hand the backend the context it is given, which is cancelled when
+// the call is given up: a backend that honours its context then leaves nothing
+// behind. That of an answered call ends with ctx.
+func observeBackend[T any](ctx context.Context, h *Handler, operation string, timeout time.Duration, call func(context.Context) (T, error)) (T, error) {
 	start := h.clk.Now()
-	v, err := callBounded(ctx, timeout, call, func(p backendPanic) { h.logPanic(operation, p) })
+	callCtx, cancel := callContext(ctx)
+	var returned atomic.Bool
+	defer func() {
+		if !returned.Load() { // given up, or it did not return at all
+			cancel()
+		}
+	}()
+	v, err := callBounded(ctx, timeout, func() (T, error) {
+		v, err := call(callCtx)
+		returned.Store(true)
+		return v, err
+	}, func(p backendPanic) { h.logPanic(operation, p) })
 	h.metrics.ObserveBackendLatency(operation, h.clk.Now().Sub(start))
 	return v, err
 }
