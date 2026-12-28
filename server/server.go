@@ -155,8 +155,15 @@ const (
 var handshakeReasons = []struct{ start, kind string }{
 	{"EOF", noiseOfClients},
 	{"unexpected EOF", noiseOfClients},
-	{"read ", noiseOfClients},
-	{"write ", noiseOfClients},
+	// With the network, since a file that a callback cannot read gives "read /...".
+	{"read tcp ", noiseOfClients},
+	{"read tcp4 ", noiseOfClients},
+	{"read tcp6 ", noiseOfClients},
+	{"read unix ", noiseOfClients},
+	{"write tcp ", noiseOfClients},
+	{"write tcp4 ", noiseOfClients},
+	{"write tcp6 ", noiseOfClients},
+	{"write unix ", noiseOfClients},
 	{"local error: ", noiseOfClients}, // the server's alert about a message
 	{"client sent an HTTP request to an HTTPS server", noiseOfClients},
 	{"tls: first record does not look like a TLS handshake", noiseOfClients},

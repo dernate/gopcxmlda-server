@@ -26,6 +26,11 @@ func serve(t *testing.T, srv *Server) (addr string, stopped <-chan error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveOn(t, srv, ln)
+}
+
+func serveOn(t *testing.T, srv *Server, ln net.Listener) (addr string, stopped <-chan error) {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	t.Cleanup(func() {

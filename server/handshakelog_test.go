@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +252,65 @@ func TestServer_ServerNameIsNoAlert(t *testing.T) {
 	waitFor(t, "an entry about the certificate", eventually, func() bool { return entries("remote error: tls: bad certificate") > 0 })
 	if n := entries(": no certificate"); n != 1 {
 		t.Errorf("%d entries about names, want 1", n)
+	}
+}
+
+// TestServer_ConnectionErrorsHideNoFileError: a connection that fails and a file
+// that cannot be read both give "read ...". A certificate's file can be a directory
+// if it is mounted wrongly.
+func TestServer_ConnectionErrorsHideNoFileError(t *testing.T) {
+	for _, network := range []string{"tcp", "tcp4", "tcp6", "unix"} {
+		t.Run(network, func(t *testing.T) {
+			dir := t.TempDir()
+			address := map[string]string{"tcp": "127.0.0.1:0", "tcp4": "127.0.0.1:0", "tcp6": "[::1]:0"}[network]
+			if address == "" {
+				address = filepath.Join(dir, "s")
+			}
+			ln, err := net.Listen(network, address)
+			if err != nil {
+				t.Skipf("not possible here: %v", err)
+			}
+			logger := &recordingLogger{}
+			srv, err := NewServer("unused", Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, Logger: logger},
+				Config{ReadHeaderTimeout: 300 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv.TLSConfig = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+				_, err := os.ReadFile(dir)
+				return nil, err
+			}}
+			address, _ = serveOn(t, srv, ln)
+			logged := func(what string) bool {
+				for _, line := range logger.Lines() {
+					if strings.Contains(line, "TLS handshake error") && strings.Contains(line, what) {
+						return true
+					}
+				}
+				return false
+			}
+			idle, err := net.Dial(network, address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = idle.Close() }()
+			waitFor(t, "an entry about the idle connection", eventually, func() bool { return logged("read " + network + " ") })
+			waitFor(t, "an entry about the file", eventually, func() bool { // not the first time if the machine is slow
+				if c, err := tls.Dial(network, address, &tls.Config{InsecureSkipVerify: true}); err == nil { //nolint:gosec // the server refuses
+					_ = c.Close()
+					t.Fatal("the handshake succeeded")
+				}
+				return logged("read " + dir)
+			})
+			for reason, want := range map[string]string{
+				"write " + network + " a->b: broken pipe": noiseOfClients,
+				"write " + dir + ": is a directory":       handshakeCallback,
+			} {
+				if kind, _ := handshakeReason(reason); kind != want {
+					t.Errorf("%q counts as %q, want %q", reason, kind, want)
+				}
+			}
+		})
 	}
 }
 
