@@ -1,6 +1,6 @@
 # Requirements
 
-The requirements of the OPC XML-DA 1.0 specification for a server, one per row, in the order of the [specification](../OPCDataAccessXMLSpecification.pdf). Page numbers are those printed in its footer. Where and how each requirement is met, and by which test, is in the [traceability matrix](traceability-matrix.md) under the same ID. IDs are stable and also appear in code comments.
+The requirements of the OPC XML-DA 1.0 specification for a server, one per row, in the order of the [specification](../OPCDataAccessXMLSpecification.pdf). Page numbers are those printed in its footer. A row that rests on SOAP and not on this specification names the SOAP version and section in place of a page. Where and how each requirement is met, and by which test, is in the [traceability matrix](traceability-matrix.md) under the same ID. IDs are stable and also appear in code comments.
 
 Priority: **M** required of a server, **S** recommended, **O** optional.
 
@@ -14,6 +14,9 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-TRANSPORT-001 | p.10 | M | Messages are carried in the body of a SOAP envelope (SOAP 1.1). |
 | REQ-TRANSPORT-002 | p.80 | M | The transport is HTTP. |
 | REQ-TRANSPORT-003 | pp.97-99 | M | A request is accepted with the `SOAPAction` of the WSDL (namespace plus operation name); the operation is identified from the body. |
+| REQ-TRANSPORT-004 | SOAP 1.1 §3; SOAP 1.2 Part 1 §5 | M | A message has no document type declaration; a request that has one, or another markup declaration, is refused. |
+| REQ-TRANSPORT-005 | SOAP 1.1 §4.1.2; SOAP 1.2 Part 1 §2.8 | M | An Envelope of an unknown namespace is a `VersionMismatch` fault. |
+| REQ-TRANSPORT-006 | SOAP 1.1 §4; SOAP 1.2 Part 1 §5 | M | `Header` and `Body` are those of the Envelope's namespace; a request has a `Body`. |
 
 ## Localization (§2.4)
 

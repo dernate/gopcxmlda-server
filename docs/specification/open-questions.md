@@ -115,6 +115,16 @@ sends its own times in.
 A requested rate of 0 is answered with 0 or with the fastest practical rate (§2.5.3, p. 17). **Reading:** the
 server answers with `MinSamplingRate`, or with what `backend.SamplingRateReviser` returns.
 
+### OQ-29: Which combinations of value, quality and timestamp a server may refuse
+
+§3.4.1 (p. 52) has two sentences that pull apart: "The servers must either support writing none of these
+qualifying attributes, or they must support writing all on a per item basis." and "If a client attempts to
+write any value, quality, timestamp combination and the server does not support the requested combination
+(which could be a single quantity such as just timestamp), then the server will not perform any write and will
+return the E_NOTSUPPORTED error code." **Decision:** the first is read strictly: per item, a quality and a
+timestamp are taken, each and both, or neither. It is the backend's part, and the conformance kit fails a
+backend that takes only one of them ([ADR-023](../architecture/decisions/023-writing-qualifiers.md)).
+
 ## Settled
 
 | No. | Question | Decision |
