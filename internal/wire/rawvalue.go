@@ -29,6 +29,9 @@ func checkDeclaration(prefix, uri string) error {
 	if err := checkReservedNames(prefix, uri); err != nil {
 		return err
 	}
+	if prefix != "" && !lexical.IsNCName(prefix) {
+		return fmt.Errorf("xmlda: %q is declared as a prefix, but is no name", lexical.Shortened(prefix))
+	}
 	if prefix != "" && uri == "" {
 		return fmt.Errorf("xmlda: prefix %q is bound to the empty namespace", lexical.Shortened(prefix))
 	}
