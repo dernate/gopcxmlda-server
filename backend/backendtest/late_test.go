@@ -289,3 +289,51 @@ func TestSuite_WaitsForALateWriteBeforeRestoring(t *testing.T) {
 		t.Errorf("after the suite the item is %s, it was 3", show(s.Value))
 	}
 }
+
+// slowPerItem is a backend whose Read takes time for every item. With hang,
+// one of many items does not return in its time either.
+type slowPerItem struct {
+	*dev
+	hang bool
+}
+
+func (s slowPerItem) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	each := callWait / 40
+	if s.hang && len(items) > 10 {
+		each = callWait / 10
+	}
+	time.Sleep(time.Duration(len(items)) * each)
+	return s.dev.Read(ctx, items)
+}
+
+// TestSuite_GivesAReadOfManyItemsMoreTime: fifty items may take longer than one
+// call is given, and if it is too long, the number is said.
+func TestSuite_GivesAReadOfManyItemsMoreTime(t *testing.T) {
+	shortWaits(t)
+	d := newDev()
+	fixture := func(hang bool) Fixture {
+		f := d.fix(xmlda.NewFloat64(2.5), false)
+		f.Backend.Reader = slowPerItem{d, hang}
+		return f
+	}
+	if _, ok := os.LookupEnv(childCase); ok {
+		Run(t, func(*testing.T) Fixture { return fixture(true) })
+		return
+	}
+	if runCapturing(t, "shape", func(t *testing.T, f Fixture) {
+		g := &guard{t: t, state: &runState{hung: map[string]string{}}}
+		f.Backend = g.backend(f.Backend)
+		testReadResultShape(t, f)
+	}, fixture(false)) {
+		t.Error("a Read of fifty items was not given more time than one call")
+	}
+	out := output(t, "too slow")
+	for _, want := range []string{
+		"Read of 50 items did not return within 2.633",
+		"not checked: Read of 50 items did not return within 2.633",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log does not say %q", want)
+		}
+	}
+}

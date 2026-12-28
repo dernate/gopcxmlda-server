@@ -357,8 +357,8 @@ func checkCallsReturn(t *testing.T, f Fixture, state *runState) {
 	cancel()
 	returns := func(method string, call func()) {
 		t.Helper()
-		if check, ok := state.hung[method]; ok {
-			t.Errorf("not checked: %s did not return within %v in %s", method, callWait, check)
+		if first, ok := state.hung[method]; ok {
+			t.Errorf("not checked: %s", first)
 			return
 		}
 		callReturns(t, method, call)

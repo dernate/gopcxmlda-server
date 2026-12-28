@@ -14,8 +14,8 @@ import (
 
 // runState is what the checks of one Run share.
 type runState struct {
-	// hung holds the names of the methods that did not return, each with the
-	// check that found out. No later check is judged by such a method: it
+	// hung holds the names of the methods that did not return, each with what
+	// is said about the first call that did not. No later check is judged by such a method: it
 	// fails at once, with that as the cause.
 	hung map[string]string
 	// abandoned are the items of the Writes that did not return, each with
@@ -60,14 +60,20 @@ type guard struct {
 // It must be called from the goroutine of the check.
 func within[R any](g *guard, ctx context.Context, method string, keep bool, call func(context.Context) (R, error), abandoned ...func()) (R, error) {
 	g.t.Helper()
+	return withinFor(g, ctx, method, method, callWait, keep, call, abandoned...)
+}
+
+// withinFor is within for a call that is named what and has limit to return.
+func withinFor[R any](g *guard, ctx context.Context, method, what string, limit time.Duration, keep bool, call func(context.Context) (R, error), abandoned ...func()) (R, error) {
+	g.t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	if keep {
 		g.t.Cleanup(cancel)
 	} else {
 		defer cancel()
 	}
-	if check, ok := g.state.hung[method]; ok && !g.restoring {
-		g.t.Fatalf("not checked: %s did not return within %v in %s", method, callWait, check)
+	if first, ok := g.state.hung[method]; ok && !g.restoring {
+		g.t.Fatalf("not checked: %s", first)
 	}
 	type outcome struct {
 		result   R
@@ -88,7 +94,7 @@ func within[R any](g *guard, ctx context.Context, method string, keep bool, call
 		o.result, o.err = call(ctx)
 		returned = true
 	}()
-	timer := time.NewTimer(callWait)
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case o := <-done:
@@ -99,9 +105,9 @@ func within[R any](g *guard, ctx context.Context, method string, keep bool, call
 	case <-timer.C:
 		cancel()
 		if _, ok := g.state.hung[method]; !ok {
-			g.state.hung[method] = path.Base(g.t.Name())
+			g.state.hung[method] = fmt.Sprintf("%s did not return within %v in %s", what, limit, path.Base(g.t.Name()))
 		}
-		g.t.Errorf("%s did not return within %v. The check ends here, and the goroutine of the call is left behind.", method, callWait)
+		g.t.Errorf("%s did not return within %v. The check ends here, and the goroutine of the call is left behind.", what, limit)
 		for _, note := range abandoned {
 			note()
 		}
@@ -171,7 +177,13 @@ type guardedReader struct {
 
 func (r guardedReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
 	r.g.t.Helper()
-	return within(r.g, ctx, "Read", false, func(ctx context.Context) ([]backend.Result[backend.ItemSample], error) {
+	// Many items take a device longer than one: each further one has a
+	// thirtieth of callWait more.
+	what, limit := "Read", callWait
+	if n := len(items); n > 1 {
+		what, limit = fmt.Sprintf("Read of %d items", n), callWait+time.Duration(n-1)*(callWait/30)
+	}
+	return withinFor(r.g, ctx, "Read", what, limit, false, func(ctx context.Context) ([]backend.Result[backend.ItemSample], error) {
 		return r.b.Read(ctx, items)
 	})
 }
