@@ -428,3 +428,10 @@ func TestSuite_CatchesAWrongDataType(t *testing.T) {
 		"property value of an impossible type",
 	)
 }
+
+// TestSuite_CatchesASuccessWithoutAValue - an S_ code comes with the value.
+func TestSuite_CatchesASuccessWithoutAValue(t *testing.T) {
+	catches(t,
+		"property with S_ code and no value",
+	)
+}

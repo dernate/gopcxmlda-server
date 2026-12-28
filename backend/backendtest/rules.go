@@ -63,6 +63,10 @@ func checkSample(t *testing.T, what string, s backend.ItemSample) {
 func checkProperties(t *testing.T, what string, props []backend.Property) {
 	t.Helper()
 	for _, p := range props {
+		if p.ResultID.IsSuccess() && !p.Value.IsValid() {
+			t.Errorf("%s: the property %v has the code %s and no value, although values were asked for; an S_ code "+
+				"says that there is one. Use an E_ code, or xmlda.NewNil.", what, p.QName(), p.ResultID.Local)
+		}
 		if !p.Value.IsValid() || p.Value.IsNil() {
 			continue
 		}
