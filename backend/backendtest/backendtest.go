@@ -381,6 +381,9 @@ func testReadValuesAreEncodable(t *testing.T, f Fixture) {
 			"A zero xmlda.Value cannot be encoded.")
 	}
 	checkSample(t, "Fixture.ReadableItem", r.Value)
+	if r.Value.Quality.IsGood() && r.Value.Timestamp.IsZero() {
+		t.Log("NOTE: Fixture.ReadableItem has no Timestamp; set it to when the value was taken (backend.ItemSample)")
+	}
 	if f.WritableItem != (backend.ItemRef{}) && f.WritableItem != f.ReadableItem {
 		if s, ok := readOne(f, f.WritableItem); ok {
 			checkSample(t, "Fixture.WritableItem", s)
@@ -472,6 +475,26 @@ func testWriteResultShape(t *testing.T, f Fixture) {
 	for _, r := range got {
 		checkCode(t, "Write's ResultID", r.ResultID)
 		checkOutcome(t, r)
+	}
+	// Not a failure: a command resets itself, a device may round.
+	if r := got[len(got)-1]; usable(r.ResultID) && !r.Value.Clamped {
+		var last backend.ItemSample
+		var readable bool
+		written := func() bool {
+			if last, readable = readOne(f, f.WritableItem); !readable {
+				return false
+			}
+			want, err := f.WriteValue.ConvertTo(last.Value.Type())
+			return err == nil && last.Value.Equal(want)
+		}
+		for end := time.Now().Add(applyWait); !written() && readable && time.Now().Before(end); {
+			time.Sleep(applyWait / 100)
+		}
+		if readable && !last.Value.IsNil() && !written() {
+			t.Logf("NOTE: after a successful Write of %s, Fixture.WritableItem does not have the value written but %s. "+
+				"That is right for a command that resets itself or a device that rounds; otherwise the client is "+
+				"told of a write that did not happen.", show(f.WriteValue), show(last.Value))
+		}
 	}
 }
 

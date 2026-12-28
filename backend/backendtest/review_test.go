@@ -2,8 +2,11 @@ package backendtest
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -442,3 +445,35 @@ func TestSuite_CatchesAPageWithoutEnd(t *testing.T) {
 		"the same page for ever",
 	)
 }
+
+// TestSuite_Notes: what cannot be a failure, because a correct backend may do
+// it, is said in the log.
+func TestSuite_Notes(t *testing.T) {
+	if flaw, ok := os.LookupEnv(noteFlaw); ok {
+		shortWaits(t)
+		Run(t, func(*testing.T) Fixture {
+			f := newLab(flaw).fixture()
+			if flaw == "timestamp zero with good quality" {
+				f.Backend.Writer = nil
+			}
+			return f
+		})
+		return
+	}
+	for flaw, note := range map[string]string{
+		"Write reports success and writes nothing":               "does not have the value written",
+		"stores something else than was written":                 "does not have the value written",
+		"a wrong-typed write is reported as success and ignored": "reports success and changes nothing",
+		"timestamp zero with good quality":                       "has no Timestamp",
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSuite_Notes$", "-test.v")
+		cmd.Env = append(os.Environ(), noteFlaw+"="+flaw)
+		out, _ := cmd.CombinedOutput()
+		if !strings.Contains(string(out), note) {
+			t.Errorf("%q: no NOTE that says %q", flaw, note)
+		}
+	}
+}
+
+// noteFlaw names the flaw for the process that TestSuite_Notes starts.
+const noteFlaw = "BACKENDTEST_NOTE_FLAW"

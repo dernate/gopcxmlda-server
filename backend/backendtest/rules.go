@@ -196,6 +196,10 @@ func testWriteKeepsType(t *testing.T, f Fixture) {
 	switch {
 	case !ok:
 	case after.Value.TypeName() == before.Value.TypeName():
+		if !got[0].ResultID.IsError() && !moves && after.Value.Equal(before.Value) {
+			t.Logf("NOTE: Write of a %s to an item of the type %s reports success and changes nothing; the client "+
+				"should get xmlda.ErrBadType", other.TypeName().Local, before.Value.TypeName().Local)
+		}
 		if got[0].ResultID.IsError() && !moves && !after.Value.Equal(before.Value) {
 			t.Errorf("Write of a %s reports %v, but the item had %s and has %s now; an item that is refused is left "+
 				"as it was", other.TypeName().Local, got[0].ResultID, show(before.Value), show(after.Value))
