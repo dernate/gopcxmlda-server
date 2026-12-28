@@ -1,125 +1,126 @@
-# Request/Response Data Flow
+# Data Flow
 
-## Inbound request
+## A request
 
-```
-net/http request
-   │
-   ▼
-server.Handler.ServeHTTP
-   │  1. reject non-POST
-   │  2. http.MaxBytesReader(w, r.Body, Config.MaxRequestBodyBytes)
-   │  3. read full body (bounded in size by step 2; bounded in time, when using
-   │     server.NewServer, by Config.ReadHeaderTimeout/ReadTimeout on the
-   │     underlying http.Server — a Handler mounted into a caller's own
-   │     http.Server relies on that caller's own connection-level timeouts)
-   ▼
-wire.IdentifyOperation(body)   — dispatch is body-based, not Content-Type/SOAPAction-based (see note below)
-   │
-   ├─ decode error (not well-formed XML/SOAP) ─────────────────────► bucket 1: soap.Fault{Code: zero,
-   │                                                                  Text: wrapped decode error} — matches
-   │                                                                  testdata/faults/fault_soap11_xml_syntax_error
-   │
-   ├─ well-formed, operation not recognized ───────────────────────► bucket 2: soap.Fault{Code:
-   │                                                                  xmlda.ErrNotSupported, Text: "..."}
-   │                                                                  (REQ-SERVER-003, OQ-2)
-   │
-   └─ operation recognized ─────────────┐
-                                         ▼
-                          decode into typed request struct (e.g. wire.ReadRequest)
-                                         │
-                                         ├─ decode error (e.g. bad dateTime) ─► bucket 3: soap.Fault
-                                         │   referencing the identified operation — matches
-                                         │   testdata/faults/fault_soap12_invalid_datetime
-                                         │
-                                         ▼
-                          context.WithTimeout(r.Context(), Config.RequestTimeout)
-                          (Config.MaxPolledRefreshWait for SubscriptionPolledRefresh)
-                                         │
-                                         ▼
-                          backend.Backend.Status.GetStatus(ctx, "") — this is itself a
-                          backend call, so it is not quite accurate to say ServerState is
-                          resolved "before any backend call"; it is resolved before any
-                          operation-specific backend call
-                                         │
-                                         ▼
-                          server.DefaultRequiresFault(op, currentServerState)?
-                                         │
-                                         ├─ yes ──────────────────────────────► soap.Fault{Code: E_SERVERSTATE}
-                                         │                                      (REQ-SERVER-002)
-                                         ▼
-                          validate item-list size against Config limits
-                                         │
-                                         ├─ exceeds limit ────────────────────► soap.Fault (implementation
-                                         │                                      policy, REQ-LIMITS-001)
-                                         ▼
-                          route to backend / subscription.Manager
-                          (see per-operation flow below)
-                                         │
-                                         ▼
-                          construct xmlda response struct
-                          (ResolveValuePresence, DedupeErrors)
-                                         │
-                                         ▼
-                          soap.Envelope[T]{Body: {Content: response}}.MarshalXML
-                                         │
-                                         ▼
-                          HTTP 200 (spec: SOAP faults also typically HTTP 200,
-                          document/literal convention — see soap package GoDoc)
-```
+`Handler.ServeHTTP` in `server/handler.go` does the following, in this order. A rejection ends the request.
 
-**Content-Type/SOAPAction are not validated or used for dispatch.** An earlier draft of this document
-described step 1 as also rejecting a wrong/missing `Content-Type`. The implementation instead dispatches
-purely on the parsed body via `wire.IdentifyOperation` — this is deliberate, not an oversight: real SOAP
-1.1/1.2 clients are inconsistent about `Content-Type`/`SOAPAction` in practice (see
-`docs/interoperability.md`), and body-based dispatch is robust to that inconsistency without weakening any
-actual validation (a request that isn't well-formed OPC XML-DA still fails at `IdentifyOperation` or the
-typed-decode step regardless of what `Content-Type` claimed).
-
-## Per-operation routing
-
-
-| Operation | Handler routes to |
+| Step | Rejection |
 |---|---|
-| GetStatus | `backend.Backend.Status.GetStatus` directly |
-| Read | `backend.Backend.Reader.Read` directly |
-| Write | `backend.Backend.Writer.Write` directly (or synthesizes `E_ACCESS_DENIED` for every item if `Writer == nil` or `Config.ReadOnly`) |
-| Browse | `backend.Backend.Browser.Browse` directly (continuation-point hash check happens in `server` before the backend call) |
-| GetProperties | `backend.Backend.Properties.GetProperties` directly |
-| Subscribe | `subscription.Manager.Create` (which itself calls `backend.Reader.Read` for validation/initial values, and `reader.(backend.ChangeNotifier)` detection) |
-| SubscriptionPolledRefresh | `subscription.Manager.PolledRefresh` |
-| SubscriptionCancel | `subscription.Manager.Cancel` |
+| Note the receipt time. Wrap the response writer: every response has a write deadline (`deadlineWriter`, `Config.ResponseWriteTimeout`), and a panic anywhere below becomes an `E_FAIL` fault. | |
+| Set the read deadline for the body (`Config.BodyReadTimeout`). | |
+| Check host and origin, and answer a CORS preflight (`server/origin.go`). | HTTP 403 |
+| Method must be `POST`. | HTTP 405 |
+| Take a slot of `Config.MaxConcurrentRequests`. | `E_OUTOFMEMORY` fault |
+| `Content-Type`, if there is one, must be `text/xml`, `application/soap+xml` or `application/xml`. | HTTP 415 |
+| Read the body, bounded by `Config.MaxRequestBodyBytes` and accounted against `Config.MaxBufferedBytes` (`server/budget.go`). | `E_OUTOFMEMORY` fault; HTTP 408 or 400 |
+| Reserve what decoding takes. | `E_OUTOFMEMORY` fault |
+| First pass over the document (`internal/wire/namespace.go`, `charset.go`): character set, well-formedness, namespace prefixes by position, nesting depth, items per list, length of namespace names. | SOAP fault |
+| Find the operation in the SOAP body (`internal/wire/dispatch.go`). The reply uses the SOAP version of the request. | client fault; `E_NOTSUPPORTED` for an unknown operation |
+| For `SubscriptionPolledRefresh`, take a slot of `Config.MaxConcurrentPolledRefresh`. | `E_OUTOFMEMORY` fault |
+| Set the context deadline: `Config.RequestTimeout`; for a refresh, `Config.MaxPolledRefreshWait` plus 5 s. | |
+| A `RequestDeadline` that had passed at receipt. | `E_TIMEDOUT` fault |
+| Get the server state: `Backend.Status.GetStatus`, reused for `Config.StatusCacheTTL` (not for `GetStatus`). | fault |
+| `Config.RequiresFault` (`DefaultRequiresFault`, `server/requiresfault.go`). | `E_SERVERSTATE` or the hook's code |
 
+The operation is not taken from `SOAPAction`; a header that names another operation is only logged.
 
-## Backend result → wire response translation
+## An operation
 
-For every per-item outcome (`backend.Result[T]`):
+Each operation has a file in `server`. It decodes the body into the request type of `internal/wire`, chooses
+the locale (`server/opcontext.go`), checks limits and identifiers (`server/limits.go`), calls the backend and
+builds the response.
 
-1. If `ResultID` is the zero `xmlda.ErrorCode`, no abnormal condition — proceed normally.
-2. `ResolveValuePresence(quality, haveLastKnown)` decides whether the item's `Value` element is included at
-   all (REQ-QUALITY-002/003/004) — this is evaluated regardless of whether `ResultID` is set, since a
-   quality-driven omission and an error condition are independent.
-3. `Timestamp` inclusion is gated by `RequestOptions.ReturnItemTime` *and* the same
-   quality-driven presence rule.
-4. Every non-zero `ResultID` across the whole item list feeds `DedupeErrors` once, producing the response's
-   `Errors` list; the item's own `ResultID` attribute is set independently of that shared list.
+| Operation | File | Calls |
+|---|---|---|
+| GetStatus | `getstatus.go` | `Status.GetStatus`, again with the locale if the client named one |
+| Read | `read.go` | `Reader.Read` |
+| Write | `write.go`, `readback.go` | `Writer.Write`; then `Reader.Read` if values are to be returned and the outcome does not have them |
+| Browse | `browse.go`, `continuation.go` | `Browser.Browse`. The continuation point is signed, and bound to the request's filters and an expiry time |
+| GetProperties | `getproperties.go` | `Properties.GetProperties` |
+| Subscribe | `subscribe.go` | the engine's `Create` |
+| SubscriptionPolledRefresh | `refresh.go` | the engine's `PolledRefreshFunc` |
+| SubscriptionCancel | `cancel.go` | the engine's `Cancel` |
 
-This translation logic lives in `server` (not `xmlda`, to avoid `xmlda` depending on `backend`, and not
-`backend`, since backends should not need to know wire-serialization rules) — see `architecture.md`'s
-package dependency graph.
+A malformed item (a bad literal, an identifier over `Config.MaxIdentifierLength`) gets its own `ResultID` and
+is not sent to the backend; the others are processed.
 
-## Outbound fault vs. per-item error — decision boundary
+### Backend calls
 
-A backend method's top-level `error` return and its per-item `Result[T].ResultID` are structurally
-independent slots. There is no runtime branching where the server "decides" whether something is a fault or
-a per-item error — the backend's return shape already picked the channel:
+The calls of a request go through `observeBackend` (`server/itemvalue.go`):
 
-- Returning a non-nil top-level `error` from `Reader.Read` (say, a database connection failure) can only ever
-  become a `soap.Fault` — there is no per-item field it could be attached to instead.
-- Setting `Result[T].ResultID` on one item can only ever become that item's `ResultID` plus a shared `Errors`
-  entry — it cannot accidentally fault the whole call.
+- The call runs on its own goroutine. The server stops waiting when the context ends or after
+  `Config.BackendTimeout`, and reports `E_TIMEDOUT`; the call itself cannot be stopped. With a negative
+  `BackendTimeout` the server waits for as long as the call takes.
+- A panic is recovered, logged and answered with a fault. A call that ends its goroutine
+  (`runtime.Goexit`) is treated as a panic. A panic after the server has given up is logged.
+- There is no limit on the calls of `Read`, `Write`, `Browse` and `GetProperties` that were given up and have
+  not returned.
+- A `RequestDeadline` that passes during a call turns the items without a result into `E_TIMEDOUT`
+  (`server/deadline.go`).
+- A result list that does not have one entry per requested item fails every item with `E_FAIL`
+  (`server/errors.go`).
 
-This is why `ServerState`-driven whole-call faults (REQ-SERVER-002) are checked *before any
-operation-specific backend call* (i.e. before `Reader.Read`/`Writer.Write`/etc. — resolving `ServerState`
-itself still requires the one `Status.GetStatus` call every operation makes regardless): the backend is
-never given the opportunity to "half-apply" a state-driven fault through the per-item channel.
+### From results to a response
+
+- `hasUsableValue` (`server/itemvalue.go`): a value goes with no code or an `S_` code, not with an `E_` code.
+- The quality decides whether a value is sent (`internal/quality`).
+- A requested type (`ReqType`) is applied (`server/coerce.go`); a value that cannot be converted gives the
+  item an error code.
+- A result code or namespace that no reply can carry is replaced
+  ([ADR-018](decisions/018-unsendable-result-codes.md)).
+- The codes of all items make one `Errors` list; `Config.ErrorText` supplies texts (`server/texts.go`).
+- The work spent on values that will not fit into a reply is bounded (`server/replyvalues.go`).
+
+### Sending
+
+The response is encoded into a buffer bounded by `Config.MaxResponseBytes` and the memory budget, with the
+namespaces declared on the envelope. A reply that does not fit is answered with an `E_OUTOFMEMORY` fault,
+with these exceptions:
+
+- `Write` checks before writing that the results alone fit, and afterwards shortens the reply.
+- A refresh leaves changes out or for the next call (below).
+
+If the reply to a `Subscribe` cannot be delivered, the new subscription is cancelled.
+
+### Faults
+
+Faults are built in `server/errors.go` and written by `writeFault` (`server/handler.go`). The text is
+localized, bounded in length, and never contains a backend's error text. Every SOAP fault has HTTP status
+500 ([ADR-016](decisions/016-fault-http-status.md)); SOAP 1.2 faults have `Sender` or `Receiver` as code and
+the OPC code as subcode.
+
+## A subscribed value
+
+Files are in `internal/subscription` unless named otherwise. [subscription-model.md](subscription-model.md)
+has the rules.
+
+```
+ Subscribe          create.go: initial Read, sampling rates, deadbands, handle
+    │
+    ├─ Reader has ChangeNotifier ──► push.go: WatchItems, one goroutine receives ChangeEvents
+    │
+    └─ otherwise ──────────────────► poll.go: one timer per subscription reads the items that are due
+    │                                calls.go: limits on calls inside the backend
+    │                                suspects.go: items whose read hung
+    ▼
+ change detection   poll.go: value, quality or result code differs; deadband relative to the last
+    │               value reported
+    ▼
+ buffer             the latest change, or with EnableBuffering all of them up to a limit
+    ▼
+ refresh            refresh.go: wait until HoldTime, then up to WaitTime for a change;
+    │               take what is buffered
+    ▼
+ reply              server/refresh.go; reduce.go if it does not fit
+    ▼
+ delivered?         yes: the changes are dropped from the buffer. No: the next refresh reports them.
+```
+
+- A refresh that names a subscription which another refresh is using gets `E_BUSY`.
+- `HoldTime` beyond `Config.MaxPolledRefreshWait` is shortened to it, or refused with `E_INVALIDHOLDTIME` if
+  `Config.StrictHoldTime` is set; `WaitTime` is limited so that both together stay within that bound.
+- A reply that would be too large is made to fit: the oldest changes are left out (`DataBufferOverflow`),
+  and items for which there is no room at all wait for the next refresh. A value that no reply has room for
+  is replaced by `E_OUTOFMEMORY` for that item.
+- The server sends everything but the end of the reply, frees the subscriptions, and then completes it, so
+  that the client's next refresh is not refused as busy.
