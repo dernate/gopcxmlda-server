@@ -3,10 +3,12 @@ package server
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 )
@@ -146,5 +148,79 @@ func TestConnectionLog_Reasons(t *testing.T) {
 		if strings.Contains(line, "remote error") && strings.Contains(line, "certificate") && strings.Contains(line, "so many") {
 			t.Errorf("one entry for several reasons: %s", line)
 		}
+	}
+}
+
+// TestServer_ClientsHideNoConfigurationProblem: if a callback in TLSConfig fails,
+// no client may get in, and only the log says why. Whatever clients did before
+// must not have used up the entry for that.
+func TestServer_ClientsHideNoConfigurationProblem(t *testing.T) {
+	noise := map[string]struct{ sent, logged string }{
+		"nothing":            {},
+		"no hello":           {"\x16\x03\x01\x00\x04\x02\x00\x00\x00", "local error: tls: "},
+		"plain HTTP":         {"GET / HTTP/1.1\r\n\r\n", "client sent an HTTP request to an HTTPS server"},
+		"part of a header":   {"\x16\x03\x01", "unexpected EOF"},
+		"too long a message": {"\x16\x03\x01\x00\x04\x01\xff\xff\xff", "tls: handshake message of length"},
+	}
+	failure := func(err error) *tls.Config {
+		return &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return nil, err }}
+	}
+	for config, tc := range map[string]struct {
+		tls  *tls.Config
+		want string
+	}{
+		"callback":      {failure(errors.New("open key.pem: permission denied")), "permission denied"},
+		"key pair":      {failure(errors.New("tls: private key does not match public key")), "private key does not match"},
+		"no key":        {failure(errors.New("tls: failed to find any PEM data in key input")), "PEM data in key input"},
+		"no result":     {failure(nil), "no certificates configured"},
+		"config, error": {&tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, errors.New("no config") }}, "no config"},
+	} {
+		for name, n := range noise {
+			t.Run(config+"/"+name, func(t *testing.T) {
+				logger := &recordingLogger{}
+				srv, err := NewServer("unused", Deps{Backend: backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, Logger: logger}, Config{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv.TLSConfig = tc.tls
+				addr, _ := serve(t, srv)
+				logged := func(what string) bool {
+					for _, line := range logger.Lines() {
+						if strings.Contains(line, "TLS handshake error") && strings.Contains(line, what) {
+							return true
+						}
+					}
+					return false
+				}
+				if n.sent != "" {
+					sendRaw(t, addr, n.sent)
+					waitFor(t, "an entry about "+n.logged, eventually, func() bool { return logged(n.logged) })
+				}
+				if c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true}); err == nil { //nolint:gosec // the server refuses
+					_ = c.Close()
+					t.Fatal("the handshake succeeded")
+				}
+				waitFor(t, "an entry about "+tc.want, eventually, func() bool { return logged(tc.want) })
+			})
+		}
+	}
+}
+
+// sendRaw sends text on a connection of its own, and waits until the server
+// has closed that.
+func sendRaw(t *testing.T, addr, text string) {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.Write([]byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.(*net.TCPConn).CloseWrite()
+	_ = c.SetReadDeadline(time.Now().Add(eventually))
+	for buf := make([]byte, 1024); err == nil; {
+		_, err = c.Read(buf)
 	}
 }

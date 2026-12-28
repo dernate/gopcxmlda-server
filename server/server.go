@@ -140,15 +140,25 @@ const (
 	noiseOfClients    = "TLS handshake"
 	certificateServer = "TLS handshake, certificate of the server"
 	certificateClient = "TLS handshake, certificate of a client"
+	handshakeConfig   = "TLS handshake, configuration"
+	handshakeCallback = "TLS handshake, callback"
 	otherHandshake    = "TLS handshake, other"
 )
 
 // handshakeReasons are the beginnings of reasons for a failed handshake, of
 // which the first that fits counts.
+//
+// What only the operator can cause has kinds of its own: often no client gets in
+// then, and nothing but the log says why. Those reasons also come from a callback
+// that loads the certificate. Whatever is not known belongs to a callback, so
+// that all a client can cause has to be listed.
 var handshakeReasons = []struct{ start, kind string }{
 	{"EOF", noiseOfClients},
+	{"unexpected EOF", noiseOfClients},
 	{"read ", noiseOfClients},
 	{"write ", noiseOfClients},
+	{"local error: ", noiseOfClients}, // the server's alert about a message
+	{"client sent an HTTP request to an HTTPS server", noiseOfClients},
 	{"tls: first record does not look like a TLS handshake", noiseOfClients},
 	{"tls: client requested unsupported application protocols", noiseOfClients},
 	{"tls: client offered only unsupported versions", noiseOfClients},
@@ -161,8 +171,18 @@ var handshakeReasons = []struct{ start, kind string }{
 	{"tls: client certificate", certificateClient},
 	{"tls: client sent certificate", certificateClient},
 	{"tls: client didn't provide a certificate", certificateClient},
+	{"tls: no certificates configured", handshakeConfig},
+	{"tls: failed to find ", handshakeConfig},
+	{"tls: found ", handshakeConfig},
+	{"tls: private key ", handshakeConfig},
+	{"tls: failed to parse private key", handshakeConfig},
+	{"tls: certificate private key ", handshakeConfig},
+	{"tls: unsupported certificate", handshakeConfig},
+	{"tls: failed to sign ", handshakeConfig},
+	{"tls: invalid EncryptedClientHelloKey", handshakeConfig},
+	{"tls: CurvePreferences ", handshakeConfig},
 	{"tls: ", otherHandshake},
-	{"", otherHandshake}, // such as an error of a callback in TLSConfig
+	{"", handshakeCallback},
 }
 
 // handshakeReason returns what a reason counts as in the log: a kind and a
@@ -191,7 +211,7 @@ func handshakeReason(reason string) (kind, subject string) {
 			return r.kind, r.start
 		}
 	}
-	return otherHandshake, ""
+	return handshakeCallback, ""
 }
 
 // sendBuffer is the size of each connection's send buffer, in bytes.
