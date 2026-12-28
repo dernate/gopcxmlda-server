@@ -68,7 +68,7 @@ func TestRealClient_ValueTypesRoundTrip(t *testing.T) {
 	// The client writes them with their own type, which is accepted too.
 	transmittedAs := map[string]string{"time": "dateTime", "date": "dateTime", "duration": "string"}
 
-	client, _ := newTestServer(t)
+	client, _ := newVariantServer(t)
 	ctx := context.Background()
 
 	for _, tt := range tests {
@@ -132,7 +132,7 @@ func inUTC(v any) any {
 // TestRealClient_QualifiedValueCanBeWrittenBack writes what a Read returned
 // for a time, a date and a duration, qualifier included, and reads it again.
 func TestRealClient_QualifiedValueCanBeWrittenBack(t *testing.T) {
-	client, _ := newTestServer(t)
+	client, _ := newVariantServer(t)
 	ctx := context.Background()
 	for typ, value := range map[string]any{
 		"time":     time.Date(0, 1, 1, 15, 9, 26, 0, time.UTC),

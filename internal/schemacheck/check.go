@@ -90,6 +90,16 @@ func classify(path string) (document, error) {
 	}
 }
 
+// wrongContent returns what is wrong with a reply whose Body has an element of
+// this kind, or "". The schema cannot tell: it declares the requests, too, and
+// leaves open whether there is anything in the Body.
+func wrongContent(kind string) string {
+	if slices.Contains(append(replies(), "Fault"), kind) {
+		return ""
+	}
+	return "the content of the Body is neither the response of an operation nor a Fault"
+}
+
 // batch is how many documents one xmllint process gets.
 const batch = 200
 
@@ -240,10 +250,8 @@ func check(ctx context.Context, dir string, l *ledger) (*report, error) {
 			fail(doc.soap+" "+doc.kind, "a "+doc.soap+" envelope sent as "+r.ContentType)
 			continue
 		}
-		if !slices.Contains(append(replies(), "Fault"), doc.kind) {
-			// The schema has nothing against these: it declares the requests,
-			// too, and leaves open whether there is anything in the Body.
-			fail(doc.soap+" "+doc.kind, "the content of the Body is neither the response of an operation nor a Fault")
+		if problem := wrongContent(doc.kind); problem != "" {
+			fail(doc.soap+" "+doc.kind, problem)
 			continue
 		}
 		// The same envelope can have been sent with two spellings of the media

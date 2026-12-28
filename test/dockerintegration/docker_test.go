@@ -112,6 +112,7 @@ func newDockerServerWithContainer(t *testing.T) (*gopcxmlda.Server, testcontaine
 			Context:       "../..",
 			Dockerfile:    "test/dockerintegration/Dockerfile",
 			PrintBuildLog: true,
+			BuildArgs:     serverBuildArgs(),
 		},
 		ExposedPorts: []string{"8080/tcp"},
 		WaitingFor:   wait.ForListeningPort("8080/tcp").WithStartupTimeout(120 * time.Second),

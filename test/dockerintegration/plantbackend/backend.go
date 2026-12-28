@@ -6,10 +6,8 @@
 // integration test exercises Browse across real nesting, not just a
 // single level.
 //
-// It intentionally does not implement backend.ChangeNotifier: the
-// subscription manager falls back to polling Reader.Read on a schedule,
-// which is enough to exercise Subscribe/SubscriptionPolledRefresh
-// end-to-end without the extra complexity of a push-mode watcher.
+// It implements backend.ChangeNotifier, so that the foreign clients are served
+// by subscriptions in push mode.
 package plantbackend
 
 import (
@@ -49,17 +47,29 @@ type item struct {
 
 // Backend is a small in-memory OPC XML-DA data source with a four-level
 // nested address space and a mix of scalar/array, writable/read-only
-// items. It implements backend.StatusProvider, backend.Reader,
-// backend.Writer, backend.Browser, and backend.PropertyReader.
+// items. It implements backend.StatusProvider, backend.Reader (with
+// backend.ChangeNotifier), backend.Writer, backend.Browser, and
+// backend.PropertyReader.
 type Backend struct {
 	mu    sync.RWMutex
 	items map[backend.ItemRef]*item
 	tree  map[string][]string // parent item name ("" = root) -> child names
 	start time.Time
 
+	watchMu  sync.Mutex
+	watchers map[*watcher]bool
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+// watcher is one call of WatchItems.
+type watcher struct {
+	ch   chan backend.ChangeEvent
+	refs map[backend.ItemRef]bool
+	// stop ends the watch, which closes ch.
+	stop context.CancelFunc
 }
 
 // tickingFloat64Items are periodically nudged by simulate to give
@@ -87,9 +97,10 @@ func New() *Backend {
 			"Plant/BuildingB":              {"Tank1"},
 			"Plant/BuildingB/Tank1":        {"Level", "Valve", "Label", "Capacity", "Sensors"},
 		},
-		start:  time.Now(),
-		ctx:    ctx,
-		cancel: cancel,
+		start:    time.Now(),
+		watchers: map[*watcher]bool{},
+		ctx:      ctx,
+		cancel:   cancel,
 	}
 
 	for _, motor := range []string{"Plant/BuildingA/Line1/Motor1", "Plant/BuildingA/Line2/Motor1"} {
@@ -157,7 +168,8 @@ func New() *Backend {
 	return b
 }
 
-// Close stops the background simulator and waits for it to exit.
+// Close stops the background simulator and every watch, and waits for them to
+// end.
 func (b *Backend) Close() {
 	b.cancel()
 	b.wg.Wait()
@@ -190,6 +202,7 @@ func (b *Backend) simulate(ctx context.Context) {
 				cur, _ := itm.value.Float64()
 				itm.value = xmlda.NewFloat64(cur + (rand.Float64()-0.5)*2)
 				itm.ts = time.Now()
+				b.notify(ref, itm)
 				itm.mu.Unlock()
 			}
 			// The array item ticks too, so a soak-test subscription sees
@@ -206,6 +219,7 @@ func (b *Backend) simulate(ctx context.Context) {
 			}
 			itm.value = xmlda.NewArrayValue(xmlda.NewFloat64Array(readings))
 			itm.ts = time.Now()
+			b.notify(ref, itm)
 			itm.mu.Unlock()
 		}
 	}
@@ -233,16 +247,65 @@ func (b *Backend) Read(ctx context.Context, items []backend.ReadRequestItem) ([]
 			out[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrUnknownItemName}
 			continue
 		}
-		if itm.writeOnly {
-			out[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrWriteOnly}
-			continue
-		}
 		itm.mu.Lock()
-		sample := backend.ItemSample{Value: itm.value, Quality: itm.quality, Timestamp: itm.ts}
+		out[i] = itm.outcome()
 		itm.mu.Unlock()
-		out[i] = backend.Result[backend.ItemSample]{Value: sample}
 	}
 	return out, nil
+}
+
+// outcome is what a client gets to know about the item, by Read as by an event.
+// The caller holds itm.mu.
+func (itm *item) outcome() backend.Result[backend.ItemSample] {
+	if itm.writeOnly {
+		return backend.Result[backend.ItemSample]{ResultID: xmlda.ErrWriteOnly}
+	}
+	return backend.Result[backend.ItemSample]{Value: backend.ItemSample{Value: itm.value, Quality: itm.quality, Timestamp: itm.ts}}
+}
+
+// WatchItems implements backend.ChangeNotifier.
+func (b *Backend) WatchItems(ctx context.Context, items []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	ctx, stop := context.WithCancel(ctx)
+	w := &watcher{ch: make(chan backend.ChangeEvent, 16+len(items)), refs: map[backend.ItemRef]bool{}, stop: stop}
+	for _, it := range items {
+		w.refs[it.Ref] = true
+	}
+	b.watchMu.Lock()
+	b.watchers[w] = true
+	b.watchMu.Unlock()
+
+	b.wg.Go(func() {
+		defer stop()
+		select {
+		case <-ctx.Done():
+		case <-b.ctx.Done():
+		}
+		b.watchMu.Lock()
+		defer b.watchMu.Unlock()
+		delete(b.watchers, w)
+		close(w.ch)
+	})
+	return w.ch, nil
+}
+
+// notify sends the state of itm to those who watch it. The caller holds itm.mu,
+// which keeps the events of an item in the order of its changes. It never
+// blocks: a watch whose buffer is full is ended, and the server polls instead,
+// so that no change is lost for good.
+func (b *Backend) notify(ref backend.ItemRef, itm *item) {
+	res := itm.outcome()
+	b.watchMu.Lock()
+	defer b.watchMu.Unlock()
+	for w := range b.watchers {
+		if !w.refs[ref] {
+			continue
+		}
+		select {
+		case w.ch <- backend.ChangeEvent{Ref: ref, Sample: res.Value, ResultID: res.ResultID}:
+		default:
+			w.stop()
+		}
+	}
 }
 
 // fastestScan is the shortest interval at which the items can be sampled, the
@@ -322,6 +385,7 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 		} else {
 			itm.ts = time.Now()
 		}
+		b.notify(it.Ref, itm)
 		itm.mu.Unlock()
 		if clamped {
 			cv := newValue

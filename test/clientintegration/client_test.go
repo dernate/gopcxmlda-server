@@ -30,9 +30,15 @@ func newTestServer(t *testing.T) (*gopcxmlda.Server, *memorybackend.Backend) {
 	t.Helper()
 
 	be := memorybackend.New()
-	h, err := server.New(server.Deps{
-		Backend: backend.Backend{Status: be, Reader: be, Writer: be, Browser: be, Properties: be},
-	}, server.Config{})
+	return serve(t, backend.Backend{Status: be, Reader: be, Writer: be, Browser: be, Properties: be}, be.Close), be
+}
+
+// serve starts a server for b and returns a client for it. closeBackend runs
+// after the server has shut down.
+func serve(t *testing.T, b backend.Backend, closeBackend func()) *gopcxmlda.Server {
+	t.Helper()
+
+	h, err := server.New(server.Deps{Backend: b}, server.Config{})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
@@ -46,15 +52,14 @@ func newTestServer(t *testing.T) (*gopcxmlda.Server, *memorybackend.Backend) {
 		if err := h.Shutdown(ctx); err != nil { // idempotent re-cancel + wait for background goroutines
 			t.Errorf("Handler background goroutines did not exit: %v", err)
 		}
-		be.Close()
+		closeBackend()
 	})
 
 	u, err := url.Parse(ts.URL)
 	if err != nil {
 		t.Fatalf("url.Parse: %v", err)
 	}
-	client := &gopcxmlda.Server{Url: u, LocaleID: "en-US", Timeout: 10 * time.Second}
-	return client, be
+	return &gopcxmlda.Server{Url: u, LocaleID: "en-US", Timeout: 10 * time.Second}
 }
 
 // clientOptions is the RequestOptions every client call in this module
@@ -215,12 +220,10 @@ func TestRealClient_WriteScalar_DecodesCorrectly(t *testing.T) {
 // namespace, matching the specification, so it decodes as a proper typed
 // array.
 func TestRealClient_WriteArray_DecodesCorrectly(t *testing.T) {
-	client, be := newTestServer(t)
+	client, be := newVariantServer(t)
 	crh, cih := newHandles(t, 1)
 
-	// Demo/Message accepts any writable item for this test's purposes —
-	// memorybackend.Write does not type-check against the item's "native"
-	// type, it stores whatever Value it's given.
+	// Demo/Message of a variantBackend takes a value of any type.
 	items := []gopcxmlda.TItem{{ItemName: "Demo/Message", Value: gopcxmlda.TValue{Value: []int32{1, 2, 3}}}}
 	_, err := client.Write(context.Background(), items, &crh, &cih, "", clientOptions())
 	if err != nil {

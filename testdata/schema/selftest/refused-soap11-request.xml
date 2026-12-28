@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Refused though the schema permits it: a request is no reply. -->
+<e:Envelope xmlns:e="http://schemas.xmlsoap.org/soap/envelope/">
+  <e:Header/>
+  <e:Body>
+    <Read xmlns="http://opcfoundation.org/webservices/XMLDA/1.0/">
+      <Options/>
+      <ItemList>
+        <Items ItemName="A"/>
+      </ItemList>
+    </Read>
+  </e:Body>
+</e:Envelope>

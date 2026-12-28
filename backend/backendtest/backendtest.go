@@ -1,15 +1,32 @@
 // Package backendtest is a conformance suite for implementations of the
 // interfaces in package backend.
 //
-// docs/backend-implementation.md states a dozen invariants a backend must
-// hold — same length and order as the request, the separation of a
-// whole-operation error from a per-item ResultID, xmlda.NewNil rather than
-// a zero Value, atomic application of Value+Quality+Timestamp, a watch
-// channel closed when its context is done, a continuation cursor treated
-// as untrusted input. Every one of them was prose. This package turns them
-// into assertions, so a backend author finds out from a test rather than
-// from a server that answers E_FAIL to an entire Read because one item
-// came back without a declared type.
+// # The suite writes to your backend
+//
+// WARNING: the suite WRITES to the item that Fixture.WritableItem names: the
+// value of Fixture.WriteValue, also with a quality and a timestamp, and a
+// value of the WRONG TYPE. After each check it writes back the value that the
+// item had before, and the quality as far as the backend lets it, reads the
+// item, and fails if it does not have that value again. Nothing is restored of
+// an item that cannot be read or had no value, or if the test process is
+// killed, and an item whose value moves by itself cannot be verified. Run it against a test instance, or against items
+// reserved for it, NEVER against the setpoints of a live plant.
+//
+// A backend has to keep rules that the interfaces cannot express: results of
+// the same length and order as the request; a whole-operation error only for
+// what concerns the whole operation, and a per-item ResultID otherwise; a
+// ServerState that exists and a StartTime; values that can be encoded, of the
+// type that the property dataType names, and a bad quality for a value that is
+// missing; property values only next to no code or an S_ code, and a value
+// next to every S_ code; Value, Quality and Timestamp written all or not at
+// all, an item's type unchanged by a write, and nothing changed by a write
+// that is refused; Browse elements with a name, as the filter asks for them, no
+// more than asked for, and a continuation cursor treated as untrusted input;
+// every call returning, also once its context is done; changes of watched
+// items sent with the new value, and the channel closed when the context is
+// done; and nothing that was returned modified afterwards. This package checks
+// them, so a backend author finds out from a test rather than from a server
+// that answers E_FAIL.
 //
 // Usage, from the backend's own package:
 //
@@ -24,15 +41,53 @@
 //	    })
 //	}
 //
+// No call into the backend, Fixture.Cleanup included, is waited for longer
+// than 30 seconds: the check that made it fails with the name of the method, and
+// later calls of that method are given 2 seconds. A call that is made with a
+// context that is done has 5 seconds. The goroutine of a call that does not
+// return is left behind.
+//
 // Run skips whatever the fixture does not describe: a backend with no
 // Writer, or one that cannot name an unknown item, simply has those checks
 // reported as skipped rather than failed.
+//
+// # What the suite cannot detect
+//
+// A passing result says that none of the above was seen to be broken, for the
+// few items of the fixture and the calls the suite makes. It does not say that
+// the backend is right. Read the NOTE lines of go test -v, and among others do
+// not rely on the suite for:
+//
+//   - whether a value is that of the right device, and texts are in the locale
+//     that was asked for;
+//   - a Write that reports success and writes nothing, stores another value, or
+//     ignores a value of the wrong type: a NOTE only, because a command resets
+//     itself and a device rounds;
+//   - a missing Timestamp: a NOTE, for ReadableItem only;
+//   - anything about other items than those of the fixture, such as a bad
+//     quality for a missing value;
+//   - the order of results beyond two items, ReadableItem and WritableItem, and
+//     not at all if they are the same, or cannot be told apart;
+//   - requests of many items: a Read that answers no more than a few of them;
+//   - which E_ code an unknown item gets in Read, Write and GetProperties;
+//   - Browse: a Ref that cannot be read, elements lost only between pages of
+//     other sizes than one, a level of more than 1000 pages, anything beyond
+//     the first page of a level where an item is looked for, and MoreElements
+//     without a continuation point, which a backend that does not page may
+//     report;
+//   - push: a second watch of the same items, and changes the suite does not
+//     cause; no change is looked for if WriteValue is the value the item has,
+//     or the item's value moves by itself;
+//   - a context that is cancelled while a call is running;
+//   - what the backend's own goroutines change later in what they returned,
+//     and data races: run the tests with -race.
 package backendtest
 
 import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,6 +111,9 @@ type Fixture struct {
 	UnknownItem backend.ItemRef
 	// WritableItem and WriteValue are used to check Writer. Optional; both
 	// are needed together, and the value must be one the item accepts.
+	//
+	// The suite WRITES to this item, also values of the wrong type. Name an
+	// item that is reserved for tests, never a setpoint of a live plant.
 	WritableItem backend.ItemRef
 	WriteValue   xmlda.Value
 
@@ -73,36 +131,81 @@ type Fixture struct {
 // build a fresh one each time.
 func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	t.Helper()
+	hung := &sync.Map{}
 	for _, tc := range []struct {
 		name string
 		fn   func(*testing.T, Fixture)
+		// own says that the check bounds its calls itself, being about a
+		// context that is done.
+		own bool
 	}{
-		{"Validate", testValidate},
-		{"LocalesAreAccepted", testLocales},
-		{"ReadResultShape", testReadResultShape},
-		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem},
-		{"ReadEmptyRequest", testReadEmptyRequest},
-		{"ReadValuesAreEncodable", testReadValuesAreEncodable},
-		{"ReadHonorsContext", testReadHonorsContext},
-		{"ReviseSamplingRates", testReviseSamplingRates},
-		{"WriteResultShape", testWriteResultShape},
-		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity},
-		{"WriteInAnyLocale", testWriteInAnyLocale},
-		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted},
-		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel},
-		{"GetPropertiesResultShape", testGetPropertiesResultShape},
-		{"GetPropertiesUnknownItemIsPerItem", testGetPropertiesUnknownItem},
-		{"GetPropertiesReturnsValues", testGetPropertiesValues},
-		{"GetPropertiesByName", testGetPropertiesByName},
-		{"BrowsePropertiesByName", testBrowsePropertiesByName},
-		{"EngineeringUnitRange", testEURange},
-		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone},
-		{"WatchEventsStandForThemselves", testWatchEvents},
+		{"Validate", testValidate, false},
+		{"LocalesAreAccepted", testLocales, false},
+		{"StatusIsComplete", testStatus, false},
+		{"ReadResultShape", testReadResultShape, false},
+		{"ReadUnknownItemIsPerItem", testReadUnknownItemIsPerItem, false},
+		{"ResultsFollowTheRequests", testResultsFollowRequests, false},
+		{"ReadEmptyRequest", testReadEmptyRequest, false},
+		{"ReadValuesAreEncodable", testReadValuesAreEncodable, false},
+		{"ReadHonorsContext", testReadHonorsContext, true},
+		{"CallsReturnWhenContextIsDone", testCallsReturnWhenContextIsDone, true},
+		{"ReviseSamplingRates", testReviseSamplingRates, false},
+		{"WriteResultShape", testWriteResultShape, false},
+		{"WriteQualityAndTimestampAreAtomic", testWriteAtomicity, false},
+		{"WriteInAnyLocale", testWriteInAnyLocale, false},
+		{"WriteUnknownItemIsPerItem", testWriteUnknownItem, false},
+		{"WriteKeepsTheItemsType", testWriteKeepsType, false},
+		{"BrowseCursorIsValidatedAsInput", testBrowseCursorIsUntrusted, false},
+		{"BrowseUnknownLevelIsAnError", testBrowseUnknownLevel, false},
+		{"BrowseElementsAreAsAsked", testBrowseElements, false},
+		{"BrowseHonorsMaxElementsReturned", testBrowseLimit, false},
+		{"GetPropertiesResultShape", testGetPropertiesResultShape, false},
+		{"GetPropertiesUnknownItemIsPerItem", testGetPropertiesUnknownItem, false},
+		{"GetPropertiesReturnsValues", testGetPropertiesValues, false},
+		{"GetPropertiesByName", testGetPropertiesByName, false},
+		{"BrowsePropertiesByName", testBrowsePropertiesByName, false},
+		{"EngineeringUnitRange", testEURange, false},
+		{"PropertyValuesAreUsable", testPropertyValues, false},
+		{"ResultsAreNotModifiedLater", testResultsAreNotModified, false},
+		{"WatchItemsClosesOnContextDone", testWatchClosesOnDone, false},
+		{"WatchEventsStandForThemselves", testWatchEvents, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			if f.Cleanup != nil {
-				t.Cleanup(f.Cleanup)
+			g := &guard{t: t, hung: hung}
+			if cleanup := f.Cleanup; cleanup != nil {
+				t.Cleanup(func() {
+					t.Helper()
+					_, _ = within(g, context.Background(), "Fixture.Cleanup", false, func(context.Context) (struct{}, error) {
+						cleanup()
+						return struct{}{}, nil
+					})
+				})
+			}
+			guarded := f
+			guarded.Backend = g.backend(f.Backend)
+			// What the check writes to is read before its first Write, and put
+			// back after it: registered after Fixture.Cleanup, so run before.
+			var restore func()
+			remember := func() {
+				if restore == nil {
+					restore = func() {} // for the Writes of restoreAfter's own
+					restore = restoreAfter(t, guarded)
+				}
+			}
+			g.wrote = remember
+			t.Cleanup(func() {
+				t.Helper()
+				if restore != nil {
+					restore()
+				}
+			})
+			// The one check that writes past the guard.
+			if tc.name == "CallsReturnWhenContextIsDone" {
+				remember()
+			}
+			if !tc.own {
+				f = guarded
 			}
 			tc.fn(t, f)
 		})
@@ -275,6 +378,16 @@ func testReadUnknownItemIsPerItem(t *testing.T, f Fixture) {
 	if got[0].ResultID.IsError() {
 		t.Errorf("the readable item was damaged by the unknown one next to it: %v", got[0].ResultID)
 	}
+	// The other way round: the server pairs results and items by index.
+	slices.Reverse(items)
+	got, err = f.Backend.Reader.Read(context.Background(), items)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Read with the unknown item first returned %d results for 2 items and the error %v", len(got), err)
+	}
+	if !got[0].ResultID.IsError() || got[1].ResultID.IsError() {
+		t.Errorf("Read of an unknown item and a readable one reports %v and %v; results are in the order of the items",
+			got[0].ResultID, got[1].ResultID)
+	}
 }
 
 func testReadEmptyRequest(t *testing.T, f Fixture) {
@@ -311,6 +424,15 @@ func testReadValuesAreEncodable(t *testing.T, f Fixture) {
 			"xmlda.NewNil(theItemsDeclaredType) for \"Bad quality, no last-known value\". " +
 			"A zero xmlda.Value cannot be encoded.")
 	}
+	checkSample(t, "Fixture.ReadableItem", r.Value)
+	if r.Value.Quality.IsGood() && r.Value.Timestamp.IsZero() {
+		t.Log("NOTE: Fixture.ReadableItem has no Timestamp; set it to when the value was taken (backend.ItemSample)")
+	}
+	if f.WritableItem != (backend.ItemRef{}) && f.WritableItem != f.ReadableItem {
+		if s, ok := readOne(f, f.WritableItem); ok {
+			checkSample(t, "Fixture.WritableItem", s)
+		}
+	}
 }
 
 // testReadHonorsContext checks that a backend notices a cancelled
@@ -321,7 +443,12 @@ func testReadValuesAreEncodable(t *testing.T, f Fixture) {
 func testReadHonorsContext(t *testing.T, f Fixture) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}})
+	var err error
+	if !callReturns(t, "Read", func() {
+		_, err = f.Backend.Reader.Read(ctx, []backend.ReadRequestItem{{Ref: f.ReadableItem}})
+	}) {
+		return
+	}
 	if err == nil {
 		t.Log("NOTE: Read with an already-cancelled context returned successfully. That is " +
 			"allowed — the server bounds the call itself — but a backend that checks ctx frees " +
@@ -391,6 +518,27 @@ func testWriteResultShape(t *testing.T, f Fixture) {
 	}
 	for _, r := range got {
 		checkCode(t, "Write's ResultID", r.ResultID)
+		checkOutcome(t, r)
+	}
+	// Not a failure: a command resets itself, a device may round.
+	if r := got[len(got)-1]; usable(r.ResultID) && !r.Value.Clamped {
+		var last backend.ItemSample
+		var readable bool
+		written := func() bool {
+			if last, readable = readOne(f, f.WritableItem); !readable {
+				return false
+			}
+			want, err := f.WriteValue.ConvertTo(last.Value.Type())
+			return err == nil && last.Value.Equal(want)
+		}
+		for end := time.Now().Add(applyWait); !written() && readable && time.Now().Before(end); {
+			time.Sleep(applyWait / 100)
+		}
+		if readable && !last.Value.IsNil() && !written() {
+			t.Logf("NOTE: after a successful Write of %s, Fixture.WritableItem does not have the value written but %s. "+
+				"That is right for a command that resets itself or a device that rounds; otherwise the client is "+
+				"told of a write that did not happen.", show(f.WriteValue), show(last.Value))
+		}
 	}
 }
 
@@ -405,8 +553,10 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 	if f.WritableItem == (backend.ItemRef{}) || !f.WriteValue.IsValid() {
 		t.Skip("Fixture.WritableItem/WriteValue not set")
 	}
+	before, readable := readOne(f, f.WritableItem)
 	q := xmlda.NewQuality(xmlda.QualityUncertain, xmlda.LimitNone, 0)
-	ts := time.Now().UTC()
+	// An hour ago, to tell it from a time of the backend's own.
+	ts := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	got, err := f.Backend.Writer.Write(context.Background(), []backend.WriteRequestItem{
 		{Ref: f.WritableItem, Value: f.WriteValue, Quality: &q, Timestamp: &ts},
 	})
@@ -418,16 +568,50 @@ func testWriteAtomicity(t *testing.T, f Fixture) {
 		t.Fatalf("Write returned %d results for 1 item", len(got))
 	}
 	checkCode(t, "Write's ResultID", got[0].ResultID)
-	switch {
-	case got[0].ResultID == xmlda.ErrNotSupported:
-		// Correct refusal.
-	case got[0].ResultID.IsError():
+	if got[0].ResultID.IsError() && got[0].ResultID != xmlda.ErrNotSupported {
 		t.Logf("NOTE: Write with Quality+Timestamp reports %v. If the backend cannot apply all "+
 			"three atomically, xmlda.ErrNotSupported is the code REQ-WRITE-003 asks for.", got[0].ResultID)
-	default:
-		t.Log("NOTE: Write with Quality+Timestamp succeeded. Make sure all three were applied — " +
-			"applying the value and dropping the quality is a specification violation the server " +
-			"cannot detect.")
+	}
+	if !readable {
+		t.Log("NOTE: Fixture.WritableItem cannot be read, so what was applied cannot be checked")
+		return
+	}
+	// What the item has now of what was written.
+	applied := func() (value, quality, timestamp, ok bool) {
+		now, ok := readOne(f, f.WritableItem)
+		if !ok {
+			return false, false, false, false
+		}
+		want, err := f.WriteValue.ConvertTo(now.Value.Type())
+		if err != nil {
+			want = f.WriteValue
+		}
+		return now.Value.Equal(want), now.Quality.QualityField() == q.QualityField(),
+			now.Timestamp.Sub(ts).Abs() < time.Second, true
+	}
+	value, quality, timestamp, ok := applied()
+	if got[0].ResultID.IsError() {
+		had, err := f.WriteValue.ConvertTo(before.Value.Type())
+		if err != nil {
+			had = f.WriteValue
+		}
+		if ok && value && !before.Value.Equal(had) {
+			t.Errorf("Write with Quality+Timestamp reports %v, but the value was written; an item that is refused "+
+				"is left as it was (REQ-WRITE-003)", got[0].ResultID)
+		}
+		return
+	}
+	// A device may take a moment.
+	for end := time.Now().Add(applyWait); ok && !(quality && timestamp) && time.Now().Before(end); {
+		time.Sleep(applyWait / 100)
+		value, quality, timestamp, ok = applied()
+	}
+	// Only with the value written is it known that the write was not just
+	// ignored or changed, which is another matter.
+	if ok && (value || got[0].Value.Clamped) && !(quality && timestamp) {
+		t.Errorf("Write with Quality+Timestamp succeeded and the value was written, but the quality was applied: %v, "+
+			"the timestamp: %v. Apply all three, or refuse the item with xmlda.ErrNotSupported (REQ-WRITE-003).",
+			quality, timestamp)
 	}
 }
 
@@ -627,6 +811,16 @@ func testGetPropertiesUnknownItem(t *testing.T, f Fixture) {
 	if !got[1].ResultID.IsError() {
 		t.Errorf("the unknown item is reported as a success with %d properties; its Result.ResultID has to be an "+
 			"E_ code such as xmlda.ErrUnknownItemName", len(got[1].Value))
+		return
+	}
+	got, err = f.Backend.Properties.GetProperties(context.Background(),
+		[]backend.PropertyRequest{{Ref: f.UnknownItem, All: true}, {Ref: f.ReadableItem, All: true}})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("GetProperties with the unknown item first returned %d results for 2 requests and the error %v", len(got), err)
+	}
+	if !got[0].ResultID.IsError() || got[1].ResultID.IsError() {
+		t.Errorf("GetProperties of an unknown item and a readable one reports %v and %v; results are in the order "+
+			"of the requests", got[0].ResultID, got[1].ResultID)
 	}
 }
 
@@ -667,12 +861,11 @@ func testWatchClosesOnDone(t *testing.T, f Fixture) {
 	}
 }
 
-// watchEventWait is how long testWatchEvents waits for an event.
-const watchEventWait = 2 * time.Second
-
 // testWatchEvents checks the events a backend sends of its own accord, or
 // because WritableItem is written: each is about a watched item and says what
-// its state is, either with a value or with an E_ code or an Err.
+// its state is, either with a value or with an E_ code or an Err. And what the
+// write changed must come as an event with the new value: the server does not
+// poll a watched item.
 func testWatchEvents(t *testing.T, f Fixture) {
 	cn, ok := f.Backend.Reader.(backend.ChangeNotifier)
 	if !ok {
@@ -680,29 +873,89 @@ func testWatchEvents(t *testing.T, f Fixture) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	watched := []backend.WatchRequest{{Ref: f.ReadableItem, RequestedSamplingRate: 100 * time.Millisecond}}
+	const rate = 100 * time.Millisecond
+	watched := []backend.WatchRequest{{Ref: f.ReadableItem, RequestedSamplingRate: rate}}
 	write := f.Backend.Writer != nil && f.WritableItem != (backend.ItemRef{}) && f.WriteValue.IsValid()
 	if write && f.WritableItem != f.ReadableItem {
-		watched = append(watched, backend.WatchRequest{Ref: f.WritableItem, RequestedSamplingRate: 100 * time.Millisecond})
+		watched = append(watched, backend.WatchRequest{Ref: f.WritableItem, RequestedSamplingRate: rate})
+	}
+	wait := watchEventWait
+	if r, ok := f.Backend.Reader.(backend.SamplingRateReviser); ok && write {
+		got, err := r.ReviseSamplingRates(ctx, []backend.RateRequest{{Ref: f.WritableItem, RequestedSamplingRate: rate}})
+		if err == nil && len(got) == 1 {
+			wait = max(wait, min(2*got[0], 30*time.Second))
+		}
+	}
+	var before backend.ItemSample
+	var readable bool
+	if write {
+		before, readable = readOne(f, f.WritableItem)
 	}
 	ch, err := cn.WatchItems(ctx, watched)
 	if err != nil {
 		t.Fatalf("WatchItems: %v", err)
 	}
+	// changed says that there must be an event for WritableItem with the value
+	// now.
+	changed := false
+	var now xmlda.Value
 	if write {
-		if _, err := f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}}); err != nil {
+		got, err := f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
+		if err != nil {
 			t.Fatalf("Write: %v", err)
 		}
-	}
-	select {
-	case ev, open := <-ch:
-		if !open {
-			t.Fatal("WatchItems' channel was closed although its context is not done; the subscription would " +
-				"be polled from then on")
+		if after, ok := readOne(f, f.WritableItem); ok && readable && len(got) == 1 && usable(got[0].ResultID) {
+			changed, now = !after.Value.Equal(before.Value), after.Value
+			if !changed {
+				t.Log("NOTE: after the Write, Fixture.WritableItem has the value it had before, so it cannot be " +
+					"checked that a change is sent; choose another Fixture.WriteValue")
+			}
 		}
-		checkEvent(t, ev, watched)
-	case <-time.After(watchEventWait):
-		t.Skipf("no event within %v; nothing to check", watchEventWait)
+	}
+	events, others, draining := 0, 0, false
+	deadline := time.After(wait)
+	for {
+		select {
+		case ev, open := <-ch:
+			if !open {
+				t.Fatal("WatchItems' channel was closed although its context is not done; the subscription would " +
+					"be polled from then on")
+			}
+			checkEvent(t, ev, watched)
+			events++
+			if changed && ev.Ref == f.WritableItem && ev.Err == nil && usable(ev.ResultID) {
+				if ev.Sample.Value.Equal(now) {
+					changed = false
+				} else {
+					others++
+				}
+			}
+			if !changed {
+				// Look at what follows for a moment, then stop: there
+				// may be no end to it.
+				if !draining {
+					draining, deadline = true, time.After(watchDrain)
+				}
+				if events >= 100 {
+					return
+				}
+			}
+		case <-deadline:
+			switch {
+			case changed:
+				// A value that moves by itself need not be in any event.
+				if later, ok := readOne(f, f.WritableItem); ok && others > 0 && !later.Value.Equal(now) {
+					t.Log("NOTE: Fixture.WritableItem changes by itself, so it cannot be checked that what is written is sent")
+					return
+				}
+				t.Errorf("Fixture.WritableItem was written and has another value now, but no event with that value came "+
+					"within %v (%d events for the item with another one). The server does not poll an item that is "+
+					"watched, so clients would keep the old value.", wait, others)
+			case events == 0:
+				t.Skipf("no event within %v; nothing to check", wait)
+			}
+			return
+		}
 	}
 }
 
@@ -719,10 +972,15 @@ func checkEvent(t *testing.T, ev backend.ChangeEvent, watched []backend.WatchReq
 		}
 		return
 	}
-	if !ev.ResultID.IsError() && !ev.Sample.Value.IsValid() {
+	if ev.ResultID.IsError() {
+		return
+	}
+	if !ev.Sample.Value.IsValid() {
 		t.Error("the event has neither an error nor a value that was constructed. An S_ code comes with a value " +
 			"too; use an E_ code if there is none, or xmlda.NewNil and a bad quality.")
+		return
 	}
+	checkSample(t, "the event", ev.Sample)
 }
 
 func isStandardProperty(name xmlda.QName) bool {
@@ -883,7 +1141,7 @@ func testBrowsePropertiesByName(t *testing.T, f Fixture) {
 	}
 	level, ok := levelOf(f, f.ReadableItem)
 	if !ok {
-		t.Skipf("Fixture.ReadableItem was not found in the first %d levels", maxBrowsedLevels)
+		t.Skipf("Fixture.ReadableItem was not found in the first page of the first %d levels", maxBrowsedLevels)
 	}
 	browse := func(req backend.BrowseRequest) []backend.Property {
 		t.Helper()

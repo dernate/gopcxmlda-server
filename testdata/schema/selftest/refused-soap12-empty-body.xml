@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Refused though the schema permits it: a reply has something in its Body. -->
+<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope">
+  <e:Header/>
+  <e:Body/>
+</e:Envelope>

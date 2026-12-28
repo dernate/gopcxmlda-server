@@ -83,6 +83,7 @@ func TestForeignClients_DriveEveryOperation(t *testing.T) {
 				Context:        "../..",
 				Dockerfile:     "test/dockerintegration/Dockerfile",
 				BuildLogWriter: &serverBuild,
+				BuildArgs:      serverBuildArgs(),
 			},
 			ExposedPorts:   []string{"8080/tcp"},
 			Networks:       []string{net.Name},

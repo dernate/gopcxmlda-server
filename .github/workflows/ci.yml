@@ -205,6 +205,9 @@ jobs:
       - name: Test against real gopcxmlda client and independent clients (Dockerized)
         working-directory: test/dockerintegration
         timeout-minutes: 75
+        env:
+          # The server image is built with the job's Go version, too.
+          DOCKERINTEGRATION_GO_VERSION: ${{ matrix.go-version }}
         run: go test -timeout 70m ./...
 
   # Known vulnerabilities reachable from any of the three modules, tests

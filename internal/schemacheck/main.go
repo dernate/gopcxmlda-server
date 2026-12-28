@@ -140,8 +140,10 @@ func run(ctx context.Context, out io.Writer, dir string) (err error) {
 	return nil
 }
 
-// selfTest validates the documents of dir, whose names begin with "valid-"
-// or "invalid-". Each invalid one differs from a valid one in one respect.
+// selfTest validates the documents of dir, whose names begin with "valid-",
+// "invalid-" or "refused-". An invalid one, which xmllint has to refuse,
+// differs from a valid one in one respect. A refused one is what xmllint
+// accepts and check has to refuse nevertheless (wrongContent).
 func selfTest(ctx context.Context, dir string) error {
 	files, err := filepath.Glob(filepath.Join(dir, "*.xml"))
 	if err != nil {
@@ -161,11 +163,18 @@ func selfTest(ctx context.Context, dir string) error {
 		return err
 	}
 	for _, doc := range docs {
-		want := strings.HasPrefix(filepath.Base(doc.path), "valid-")
+		base := filepath.Base(doc.path)
+		refused := strings.HasPrefix(base, "refused-")
+		want := refused || strings.HasPrefix(base, "valid-")
 		if got := verdicts[doc.path]; (got == "") != want {
 			return fmt.Errorf("%s: valid is %v, should be %v %s", doc.path, got == "", want, got)
 		}
-		seen[fmt.Sprintf("%s %v", doc.soap, want)] = true
+		if want && (wrongContent(doc.kind) != "") != refused {
+			return fmt.Errorf("%s: a Body with %q is refused: %v, should be %v", doc.path, doc.kind, !refused, refused)
+		}
+		if !refused {
+			seen[fmt.Sprintf("%s %v", doc.soap, want)] = true
+		}
 	}
 	if len(seen) != 4 {
 		return fmt.Errorf("%s needs valid and invalid documents of both SOAP versions, has %v", dir, seen)
