@@ -16,8 +16,8 @@ own.
 ## Config
 
 `server.Config{}` is a usable configuration: a field left at zero has its default. The specification sets no
-numeric limits; all of them are this library's. A negative value switches a limit off only where the table
-says "negative: off"; for the others marked "required", `New` and `NewServer` refuse it.
+numeric limits; all of them are this library's. The column "Negative" of the tables says what a negative
+value does: "off" switches the limit off, "refused" means that `New` and `NewServer` return an error.
 `Config.WithDefaults()` returns the effective values.
 
 ### Sizes of requests and replies
@@ -66,7 +66,7 @@ per client in front of the server.
 | `DefaultSamplingRate` | 1 s | refused | Sampling rate of an item for which the client names none |
 | `MinSamplingRate` | 100 ms, or `DefaultSamplingRate` if shorter | off; a request for the fastest rate then gets `DefaultSamplingRate` | Shortest sampling interval, and what a requested rate of 0 comes to without a `SamplingRateReviser`. Not longer than `DefaultSamplingRate` |
 | `DefaultSubscriptionPingRate` | 60 s | refused | Used when the client sends a ping rate of 0 or none |
-| `MaxSubscriptionPingRate` | 24 h, or `DefaultSubscriptionPingRate` if longer | off | Longest ping rate honored, so how long a subscription of a vanished client can stay. A client that polls less often finds it gone |
+| `MaxSubscriptionPingRate` | 24 h, or `DefaultSubscriptionPingRate` if longer | off | Longest ping rate honored. A subscription of a vanished client can stay for this times `ReapGraceMultiplier`; a client that polls less often than that finds it gone |
 | `ReapInterval` | 10 s | refused | How often abandoned subscriptions are looked for |
 | `ReapGraceMultiplier` | 2 | refused; so is a value below 1 | A subscription is abandoned after its ping rate times this without a refresh |
 | `MaxPolledRefreshWait` | 120 s | refused | Longest hold and wait of a refresh together |
@@ -80,10 +80,17 @@ item. Without a `SamplingRateReviser` such items are read ten times a second.
 | Field | Default | Negative | What it bounds |
 | --- | --- | --- | --- |
 | `RequestTimeout` | 30 s | refused | Processing of every operation except `SubscriptionPolledRefresh`; the deadline of the backend's context |
-| `BackendTimeout` | `RequestTimeout` + 5 s | no hard bound: the server waits for the call to return | How long the server waits for a call that ignores its context, before it answers the request |
+| `BackendTimeout` | `RequestTimeout` + 5 s | the wait for a call of a request lasts until the call returns | A second bound on the wait for one call, see below |
 | `PollTimeout` | 30 s | refused | One read for a polled subscription; `BackendTimeout` lowers it if that is shorter |
 | `StatusCacheTTL` | 250 ms | no caching | How long a status is reused for the state check of other requests. `GetStatus` always asks |
 | `ContinuationPointTTL` | 10 min | no expiry | Lifetime of a `Browse` continuation point. None survives a restart |
+
+The server stops waiting for a call made for a request when the context of the call ends, and answers the
+request. `BackendTimeout` ends the wait earlier where it is shorter than that, and it is the only bound for
+the `GetStatus` of the state check, whose context has no deadline. With a negative `BackendTimeout`, the
+server waits for `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` made for a request until they
+return, whatever their context says. `Subscribe` and polls stop waiting with their context in every case; a
+`BackendTimeout` shorter than the context lowers their bound.
 
 ### Device load
 
@@ -95,7 +102,9 @@ A call that is given up keeps running, since Go cannot stop it.
 - Reads of subscriptions that go on after their context has ended come on top: up to 24 for one
   subscription, and altogether 4096 or 128 times `MaxConcurrentPolls`, whichever is more.
 - `Subscribe` can leave behind up to 1024 reads, 1024 calls for sampling rates and watches, and 128 for
-  engineering unit ranges. Abandoned calls of `Read`, `Write`, `Browse` and `GetProperties` have no limit.
+  engineering unit ranges. Abandoned calls of `Read`, `Write`, `Browse`, `GetProperties` and of the
+  `GetStatus` operation have no limit; with `StatusCacheTTL` above zero the state check has at most one
+  `GetStatus` under way.
 
 **No setting limits all calls to a device.** A backend for a device that takes one request at a time locks
 it itself, see [serial devices](backend-implementation.md#serial-devices).
@@ -121,7 +130,7 @@ minutes for 32 MiB). This assumes the 64 KiB send buffer that `server.Server` se
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `ReadOnly` | false | Every written item is `E_ACCESS_DENIED`, whatever `Writer` there is (§2.8, p.25) |
+| `ReadOnly` | false | Every written item is `E_ACCESS_DENIED`, whatever `Writer` there is (§2.8, p.26) |
 | `RequiresFault` | `server.DefaultRequiresFault` | Which operations are refused in which server state |
 | `AllowedOrigins` | none | Web origins whose pages may use the server, see [requests from browsers](#requests-from-browsers) |
 | `AllowedHosts` | any | Host names by which the server may be addressed |
@@ -137,7 +146,9 @@ request refused by `MaxConcurrentRequests` or `MaxConcurrentPolledRefresh`.
 
 ### Refused configurations
 
-`New` and `NewServer` return an error that names all of these that apply:
+`New` and `NewServer` check in three steps and return the first that fails. A backend without `Status` or
+`Reader` is reported alone. Then the error names all of the following that apply, except the last: entries of
+`AllowedOrigins` and `AllowedHosts` are checked last, and only the first bad one is named.
 
 - a negative value for a field marked "refused" above, or `ReapGraceMultiplier` below 1;
 - `MaxConcurrentPolledRefresh` not below `MaxConcurrentRequests`, including `MaxConcurrentRequests: 1` with
@@ -183,7 +194,7 @@ to that user: a status is shared between requests, the polls and watches of a su
 values of its `Subscribe`, and whoever knows a `ServerSubHandle` can use the subscription. The handle is
 random and is to be treated as a secret.
 
-The specification leaves security to the transport and recommends a way to disable writing (§2.8, p.25).
+The specification leaves security to the transport and recommends a way to disable writing (§2.8, pp.25-26).
 Without TLS and authentication, anyone who reaches the server can read, and with a `Writer` write.
 
 ### Your own http.Server
@@ -222,6 +233,9 @@ texts, and those of the backend or about a malformed request can contain data.
 What goes wrong with one item or connection tends to repeat. Such entries are limited: one an hour for each
 kind of problem and subject, up to ten subjects of a kind, the rest counted together, with the number
 reported later.
+
+Entries for requests refused by a limit or by the origin and host checks, and for requests that cannot be
+read, are **not** limited: a client can fill the log with them.
 
 `Server.Stats()` returns counts of subscriptions and requests and the last known backend state.
 `Server.HealthHandler()` serves them as JSON to `GET` and `HEAD`: 200, or 503 while shutting down. It never

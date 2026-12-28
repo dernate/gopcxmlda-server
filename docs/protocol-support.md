@@ -12,7 +12,7 @@ All eight operations are implemented.
 | --- | --- | --- |
 | `GetStatus` | `StatusProvider` | Interface version `XML_DA_Version_1_0` |
 | `Read` | `Reader` | `MaxAge` is passed to the backend; `ReqType` is converted by the server |
-| `Write` | `Writer`, else every item is `E_ACCESS_DENIED` | With `ReturnValuesOnReply`, value, quality and timestamp after the write |
+| `Write` | `Writer`, else every item is `E_ACCESS_DENIED` | With `ReturnValuesOnReply`, value and quality after the write; the timestamp if `ReturnItemTime` is set |
 | `Subscribe` | `Reader` | Polled, or pushed with `ChangeNotifier`; deadband, sampling rates, buffering, ping rate |
 | `SubscriptionPolledRefresh` | | `HoldTime`, `WaitTime`, `ReturnAllItems`, `DataBufferOverflow`, `E_BUSY` for a second refresh of the same subscription |
 | `SubscriptionCancel` | | An unknown handle is answered like a known one |
@@ -24,7 +24,8 @@ All eight operations are implemented.
 Requests in SOAP 1.1 and 1.2 are accepted, told apart by the namespace of the envelope. The reply uses the
 same version.
 
-- Method: `POST`. Others get 405.
+- Method: `POST`; others get 405. The preflight `OPTIONS` of an allowed web origin gets 204, and a request
+  from another origin or for an unlisted host 403, whatever its method.
 - `Content-Type`: `text/xml`, `application/soap+xml`, `application/xml` or none; others get 415. The
   `SOAPAction` is not needed.
 - Replies are `text/xml` for SOAP 1.1 and `application/soap+xml` for SOAP 1.2, in UTF-8.
