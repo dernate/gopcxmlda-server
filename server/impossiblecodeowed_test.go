@@ -248,3 +248,46 @@ type pushedCodes struct {
 func (b pushedCodes) WatchItems(context.Context, []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
 	return b.events, nil
 }
+
+// TestImpossibleCode_TakesNoRoom: how much room there is for the values of a reply
+// that has to be reduced does not depend on a code that is not going to be in
+// it, however long that is.
+func TestImpossibleCode_TakesNoRoom(t *testing.T) {
+	refresh := func(code xmlda.ErrorCode) string {
+		clk, r := clocktest.New(testEpoch), newPerItemCodes()
+		h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: r},
+			Config{ReapInterval: time.Hour, DefaultSamplingRate: time.Second, MaxResponseBytes: 8000}, clk)
+		var list strings.Builder
+		for _, name := range []string{"A", "B", "C", "D"} {
+			r.set(name, xmlda.NewString("0"), xmlda.ErrorCode{})
+			list.WriteString(`<Items ItemName="` + name + `" ClientItemHandle="` + name + `"/>`)
+		}
+		handle := decodeResponse[wire.SubscribeResponse](t, postSOAP(t, h, opElement("Subscribe", `ReturnValuesOnReply="true"`,
+			`<ItemList>`+list.String()+`</ItemList>`))).ServerSubHandle
+		for _, name := range []string{"A", "B", "C"} {
+			r.set(name, xmlda.NewString(strings.Repeat(strings.ToLower(name), 3000)), xmlda.ErrorCode{})
+		}
+		r.set("D", xmlda.NewString("d"), code)
+		clk.Advance(time.Second)
+		var out []string
+		for range 3 {
+			resp := decodeResponse[wire.SubscriptionPolledRefreshResponse](t, postSOAP(t, h, refreshBody("false", handle)))
+			for _, l := range resp.RItemList {
+				for _, iv := range l.Items {
+					out = append(out, iv.ClientItemHandle+"="+codedEntry(t, iv, false))
+				}
+			}
+			out = append(out, "|")
+		}
+		return strings.Join(out, " ")
+	}
+	long := strings.Repeat("x y", 2000)
+	for _, tc := range []struct{ code, want xmlda.ErrorCode }{
+		{xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:v", Local: "S_" + long}}, xmlda.ErrorCode{}},
+		{xmlda.ErrorCode{QName: xmlda.QName{Space: "urn:v", Local: "E_" + long}}, xmlda.ErrFail},
+	} {
+		if got, want := refresh(tc.code), refresh(tc.want); got != want || strings.Contains(got, "E_OUTOFMEMORY") {
+			t.Errorf("%s: %s\nwant, as with the code that is sent instead: %s", tc.code.Local[:2], got, want)
+		}
+	}
+}

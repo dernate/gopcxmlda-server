@@ -349,7 +349,10 @@ func (h *Handler) refreshResponse(values *replyValues, res *subscription.Refresh
 		for i, it := range subRes.Items {
 			iv, ok := built[it.Seq]
 			if !ok {
-				codes = append(codes, it.ResultID)
+				// roomForItems reserves room for its text: that of the code
+				// that will be sent, not of one that no reply can carry.
+				code, _ := h.sendableCode("item ResultID", it.Ref.ItemName, it.ResultID)
+				codes = append(codes, code)
 				continue
 			}
 			items[i] = iv
