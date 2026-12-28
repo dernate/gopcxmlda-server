@@ -60,7 +60,10 @@ func FuzzEnvelope(f *testing.F) {
 			marked.Code.Space = "urn:marked"
 		}
 		for _, v := range []Version{Version11, Version12} {
-			for _, in := range []Fault{fault.WithVersion(v), marked.WithVersion(v)} {
+			// And with the white space that a writer could lose or change.
+			spaced := marked
+			spaced.Text = " \t" + fault.Text + " a\tb\nc\r\nd\re  f \t\r\n "
+			for _, in := range []Fault{fault.WithVersion(v), marked.WithVersion(v), spaced.WithVersion(v)} {
 				out, err := xml.Marshal(Envelope[struct{}]{Version: v, Body: Body[struct{}]{Fault: &in}})
 				if err != nil {
 					t.Fatalf("a Fault that was read cannot be written as %v: %v\n%+v", v, err, in)

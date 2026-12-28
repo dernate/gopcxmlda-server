@@ -32,6 +32,10 @@ func TestTexts_KeepTheirWhiteSpace(t *testing.T) {
 	})
 	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: reader},
 		Config{ErrorText: func(xmlda.ErrorCode, string) string { return text }}, nil)
+	refusing := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: reader}, Config{
+		ErrorText:     func(xmlda.ErrorCode, string) string { return text },
+		RequiresFault: func(string, xmlda.ServerState) (bool, xmlda.ErrorCode) { return true, xmlda.ErrServerState },
+	}, nil)
 	read := func(items string) string {
 		return opElement("Read", "", `<Options ReturnDiagnosticInfo="true"/><ItemList>`+items+`</ItemList>`)
 	}
@@ -62,6 +66,17 @@ func TestTexts_KeepTheirWhiteSpace(t *testing.T) {
 			}
 			if got := elementTexts(t, reply, "DiagnosticInfo"); !slices.Equal(got, []string{diagnostic}) {
 				t.Errorf("DiagnosticInfo %q, want %q\n%s", got, diagnostic, reply)
+			}
+			// A fault whose text is the application's alone, so that it
+			// ends the way that does.
+			resp := postSOAP(t, refusing, strings.ReplaceAll(read(`<Items ItemName="A"/>`), soap.NS11, v.ns))
+			defer func() { _ = resp.Body.Close() }()
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := elementTexts(t, raw, v.fault); !slices.Equal(got, []string{text}) {
+				t.Errorf("fault text %q, want %q\n%s", got, text, raw)
 			}
 			// And the reader that clients of package wire use keeps it.
 			var env soap.Envelope[wire.ReadResponse]
