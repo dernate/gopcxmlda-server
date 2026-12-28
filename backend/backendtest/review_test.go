@@ -136,6 +136,10 @@ func (b *lab) Write(ctx context.Context, items []backend.WriteRequestItem) ([]ba
 			out[i].ResultID = xmlda.ErrBadType
 			continue
 		}
+		if b.is("refuses the value the item had") && v.Equal(xmlda.NewFloat64(3)) {
+			out[i].ResultID = xmlda.ErrRange
+			continue
+		}
 		if b.is("stores something else than was written") {
 			v = xmlda.NewFloat64(99)
 		}

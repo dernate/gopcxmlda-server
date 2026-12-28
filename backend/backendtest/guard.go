@@ -19,6 +19,8 @@ type guard struct {
 	// of this Run: they are not given the whole of callWait again, or all
 	// checks together would outlast go test.
 	hung *sync.Map
+	// wrote, if set, is called before every Write.
+	wrote func()
 }
 
 // within runs call and returns what it returns. If it does not return in
@@ -172,6 +174,9 @@ type guardedWriter struct {
 
 func (w guardedWriter) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
 	w.g.t.Helper()
+	if w.g.wrote != nil {
+		w.g.wrote()
+	}
 	return within(w.g, ctx, "Write", false, func(ctx context.Context) ([]backend.Result[backend.WriteOutcome], error) {
 		return w.b.Write(ctx, items)
 	})

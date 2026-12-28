@@ -1,6 +1,16 @@
 // Package backendtest is a conformance suite for implementations of the
 // interfaces in package backend.
 //
+// # The suite writes to your backend
+//
+// WARNING: the suite WRITES to the item that Fixture.WritableItem names: the
+// value of Fixture.WriteValue, also with a quality and a timestamp, and a
+// value of the WRONG TYPE. After each check it writes back the value and the
+// quality that the item had before, as far as the backend lets it, and fails
+// if it cannot; an item that cannot be read is not restored, and nothing is if
+// the test process is killed. Run it against a test instance, or against items
+// reserved for it, NEVER against the setpoints of a live plant.
+//
 // A backend has to keep rules that the interfaces cannot express: results of
 // the same length and order as the request; a whole-operation error only for
 // what concerns the whole operation, and a per-item ResultID otherwise;
@@ -13,10 +23,6 @@
 // context is done; and nothing that was returned modified afterwards. This
 // package checks them, so a backend author finds out from a test rather than
 // from a server that answers E_FAIL.
-//
-// The suite writes WriteValue to WritableItem, also with a quality and a
-// timestamp, and tries to write a value of another type to it. Do not run it
-// against a plant.
 //
 // Usage, from the backend's own package:
 //
@@ -70,6 +76,9 @@ type Fixture struct {
 	UnknownItem backend.ItemRef
 	// WritableItem and WriteValue are used to check Writer. Optional; both
 	// are needed together, and the value must be one the item accepts.
+	//
+	// The suite WRITES to this item, also values of the wrong type. Name an
+	// item that is reserved for tests, never a setpoint of a live plant.
 	WritableItem backend.ItemRef
 	WriteValue   xmlda.Value
 
@@ -136,8 +145,21 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 					})
 				})
 			}
+			// Registered after Fixture.Cleanup, so run before it.
+			guarded := f
+			guarded.Backend = g.backend(f.Backend)
+			restore := restoreAfter(t, guarded)
+			// The one check that writes past the guard.
+			wrote := tc.name == "CallsReturnWhenContextIsDone"
+			g.wrote = func() { wrote = true }
+			t.Cleanup(func() {
+				t.Helper()
+				if wrote {
+					restore()
+				}
+			})
 			if !tc.own {
-				f.Backend = g.backend(f.Backend)
+				f = guarded
 			}
 			tc.fn(t, f)
 		})
