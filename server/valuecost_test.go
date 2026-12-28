@@ -39,6 +39,31 @@ func countChecked(t *testing.T, during func(values int)) (values, bytes *int64) 
 	return values, bytes
 }
 
+// requestTimeEnds sends body to h and lets the time for the request end once
+// the test calls end, which waits for that. If the machine is so busy that it
+// ends before, it tries again with more time.
+func requestTimeEnds(t *testing.T, h *Handler, body string, prepare func(end func())) *http.Response {
+	t.Helper()
+	for timeout := 200 * time.Millisecond; timeout < 20*time.Second; timeout *= 4 {
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		reached := false
+		prepare(func() {
+			reached = reached || ctx.Err() == nil
+			<-ctx.Done()
+		})
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Content-Type", "text/xml")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if reached {
+			return rec.Result()
+		}
+	}
+	t.Fatal("the request never got as far as it should have")
+	return nil
+}
+
 // decodedValue is a value as a client could have written it.
 func decodedValue(t *testing.T, xsiType, content string) xmlda.Value {
 	t.Helper()
@@ -266,22 +291,19 @@ func TestValueCost_DeadlineStopsIt(t *testing.T) {
 	for op, body := range requests {
 		t.Run(op, func(t *testing.T) {
 			h := costHandler(t, v, Config{})
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-			defer cancel()
-			values, _ := countChecked(t, func(n int) {
-				if n == 3 {
-					<-ctx.Done()
-				}
+			var values *int64
+			reply := requestTimeEnds(t, h, body, func(end func()) {
+				values, _ = countChecked(t, func(n int) {
+					if n == 3 {
+						end()
+					}
+				})
 			})
-			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
-			req.Header.Set("Content-Type", "text/xml")
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
 			if *values != 3 {
 				t.Errorf("%d values were checked, want none after the third", *values)
 			}
 			if op == "Write" {
-				resp := decodeResponse[xmlda.WriteResponse](t, rec.Result())
+				resp := decodeResponse[xmlda.WriteResponse](t, reply)
 				if len(resp.RItemList.Items) != costItems {
 					t.Fatalf("%d results", len(resp.RItemList.Items))
 				}
@@ -292,7 +314,7 @@ func TestValueCost_DeadlineStopsIt(t *testing.T) {
 				}
 				return
 			}
-			if f := decodeFault(t, rec.Result()); f.Code.Local != xmlda.ErrTimedOut.Local {
+			if f := decodeFault(t, reply); f.Code.Local != xmlda.ErrTimedOut.Local {
 				t.Errorf("fault %+v", f)
 			}
 			if n := h.subs.Count(); n != 0 {
@@ -306,18 +328,15 @@ func TestValueCost_DeadlineStopsIt(t *testing.T) {
 func TestValueCost_DeadlineStopsARefresh(t *testing.T) {
 	h := costHandler(t, xmlda.NewString(strings.Repeat("a", 1000)), Config{})
 	sub := decodeResponse[xmlda.SubscribeResponse](t, postSOAP(t, h, valueRequests("")["Subscribe, checked"]))
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	values, _ := countChecked(t, func(n int) {
-		if n == 3 {
-			<-ctx.Done()
-		}
+	var values *int64
+	reply := requestTimeEnds(t, h, refreshBody("false", sub.ServerSubHandle), func(end func()) {
+		values, _ = countChecked(t, func(n int) {
+			if n == 3 {
+				end()
+			}
+		})
 	})
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(refreshBody("false", sub.ServerSubHandle))).WithContext(ctx)
-	req.Header.Set("Content-Type", "text/xml")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if f := decodeFault(t, rec.Result()); f.Code.Local != xmlda.ErrTimedOut.Local || *values != 3 {
+	if f := decodeFault(t, reply); f.Code.Local != xmlda.ErrTimedOut.Local || *values != 3 {
 		t.Errorf("%d values were checked, fault %+v", *values, f)
 	}
 	valuecheck.Counter.Store(nil)
@@ -331,18 +350,14 @@ func TestValueCost_DeadlineStopsARefresh(t *testing.T) {
 // reply is written.
 func TestValueCost_DeadlineStopsTheEncoder(t *testing.T) {
 	h := costHandler(t, xmlda.NewString(strings.Repeat("a", 1000)), Config{})
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	h.cfg.ErrorText = func(xmlda.ErrorCode, string) string {
-		<-ctx.Done() // it is asked when all values have been checked
-		return "text"
-	}
 	body := strings.Replace(valueRequests("")["Read"], `<Items ItemName="A"/>`, `<Items ItemName="A" ReqType="xsd:nonsense"/>`, 1)
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
-	req.Header.Set("Content-Type", "text/xml")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if f := decodeFault(t, rec.Result()); f.Code.Local != xmlda.ErrTimedOut.Local {
+	reply := requestTimeEnds(t, h, body, func(end func()) {
+		h.cfg.ErrorText = func(xmlda.ErrorCode, string) string {
+			end() // it is asked when all values have been checked
+			return "text"
+		}
+	})
+	if f := decodeFault(t, reply); f.Code.Local != xmlda.ErrTimedOut.Local {
 		t.Errorf("fault %+v", f)
 	}
 }
@@ -351,14 +366,22 @@ func TestValueCost_DeadlineStopsTheEncoder(t *testing.T) {
 // items" (§3.1.6, p.34), also if it passes while the values are checked.
 func TestRead_RequestDeadlineBetweenValues(t *testing.T) {
 	h := costHandler(t, xmlda.NewString(strings.Repeat("a", 1000)), Config{})
-	deadline := time.Now().Add(300 * time.Millisecond)
-	values, _ := countChecked(t, func(n int) {
-		if n == 3 {
-			time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+	var values *int64
+	var reply *http.Response
+	for timeout, reached := 300*time.Millisecond, false; !reached; timeout *= 4 { // more if the machine is too busy
+		deadline := time.Now().Add(timeout)
+		values, _ = countChecked(t, func(n int) {
+			if n == 3 {
+				reached = time.Now().Before(deadline)
+				time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+			}
+		})
+		reply = postSOAP(t, h, strings.Replace(valueRequests("")["Read"],
+			`<Options `, `<Options RequestDeadline="`+deadline.UTC().Format(time.RFC3339Nano)+`" `, 1))
+		if timeout > 20*time.Second {
+			t.Fatal("the request never got as far as it should have")
 		}
-	})
-	reply := postSOAP(t, h, strings.Replace(valueRequests("")["Read"],
-		`<Options `, `<Options RequestDeadline="`+deadline.UTC().Format(time.RFC3339Nano)+`" `, 1))
+	}
 	valuecheck.Counter.Store(nil)
 	resp := decodeResponse[xmlda.ReadResponse](t, reply)
 	if *values != 3 {
