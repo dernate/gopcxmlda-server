@@ -168,7 +168,7 @@ changes, or with `ReturnAllItems` (`TestSubscribe_RevisedRateIsToldWhateverTheCo
 | Rule | Test |
 |---|---|
 | Without `HoldTime`, the call returns at once. | `TestPolledRefresh_NoHoldTime_ReturnsImmediately` |
-| Without `HoldTime`, `WaitTime` is ignored. | no test pins this |
+| Without `HoldTime`, `WaitTime` is ignored. | `TestPolledRefresh_WaitTimeWithoutHoldTime_IsIgnored`, `TestPolledRefresh_WaitTimeWithoutHoldTime` † |
 | With it, the call holds until then, whatever changes, and then waits up to `WaitTime` for a change. | `TestPolledRefresh_HoldTime_NoChanges_WaitsFullDuration`, `TestPolledRefresh_EarlyReturnOnChangeDuringWait`, `TestPolledRefresh_ChangeDuringHold_ReturnsFastAfterHoldElapses` |
 | `HoldTime` plus `WaitTime` are bounded by `MaxPolledRefreshWait` (120 s). A later `HoldTime` is shortened, or refused with `E_INVALIDHOLDTIME` with `StrictHoldTime`. | `TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault` †, `TestHandlePolledRefresh_HoldTimeBeyondMaxWait_StrictRejects` † |
 | A handle that another refresh is using gives `E_BUSY`. A handle named twice in one request is taken once. | `TestPolledRefresh_OverlappingCalls_EBusy`, `TestPolledRefresh_DisjointHandles_NoFalseBusy`, `TestPolledRefresh_DuplicateHandleInOneRequest_NoSelfBusy` |

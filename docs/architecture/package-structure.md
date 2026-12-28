@@ -108,6 +108,6 @@ internal/subscription/   manager.go create.go poll.go suspects.go calls.go push.
 xmlda/                   value.go checked.go encodable.go convert.go quality.go errors.go qname.go
                          property.go browsefilter.go serverstate.go doc.go
 backend/                 backend.go
-backend/backendtest/     backendtest.go rules.go restore.go order.go guard.go
+backend/backendtest/     backendtest.go rules.go qualifiers.go restore.go order.go guard.go
 testdata/                requests/ responses/ faults/ golden/ schema/ literals.json
 ```
