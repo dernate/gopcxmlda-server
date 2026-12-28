@@ -120,22 +120,32 @@ func NewServer(addr string, deps Deps, cfg Config) (*Server, error) {
 // connectionLog passes on what net/http reports about connections, which
 // would go to standard error. Failed TLS handshakes are limited: every port
 // scan and every health check that only connects causes one. They are told
-// apart by the reason, so that these do not hide a certificate that clients
-// do not accept.
+// apart by the reason. Those about a certificate are counted by themselves, so
+// that nothing else a client can cause hides that clients do not accept the
+// server's, or that theirs is not accepted.
 type connectionLog struct{ h *Handler }
 
-// addresses finds the parts of net/http's messages that differ from one
-// connection to the next.
-var addresses = regexp.MustCompile(`\S*:\d+`)
+// variable finds the parts of net/http's messages that differ from one
+// connection to the next: addresses, and what the client offered, which it can
+// make up.
+var variable = regexp.MustCompile(`"(\\.|[^"\\])*"|\[[^\]]*\]|\S*\d\S*`)
 
 func (l connectionLog) Write(p []byte) (int, error) {
 	const msg = "net/http reports a problem with a connection"
 	text := strings.TrimSpace(string(p))
-	if strings.Contains(text, "TLS handshake error") {
-		l.h.logItemProblem(l.h.log.Warn, "TLS handshake", addresses.ReplaceAllString(text, ""), msg, "problem", text)
-	} else {
+	if !strings.Contains(text, "TLS handshake error") {
 		l.h.log.Warn(msg, "problem", text)
+		return len(p), nil
 	}
+	reason, kind := variable.ReplaceAllString(text, ""), "TLS handshake"
+	switch {
+	case !strings.Contains(reason, "certificate"):
+	case strings.Contains(reason, "remote error"): // TLS has ten of these
+		kind = "TLS handshake, certificate of the server"
+	default:
+		kind = "TLS handshake, certificate of a client"
+	}
+	l.h.logItemProblem(l.h.log.Warn, kind, reason, msg, "problem", text)
 	return len(p), nil
 }
 
