@@ -376,3 +376,12 @@ func TestSuite_CatchesResultsInTheWrongOrder(t *testing.T) {
 		"results of writes to known items reversed",
 	)
 }
+
+// TestSuite_CatchesAPushWithoutTheChange: an event for the item is not enough,
+// it has to carry what was written.
+func TestSuite_CatchesAPushWithoutTheChange(t *testing.T) {
+	catches(t,
+		"pushes only the current value at the start, never a change",
+		"pushes the old value after a write",
+	)
+}

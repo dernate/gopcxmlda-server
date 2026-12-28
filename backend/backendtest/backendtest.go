@@ -772,7 +772,8 @@ func testWatchClosesOnDone(t *testing.T, f Fixture) {
 // testWatchEvents checks the events a backend sends of its own accord, or
 // because WritableItem is written: each is about a watched item and says what
 // its state is, either with a value or with an E_ code or an Err. And what the
-// write changed must come as an event: the server does not poll a watched item.
+// write changed must come as an event with the new value: the server does not
+// poll a watched item.
 func testWatchEvents(t *testing.T, f Fixture) {
 	cn, ok := f.Backend.Reader.(backend.ChangeNotifier)
 	if !ok {
@@ -802,18 +803,24 @@ func testWatchEvents(t *testing.T, f Fixture) {
 	if err != nil {
 		t.Fatalf("WatchItems: %v", err)
 	}
-	// changed says that there must be an event for WritableItem.
+	// changed says that there must be an event for WritableItem with the value
+	// now.
 	changed := false
+	var now xmlda.Value
 	if write {
 		got, err := f.Backend.Writer.Write(ctx, []backend.WriteRequestItem{{Ref: f.WritableItem, Value: f.WriteValue}})
 		if err != nil {
 			t.Fatalf("Write: %v", err)
 		}
 		if after, ok := readOne(f, f.WritableItem); ok && readable && len(got) == 1 && usable(got[0].ResultID) {
-			changed = !after.Value.Equal(before.Value)
+			changed, now = !after.Value.Equal(before.Value), after.Value
+			if !changed {
+				t.Log("NOTE: after the Write, Fixture.WritableItem has the value it had before, so it cannot be " +
+					"checked that a change is sent; choose another Fixture.WriteValue")
+			}
 		}
 	}
-	events := 0
+	events, others, draining := 0, 0, false
 	deadline := time.After(wait)
 	for {
 		select {
@@ -824,14 +831,18 @@ func testWatchEvents(t *testing.T, f Fixture) {
 			}
 			checkEvent(t, ev, watched)
 			events++
-			if changed && ev.Ref == f.WritableItem {
-				changed = false
+			if changed && ev.Ref == f.WritableItem && ev.Err == nil && usable(ev.ResultID) {
+				if ev.Sample.Value.Equal(now) {
+					changed = false
+				} else {
+					others++
+				}
 			}
 			if !changed {
 				// Look at what follows for a moment, then stop: there
 				// may be no end to it.
-				if events == 1 {
-					deadline = time.After(watchDrain)
+				if !draining {
+					draining, deadline = true, time.After(watchDrain)
 				}
 				if events >= 100 {
 					return
@@ -840,8 +851,14 @@ func testWatchEvents(t *testing.T, f Fixture) {
 		case <-deadline:
 			switch {
 			case changed:
-				t.Errorf("Fixture.WritableItem was written and has another value now, but no event for it came within %v. "+
-					"The server does not poll an item that is watched, so clients would not see the change.", wait)
+				// A value that moves by itself need not be in any event.
+				if later, ok := readOne(f, f.WritableItem); ok && others > 0 && !later.Value.Equal(now) {
+					t.Log("NOTE: Fixture.WritableItem changes by itself, so it cannot be checked that what is written is sent")
+					return
+				}
+				t.Errorf("Fixture.WritableItem was written and has another value now, but no event with that value came "+
+					"within %v (%d events for the item with another one). The server does not poll an item that is "+
+					"watched, so clients would keep the old value.", wait, others)
 			case events == 0:
 				t.Skipf("no event within %v; nothing to check", wait)
 			}
