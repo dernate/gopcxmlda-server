@@ -12,8 +12,8 @@
     "invalid": ["<a/>", "1<a/>", "<a>1</a>", "<a/>1", "<!--c--><a/>", " <a xmlns=\"\"/> "]
   },
   "anyURI": {
-    "valid": ["", "urn:a", " urn:a\n", "http://a.example/b?c=d#e", "../a", "#a", "http://[::1]:80/a", "a%20b", "http://a.example/Grüße", "a/b:c", "urn:a{b}", "mailto:a@b.example", "//a.example/b", "?a", "http://a:b@c.example:80", "a b", "http:", "http://a.example:/", "http://a.example:b/", "http://a@b@c/"],
-    "invalid": ["%", "a%zz", "a%2", "1:a", ":a", "a#b#c", "[a]", "http://[::1/a", "http://[::1]a/", "1a:b", "é:a", "a[b]", "a?[b]", "http://a]b/", "a<b/>"]
+    "valid": ["", "urn:a", " urn:a\n", "http://a.example/b?c=d#e", "../a", "#a", "http://[::1]:80/a", "a%20b", "http://a.example/Grüße", "a/b:c", "urn:a{b}", "mailto:a@b.example", "//a.example/b", "?a", "http://a:b@c.example:80", "a b", "http:", "http://a.example:/", "http://a.example:b/", "http://a@b@c/", "http://h/?a[0]=1", "a?[b]", "?[", "mailto:a[b]", "urn:a]", "http://h/#a[b]", "http://[::1]/a?b[c]"],
+    "invalid": ["%", "a%zz", "a%2", "1:a", ":a", "a#b#c", "[a]", "http://[::1/a", "http://[::1]a/", "1a:b", "é:a", "a[b]", "http://h/a[0]", "http://h/a[0]?b", "urn:[a]", "urn:]", "http://a]b/", "a<b/>"]
   },
   "language": {
     "valid": ["de", "de-DE", " en ", "x-klingon", "i-navajo", "abcdefgh-12345678", "DE", "zh-Hant-TW"],

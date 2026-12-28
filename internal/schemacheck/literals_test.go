@@ -23,6 +23,11 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
+const (
+	bracketsInQuery  = `query = *uric, and "[" and "]" are among uric (RFC 2396, §3.4; RFC 2732, §3)`
+	bracketsInOpaque = `opaque_part = uric_no_slash *uric, and "[" and "]" are among uric (RFC 2396, §3; RFC 2732, §3)`
+)
+
 // disputed are the contents, after the name of the type, about which libxml2 is
 // of another opinion than XML Schema Part 2, second edition, and the library.
 // For xmllint a reply with one that the library passes on is invalid.
@@ -67,6 +72,14 @@ var disputed = map[string]string{
 	"anyURI http://a.example:/":  "port = *digit (RFC 2396, §3.2.2)",
 	"anyURI http://a.example:b/": "reg_name (RFC 2396, §3.2.1)",
 	"anyURI http://a@b@c/":       "reg_name (RFC 2396, §3.2.1)",
+
+	// libxml2 takes them for a mistake everywhere but in an authority.
+	"anyURI http://h/?a[0]=1":    bracketsInQuery,
+	"anyURI a?[b]":               bracketsInQuery,
+	"anyURI ?[":                  bracketsInQuery,
+	"anyURI http://[::1]/a?b[c]": bracketsInQuery,
+	"anyURI mailto:a[b]":         bracketsInOpaque,
+	"anyURI urn:a]":              bracketsInOpaque,
 
 	"duration P99999999999999999999Y": "the numbers have no upper limit (§3.2.6.1), libxml2's do",
 }

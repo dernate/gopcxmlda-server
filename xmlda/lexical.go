@@ -499,8 +499,11 @@ func isIPv6Authority(s string) bool {
 // isAnyURI: what is a URI reference (RFC 2396, amended by RFC 2732) once the
 // characters that a URI cannot have are escaped (§3.2.17). These are blanks,
 // quotes, brackets like < and {, and all that are not ASCII, so what is left to
-// check is where %, #, : and square brackets are. As in later RFCs a scheme can
-// stand alone, and a fragment have square brackets.
+// check is where %, #, : and square brackets are. The latter are reserved
+// characters since RFC 2732 (§3), which a query and a fragment can have, and
+// what follows the scheme if that is no path (opaque_part), except as its first
+// character. An authority has them around an IPv6 address, and a path not at
+// all. As in later RFCs a scheme can stand alone.
 func isAnyURI(s string) bool {
 	s = collapse(s)
 	for rest := s; ; {
@@ -516,12 +519,17 @@ func isAnyURI(s string) bool {
 	if strings.Contains(fragment, "#") {
 		return false
 	}
+	opaque := false
 	// A colon in the first segment is the end of a scheme.
 	if i := strings.IndexAny(s, ":/?"); i >= 0 && s[i] == ':' {
 		if !isScheme(s[:i]) {
 			return false
 		}
 		s = s[i+1:]
+		opaque = !strings.HasPrefix(s, "/")
+	}
+	if opaque {
+		return s == "" || s[0] != '[' && s[0] != ']'
 	}
 	if rest, ok := strings.CutPrefix(s, "//"); ok {
 		end := len(rest)
@@ -534,5 +542,6 @@ func isAnyURI(s string) bool {
 		}
 		s = rest[end:]
 	}
-	return !strings.ContainsAny(s, "[]")
+	path, _, _ := strings.Cut(s, "?")
+	return !strings.ContainsAny(path, "[]")
 }
