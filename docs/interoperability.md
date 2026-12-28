@@ -89,8 +89,10 @@ only as "(400) Bad Request". This is why every fault has status 500, see
 
 - Elements are in the namespace of OPC XML-DA, and result codes, property names and types are QNames:
   compare the namespace URI, not the prefix.
-- Replies use the SOAP version of the request, which the server takes from the envelope. The envelope has to
-  be in the namespace of SOAP 1.1 or 1.2, and `Header` and `Body` in the namespace of the envelope.
+- Replies use the SOAP version of the request, which the server takes from the envelope. A `VersionMismatch`
+  fault, and a refusal for lack of capacity given before the request is read, follow the `Content-Type`.
+- Send the envelope in the namespace of SOAP 1.1 or 1.2, and `Header` and `Body` in the namespace of the
+  envelope. An envelope without a namespace is tolerated ([limitations](limitations.md#requests)).
 - A request has no document type declaration (DOCTYPE) and no other `<!` construct except comments and CDATA
   sections.
 - The `Content-Type` has to be `text/xml`, `application/soap+xml`, `application/xml` or absent; others get 415.

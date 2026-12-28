@@ -22,9 +22,13 @@ item takes a quality, and what its value is, only the backend knows.
 - Both rules are part of the contract of `backend.WriteRequestItem`: per item, a quality and a timestamp are
   taken, each and both, or neither; and a `Writer` that writes a quality other than good ignores the value and
   leaves the item's value as it is. The first sentence above is read strictly.
-- The server passes value, quality and timestamp on as the client sent them. It refuses by itself only a
-  value that is no literal of its type (`E_BADTYPE`), and a quality or a timestamp without a value
-  (`E_NOTSUPPORTED`).
+- The server passes value, quality and timestamp on as the client sent them. Some items it answers itself and
+  does not hand to the backend, among others: a value that is no literal of its type or names a type that is
+  refused (`E_BADTYPE`), a number out of its type's range (`E_RANGE`), an unknown `QualityField` or
+  `LimitField` (`E_BADTYPE`), a `VendorField` above 255 (`E_RANGE`), a `Timestamp` it cannot read (`E_FAIL`),
+  an item without a `Value` (`E_BADTYPE`), a quality or a timestamp without a value (`E_NOTSUPPORTED`), an
+  identifier longer than `Config.MaxIdentifierLength`, and every item of a read-only server
+  (`E_ACCESS_DENIED`). The codes are described in [error mapping](../../specification/error-mapping.md).
 - The conformance kit checks both: `WriteQualityAndTimestampAlike` and `WriteBadQualityKeepsTheValue`.
 
 ## Alternatives considered
@@ -34,8 +38,9 @@ item takes a quality, and what its value is, only the backend knows.
   "must".
 
 ## Consequences
-- A backend that relies on "which could be a single quantity such as just timestamp", and takes a quality or
-  a timestamp but not the other, fails the conformance kit.
+- A backend that relies on "which could be a single quantity such as just timestamp", takes a quality or a
+  timestamp and answers the other `E_NOTSUPPORTED`, fails the conformance kit. The kit does not judge another
+  code for the other.
 - A backend that does not keep the second rule stores a client's placeholder. The kit finds it for the item it
   writes to, within the limits that its package documentation states.
 - See [implementing a backend](../../backend-implementation.md#writing) and

@@ -123,7 +123,8 @@ write any value, quality, timestamp combination and the server does not support 
 (which could be a single quantity such as just timestamp), then the server will not perform any write and will
 return the E_NOTSUPPORTED error code." **Decision:** the first is read strictly: per item, a quality and a
 timestamp are taken, each and both, or neither. It is the backend's part, and the conformance kit fails a
-backend that takes only one of them ([ADR-023](../architecture/decisions/023-writing-qualifiers.md)).
+backend that takes one of them and answers the other `E_NOTSUPPORTED`; another code for the other it does not
+judge ([ADR-023](../architecture/decisions/023-writing-qualifiers.md)).
 
 ## Settled
 

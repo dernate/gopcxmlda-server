@@ -137,7 +137,10 @@ is stuck.
 | An item that hangs on its own is dead. If its calls return, it is retried at its sampling rate. | `TestSuspects_BackendThatHonoursItsContext`, `TestSuspects_RetriesKeepTheSamplingRate` |
 | When a stuck call returns after all, its items are tested without waiting. | `TestSuspects_ReturnOfAStuckCallEndsTheWait`, `TestStuck_RecoversWithinOnePeriod` |
 | If its calls stay stuck, it is retried after T, 2T, 4T and so on, so that the next retry is about as far away as the outage has lasted. | `TestSuspects_RetryIntervalsAndTotals`, `TestSuspects_RetriesDuringAnOutage` |
-| Those retries are limited, because each may stay stuck. A stuck item that is its subscription's only dead one, or one of a subscription in which all are dead, is retried for at least 32000 call timeouts (up to 131089 in a subscription of one item). With a few dead items among healthy ones the retries end sooner: of 1000 items, after about 16000 call timeouts with 2 dead, 2000 with 5, and 140 with 9 to 500. After that only the return of a call helps. | `TestSuspects_RetryIntervalsAndTotals` (pins the totals for 1 of 1, 1 of 1000, all of 1000 and 10 of 1000 dead, not the other numbers), `TestSuspects_RetriesDuringAnOutage` |
+| Those retries are limited, because each may stay stuck. The limits matter only for a backend whose calls never return: one that honours its context has its dead items retried at their sampling rate, for ever. | `TestSuspects_BackendThatHonoursItsContext`, `TestSuspects_RetriesDuringAnOutage` |
+| Four cases, for one subscription's first outage while the server-wide limit of calls is not used up; the last retry is made this many call timeouts after the first read that hung: 1 dead item of 1, 131089; 1 of 1000, 32785; all of 1000, 65553; 10 of 1000, 144. | `TestSuspects_RetryIntervalsAndTotals` |
+| Up to 11 dead items are told apart from the healthy ones before the subscription's limit of calls is reached. With more, the healthy items that had no turn yet stay `E_TIMEDOUT`. | `TestSuspects_HealthyItemsAreCleared` |
+| With more than 10 dead items among healthy ones, the dead ones are retried for no longer than the search. After the retries, only the return of a call helps. | no test pins this beyond the cases above |
 | A size of a group read that hung is tried again only after a wait, which doubles each time. | `TestSuspects_BackOffOfASizeThatHangs` |
 
 The comment at the top of `suspects.go` lists what this does and does not guarantee, with measured times. The
@@ -145,6 +148,7 @@ points that matter in operation (no test pins them as such):
 
 - While the items are being sorted out, healthy items of the same subscription report `E_TIMEDOUT`.
 - Items on unreliable devices belong in subscriptions of their own.
+- A backend has to honour its context. The limits on retries above are for one that does not.
 - No setting limits all calls to a device. A device that takes one request at a time has to be protected
   inside the backend.
 - For a backend that ignores its context, the budgets above are used up over the life of a subscription or of

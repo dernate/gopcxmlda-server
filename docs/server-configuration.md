@@ -81,7 +81,7 @@ item. Without a `SamplingRateReviser` such items are read ten times a second.
 | Field | Default | Negative | What it bounds |
 | --- | --- | --- | --- |
 | `RequestTimeout` | 30 s | refused | Processing of every operation except `SubscriptionPolledRefresh`; the deadline of the backend's context |
-| `BackendTimeout` | `RequestTimeout` + 5 s | the wait for a call of a request lasts until the call returns | A second bound on the wait for one call, see below |
+| `BackendTimeout` | `RequestTimeout` + 5 s | the calls of `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` are waited for until they return, see below | A second bound on the wait for one call, see below |
 | `PollTimeout` | 30 s | refused | One read for a polled subscription; `BackendTimeout` lowers it if that is shorter |
 | `StatusCacheTTL` | 250 ms | no caching | How long a status is reused for the state check of other requests. `GetStatus` always asks |
 | `ContinuationPointTTL` | 10 min | no expiry | Lifetime of a `Browse` continuation point. None survives a restart |

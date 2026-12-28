@@ -3,6 +3,9 @@
 ## Status
 Accepted. Supersedes ADR-004.
 
+Note, 2026-12-28: the exception to "the reply uses the SOAP version of the request" for an envelope of an
+unknown namespace is in [ADR-022](022-envelope-and-markup.md).
+
 Date: 2026-12-28
 
 ## Context

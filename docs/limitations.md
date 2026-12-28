@@ -148,7 +148,7 @@ logged, and the `GetStatus` reply then has no such element, although at least on
   quality is not good (§3.4.1, p.52), and that an item takes a quality and a timestamp both or neither, is up
   to the backend, by [its contract](backend-implementation.md#writing)
   ([ADR-023](architecture/decisions/023-writing-qualifiers.md)). The server still refuses a value that
-  is no literal of its type (`E_BADTYPE`), also next to such a quality. What the conformance kit cannot detect
+  is no literal of its type (`E_BADTYPE`, a number out of range `E_RANGE`), also next to such a quality. What the conformance kit cannot detect
   of this is in `go doc ./backend/backendtest`.
 
 ## Result codes and names
@@ -189,7 +189,8 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 - **`Header` and `Body` are those in the namespace of the `Envelope`.** A request without such a `Body` is
   refused. Another element beside them is refused anywhere in SOAP 1.2; in SOAP 1.1 it is refused before the
   `Body`, and after it, where SOAP 1.1 allows further elements, it is not read, its `mustUnderstand` included.
-- **An `Envelope` without a namespace is read as SOAP 1.1**, since there are clients that send one. Its
+- **An `Envelope` without a namespace is read as SOAP 1.1**, a tolerance that is kept although none of the
+  tested clients is known to need it. Its
   `Header` and `Body` have none either, and for elements beside them the rule of SOAP 1.1 holds.
 - Not enforced: that elements after the `Body` of a SOAP 1.1 envelope are namespace-qualified, and the order
   of `Header` and `Body`.
@@ -207,8 +208,11 @@ logged, and the `GetStatus` reply then has no such element, although at least on
   takes the end of the request stream for the end of the client and cancels the calls into the backend.
 - **Calls of `Read`, `Write`, `Browse`, `GetProperties` and of the `GetStatus` operation that are given up
   have no limit.** They go on running if the backend ignores its context. The same holds for the `GetStatus` of
-  the state check: while `GetStatus` ignores its context and does not return, requests leave behind one more
-  call for each `BackendTimeout` ([server configuration](server-configuration.md#device-load)). **What to do:**
+  the state check. With `StatusCacheTTL` not negative and `BackendTimeout` positive, requests leave behind one
+  more such call for each `BackendTimeout` while `GetStatus` ignores its context and does not return; with a
+  negative `BackendTimeout` there is never more than one. With a negative `StatusCacheTTL` every request calls
+  `GetStatus` itself and can leave its own call behind
+  ([server configuration](server-configuration.md#device-load)). **What to do:**
   honour the context, and bound access to the device in the backend.
 - **`Browse` and `GetProperties` are optional**: without the interface the operation is a fault,
   `E_NOTSUPPORTED`. Without a `Writer` every write is `E_ACCESS_DENIED`.
