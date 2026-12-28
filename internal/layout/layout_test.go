@@ -396,7 +396,7 @@ func TestAPI_NobodyMakesVendorContent(t *testing.T) {
 		}
 	}
 
-	unchecked := []string{"SetRaw", "SetDuration", "AllowLongNamespace"}
+	unchecked := []string{"SetRaw", "SetDuration", "AllowLongNamespace", "SharedContent"}
 	uses := map[string]bool{}
 	for name, file := range sources(t) {
 		ast.Inspect(file, func(n ast.Node) bool {

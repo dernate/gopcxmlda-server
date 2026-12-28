@@ -1,6 +1,6 @@
 // Package valuecheck is what packages server and wire may do with an
 // xmlda.Value and an application may not: have the values of a reply checked
-// once, know how much work that is, and make the values that only a request can
+// once, know how much work that is, read them without a copy, and make the values that only a request can
 // have. Package xmlda would otherwise have to export the means. A server built
 // with this module has no use for them, and one of them, SetRaw, it must not
 // have: that a value which passes Value.CheckEncodable can be sent rests on raw
@@ -19,6 +19,13 @@ var (
 	// of it than whether it has markup: sent is how many bytes the encoder
 	// writes for it at least, content how many there are to read.
 	Size func(value any) (sent, content int64)
+	// SharedContent returns the content of the value itself, where the accessors
+	// return a copy: of an array the slice of its elements ([]float64 for
+	// ArrayOfDouble, []string or, if an element is missing, []*string for
+	// ArrayOfString, []xmlda.Value for ArrayOfAnyType). It is nil for any other
+	// value. The encoder reads every array with it, which can have 100,000
+	// elements. The caller must not change what it gets, nor hand it on.
+	SharedContent func(value any) any
 	// SetRaw makes the value one of a type that package xmlda does not know,
 	// with the content raw, an xmlda.RawValue. The caller has to have verified
 	// that the content is well-formed, with its namespaces.

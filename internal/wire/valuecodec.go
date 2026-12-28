@@ -521,11 +521,8 @@ func writeArray(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
 	if err := e.EncodeToken(start); err != nil {
 		return err
 	}
-	if array.ElemType() == xmlda.TypeAnyType {
-		elems, err := array.Any()
-		if err != nil {
-			return err
-		}
+	content := valuecheck.SharedContent(&v)
+	if elems, ok := content.([]xmlda.Value); ok {
 		for _, elem := range elems {
 			if err := writeValue(e, xml.StartElement{Name: xml.Name{Local: "anyType"}}, elem); err != nil {
 				return err
@@ -533,7 +530,7 @@ func writeArray(e *xml.Encoder, start xml.StartElement, v xmlda.Value) error {
 		}
 		return e.EncodeToken(start.End())
 	}
-	element, err := elementsOf(array)
+	element, err := elementsOf(content)
 	if err != nil {
 		return err
 	}
@@ -648,51 +645,51 @@ func scalarValue(st xmlda.ScalarType, val any) (xmlda.Value, error) {
 	return xmlda.Value{}, fmt.Errorf("xmlda: unsupported scalar type %q", st)
 }
 
-// elementsOf returns a function for the elements of a, which is no
-// ArrayOfAnyType. It returns nil for a missing string, which is the only
-// element that can be missing. The array's accessors copy it, so each is
-// called once, not for every element.
-func elementsOf(a xmlda.Array) (func(i int) any, error) {
-	switch a.ElemType() {
-	case xmlda.TypeByte:
-		return elements(a.Int8s())
-	case xmlda.TypeShort:
-		return elements(a.Int16s())
-	case xmlda.TypeUnsignedShort:
-		return elements(a.Uint16s())
-	case xmlda.TypeInt:
-		return elements(a.Int32s())
-	case xmlda.TypeUnsignedInt:
-		return elements(a.Uint32s())
-	case xmlda.TypeLong:
-		return elements(a.Int64s())
-	case xmlda.TypeUnsignedLong:
-		return elements(a.Uint64s())
-	case xmlda.TypeFloat:
-		return elements(a.Float32s())
-	case xmlda.TypeDecimal:
-		return elements(a.Decimals())
-	case xmlda.TypeDouble:
-		return elements(a.Float64s())
-	case xmlda.TypeBoolean:
-		return elements(a.Bools())
-	case xmlda.TypeString:
-		all, err := a.NullableStrings()
+// elementsOf returns a function for the elements of an array, which is no
+// ArrayOfAnyType, from its valuecheck.SharedContent. It returns nil for a missing
+// string, which is the only element that can be missing.
+func elementsOf(content any) (func(i int) any, error) {
+	switch all := content.(type) {
+	case []int8:
+		return elements(all), nil
+	case []int16:
+		return elements(all), nil
+	case []uint16:
+		return elements(all), nil
+	case []int32:
+		return elements(all), nil
+	case []uint32:
+		return elements(all), nil
+	case []int64:
+		return elements(all), nil
+	case []uint64:
+		return elements(all), nil
+	case []float32:
+		return elements(all), nil
+	case []xmlda.Decimal:
+		return elements(all), nil
+	case []float64:
+		return elements(all), nil
+	case []bool:
+		return elements(all), nil
+	case []string:
+		return elements(all), nil
+	case []*string:
 		return func(i int) any {
 			if all[i] == nil {
 				return nil
 			}
 			return *all[i]
-		}, err
-	case xmlda.TypeDateTime:
-		return elements(a.DateTimes())
+		}, nil
+	case []time.Time:
+		return elements(all), nil
 	default:
-		return nil, fmt.Errorf("xmlda: array: unsupported element type %q", a.ElemType())
+		return nil, fmt.Errorf("xmlda: array: unsupported elements %T", content)
 	}
 }
 
-func elements[T any](all []T, err error) (func(i int) any, error) {
-	return func(i int) any { return all[i] }, err
+func elements[T any](all []T) func(i int) any {
+	return func(i int) any { return all[i] }
 }
 
 // maxAnyTypeArrayDepth bounds how many levels of nested ArrayOfAnyType a
