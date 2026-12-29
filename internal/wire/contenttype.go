@@ -26,8 +26,11 @@ var errContentTypeCharset = errors.New("xmlda: the Content-Type has a charset th
 //
 // A value is read by mime.ParseMediaType. One that it rejects, for an unquoted
 // action=urn:a for example, which SOAP 1.2 clients send, is read by
-// splitContentType. What neither reads is not guessed at: if it could name a
-// charset, it is refused.
+// splitContentType. A header that neither reads is refused if it contains
+// "charset", which could be a parameter that cannot be read, as in
+// "text/xml;; charset=iso-8859-1". Without that word no charset is named, and
+// the request is judged by its media type as any other: "text/xml; foo"
+// passes.
 func CharsetsOfContentType(values []string) ([]string, error) {
 	if len(values) == 0 {
 		return nil, nil
