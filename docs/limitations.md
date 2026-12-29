@@ -104,8 +104,8 @@ already taken too much work, and if its `ClientItemHandle` is longer than `MaxId
 refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means a concurrent
 refresh of the same subscription (§3.1.9, p.37). Why: the code is in the fault list of every operation and is
 what the server answers at all its other limits. Such refusals for overload are in English (`ErrorText` is not
-asked); one given before the request is read has the SOAP version of the namespace seen in what was read of it, and
-else the one that the `Content-Type` names (`application/soap+xml` for 1.2, else 1.1). **What to do:** repeat later; raise the limit (see [server
+asked); for the SOAP version of one given before the request is read see [the encoding of a
+request](#the-encoding-of-a-request). **What to do:** repeat later; raise the limit (see [server
 configuration](server-configuration.md)).
 
 A value within a few hundred bytes of `MaxResponseBytes` (more with long error texts or other items in the
@@ -144,12 +144,16 @@ Why it does not sort: the order of a backend's events is its own business, and c
 event with the next would silence an item whose clock is set back. Why it compares with a `Read` at all: events
 may lag behind a read, and the client would then get an older value after a newer one.
 
-The one comparison is with what the server has read itself with `Read`: for the `Subscribe`, and once more after
-the watch has started. Until an event arrives that is not older than the value read, an older event is dropped,
-without `DataBufferOverflow`; this also holds for one that reports an error. (If the item has an error at that
-moment and the older event reports none, the value read takes its place.) An event with the same timestamp, or
-with none, is not dropped. After dropping an event the server reads the items again, a sampling period later
-(the shortest of the subscription). That read gives the present value only. So if a backend stamps its events
+The one comparison is with what the server has read itself with `Read`: for the `Subscribe`, and once more
+after the watch has started. Until an event arrives that is not older than the value read, an older event is
+dropped, without `DataBufferOverflow`; this also holds for one that reports an error. (If the item has an
+error at that moment and the older event reports none, the value read takes its place.) An event with the same
+timestamp, or with none, is not dropped. After dropping an event the server reads the items again, a sampling
+period later (the shortest of the subscription). The server logs the warning `subscription: a pushed event was
+dropped, it is older than a read of the item`, with the item, both timestamps and how far the event is
+`behind`: for the first drop of an item at once, further ones are only counted and reported at most once an
+hour (with the next such warning after the hour, or at shutdown); ten items at a time have lines of their own,
+all others share one. The read after a drop gives the present value only. So if a backend stamps its events
 behind the clock of its `Read` by more than the time between two changes, changes are lost for as long as that
 lasts.
 
@@ -381,17 +385,19 @@ Of the `Content-Type`:
 - A header that is not valid MIME, such as one with an unquoted `action=urn:a`, is read if it is
   `type/subtype` followed by `;name=value` parameters. One that cannot be read either way is refused if it
   contains the word "charset", and is otherwise judged by its media type.
-- An empty parameter, as in `text/xml; charset=utf-8;;`, is refused if the header names a `charset`, although
-  RFC 9110 §5.6.6 allows it.
+- Empty parameters, as in `text/xml; charset=utf-8;;` or with a trailing `;`, are allowed (RFC 9110 §5.6.6).
 
 Every such refusal is a `Client` (SOAP 1.2: `Sender`) fault with HTTP status 500 and a text beginning with
 `malformed request:` ([texts](specification/error-mapping.md#faults-on-the-wire)); the backend is not called.
-The fault has the SOAP version of the request's envelope. Where the request is refused before the envelope can
-be read (a refused `Content-Type`, a declaration that does not match the grammar), the server looks for the
-namespace of SOAP 1.1 or 1.2 as ASCII text in the first 4096 bytes and otherwise takes the media type
-(`application/soap+xml` for 1.2, else 1.1). It can then answer in the other version than the envelope's: a
-UTF-16 request does not show the namespace, and neither does one with more than 4096 bytes in front of it; a
-comment before the envelope that names the other namespace misleads it.
+
+The fault has the SOAP version of the request's envelope. A request that the server refuses before it has
+processed the envelope (a `Content-Type` or an encoding that is refused, but also a lack of request memory or
+a body that is too large) is answered in the SOAP version of the namespace of the document's root element, if
+that is the namespace of SOAP 1.1 or 1.2 and can be made out in the first 64 KiB of what was received, in
+UTF-8, UTF-16 or an encoding that agrees with ASCII, behind nothing but the XML declaration, comments,
+processing instructions and white space; otherwise in the version of the media type (`application/soap+xml`
+for 1.2, else 1.1). Two refusals go by the media type alone: a lack of a request slot, given before anything
+is read, and a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault).
 
 **What to do:** send UTF-8, say so or say nothing, and quote parameter values that contain `:`.
 

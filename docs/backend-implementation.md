@@ -140,11 +140,14 @@ the code and the text for it, **never** `Err`, which is only logged. A `Code` th
 begin with `E_` becomes `E_FAIL`. Any other error becomes `E_TIMEDOUT` if it is `context.DeadlineExceeded`
 and `E_FAIL` otherwise. `backend.ErrorCodeFor` does this mapping.
 
-`E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE` and `E_TIMEDOUT` fit every operation but `GetStatus`, for which
-the specification names only the first two (§3.2.2, p.45). For `Browse` the
-specification also names `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDITEMNAME`,
-`E_INVALIDITEMPATH`, `E_UNKNOWNITEMNAME` and `E_UNKNOWNITEMPATH` (§3.8.2, p.74). For `Read`, `Write` and
-`GetProperties` it names no other: what is wrong with one item belongs in its result.
+`E_FAIL` and `E_OUTOFMEMORY` fit every operation. `E_SERVERSTATE` and `E_TIMEDOUT` fit every method but
+`GetStatus`, for which the specification names no other code (§3.2.2, p.45). The server sends the code of
+whichever method returned it. Since it asks for the status before any operation, an error of `GetStatus` is
+the fault of whatever the client asked for; to say that the server cannot work, return `ServerStatus.State`
+instead of an error. For `Browse` the specification also names `E_INVALIDCONTINUATIONPOINT`,
+`E_INVALIDFILTER`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_UNKNOWNITEMNAME` and `E_UNKNOWNITEMPATH`
+(§3.8.2, p.74). For `Read`, `Write` and `GetProperties` it names no other: what is wrong with one item belongs
+in its result.
 
 In a `ResultID`, an `S_` code qualifies a value and an `E_` code replaces it. A code that begins with
 neither is treated like an `E_` code. The server adds some codes itself:
@@ -297,9 +300,10 @@ calls `Read` for the written items (§3.4.1, p.52).
 `ElementNameFilter` and `VendorFilter`, and return at most `MaxElementsReturned` elements (zero: no limit).
 `ElementNameFilter` is an expression in the format of OPC Data Access 2.0 and 3.0 for the `Name` of the
 elements, `VendorFilter` one of the vendor's own (§3.8.1, p.70); for a filter that the backend cannot use,
-return an `Error` with `xmlda.ErrInvalidFilter`. The conformance kit sends neither of the two.
-`ReturnAllProperties`, `PropertyNames` and `ReturnPropertyValues` say which properties each element is to
-have, as for `GetProperties`.
+return an `Error` with `xmlda.ErrInvalidFilter` instead of ignoring it. The example backend does so for every
+`VendorFilter`, since it has none. The conformance kit sends neither of the two. `ReturnAllProperties`,
+`PropertyNames` and `ReturnPropertyValues` say which properties each element is to have, as for
+`GetProperties`.
 
 - A `Ref` that is not part of the address space, or a filter or continuation point that cannot be used, is
   an `error` with its code. An empty result means that the level exists and has nothing to show.
@@ -344,9 +348,10 @@ server then polls. An error from `WatchItems` also leads to polling. The server 
 the watch has started, so that nothing is lost in between.
 
 **`Read` and the events of an item must take their timestamps from the same clock.** An event that is older
-than the value the server last read itself can be dropped, without `DataBufferOverflow`
-([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). An event without a timestamp is
-not dropped.
+than the value the server last read itself can be dropped, without `DataBufferOverflow`; the server logs a
+warning, `subscription: a pushed event was dropped, it is older than a read of the item`, whose `behind` says
+how far ([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). An event without a
+timestamp is not dropped.
 
 A `ChangeEvent` has the same meaning as a `Result` of `Read`: `Sample`, `ResultID`, `DiagnosticInfo`. With
 `Err` set it is a failure, whose code is `ResultID` if that is an `E_` code and `ErrorCodeFor(Err)`
