@@ -231,6 +231,12 @@ func TestHandleWrite_ReturnedTypeIsTheWrittenOne(t *testing.T) {
 		"converted":     {`<Value xsi:type="xsd:int">42</Value>`, xmlda.NewFloat64(42), xmlda.NewInt32(42)},
 		"out of range":  {`<Value xsi:type="xsd:byte">42</Value>`, xmlda.NewInt32(4200), xmlda.NewInt32(4200)},
 		"no conversion": {`<Value xsi:type="xsd:int">42</Value>`, xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{1})), xmlda.NewArrayValue(xmlda.NewInt32Array([]int32{1}))},
+		// An array is never converted, although every element of this one
+		// would fit. This departs from §3.4.2, p.54: "The data type of the
+		// returned value(s) shall match the data type of the value(s) being
+		// supplied in the Write request." The test pins what is done.
+		"array keeps its element type": {`<Value xsi:type="ArrayOfInt"><int>1</int><int>2</int></Value>`,
+			xmlda.NewArrayValue(xmlda.NewFloat64Array([]float64{1, 2})), xmlda.NewArrayValue(xmlda.NewFloat64Array([]float64{1, 2}))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newTestReader()
