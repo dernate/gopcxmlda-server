@@ -53,7 +53,7 @@ are missing from the table of §3.1.9.
 | `E_TIMEDOUT` (`ErrTimedOut`) | A passed `RequestDeadline` or time limit (`Config.RequestTimeout`) | `RequestDeadline`: fault if passed on arrival, item if it passes during the operation. `RequestTimeout`: fault | all but `SubscriptionCancel`; for `GetStatus` beyond the fault list of p.45 |
 | `E_UNKNOWNITEMNAME` (`ErrUnknownItemName`) | never | item; fault for Browse | Read, Write, Subscribe, refresh, Browse, GetProperties |
 | `E_UNKNOWNITEMPATH` (`ErrUnknownItemPath`) | never | item; fault for Browse | Read, Write, Subscribe, refresh, Browse, GetProperties |
-| `E_WRITEONLY` (`ErrWriteOnly`) | never | item, property | Read, Write, Subscribe, GetProperties |
+| `E_WRITEONLY` (`ErrWriteOnly`) | never | item, property | Read, Write, Subscribe, Browse, GetProperties |
 
 The server state rule is `server.DefaultRequiresFault`: in `failed` every operation but `GetStatus`, in
 `suspended` and `noConfig` `Read`, `Write` and `Subscribe`. `Config.RequiresFault` replaces it.

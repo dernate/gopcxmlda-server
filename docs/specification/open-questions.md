@@ -62,9 +62,13 @@ one meaning.
 
 ### OQ-19: An unsupported locale
 
-A server answers with another locale and names it in `RevisedLocaleID` (§2.4, pp. 10-11), but not which one.
-**Reading:** the requested locale if supported, else one with the same language (`de-AT` gives `de-DE`),
-else the default.
+§2.4 (p. 11) says that the server should "select the best matching locale by ignoring the country component of
+the locale. If the server does not support the country neutral locale for a specific language then the server
+should select its default locale". §3.1.6 (p. 36) has a simpler rule: "the server will return its default
+locale id in this attribute". **Decision:** the requested locale if supported, else one with the same language,
+another country's included (`de-AT` gives `de-DE`), else the default. This departs from both sentences where
+another country of the language is chosen, and is in
+[limitations](../limitations.md#locale-fallback-within-a-language).
 
 ### OQ-20: HTTP status of a SOAP 1.2 fault
 
@@ -103,7 +107,8 @@ date of VT_DATE.
 
 The data type of a returned value "shall match" that of the written value (§3.4.2, p. 54); the specification
 does not say what to send if the value read back cannot be converted to it. **Decision:** it is sent in its
-own type. This departs from the "shall" and is in [limitations](../limitations.md#values-and-types).
+own type. Arrays are never converted, so an array comes back in the item's type. This departs from the "shall"
+and is in [limitations](../limitations.md#values-and-types).
 
 ### OQ-27: A `dateTime` without time zone
 
@@ -126,12 +131,60 @@ timestamp are taken, each and both, or neither. It is the backend's part, and th
 backend that takes one of them and answers the other `E_NOTSUPPORTED`; another code for the other it does not
 judge ([ADR-023](../architecture/decisions/023-writing-qualifiers.md)).
 
+### OQ-30: The order of pushed values
+
+"The server is required to return values for any particular item in chronological order" (§2.5.4, p. 18).
+**Decision:** the values of an item are returned in the order in which the server got them; events that a
+backend sends out of the order of their timestamps stay so. This departs from the text and is in
+[limitations](../limitations.md#pushed-values-are-neither-sorted-nor-thinned).
+
+### OQ-31: The revised sampling rate of a list
+
+The pseudo code of §2.5.3 (p. 17) has "RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling
+Rates)", and p. 15 calls the rate "an indication of the fastest that a client should be submitting
+SubscriptionPolledRefresh requests". **Decision:** the shortest rate granted to an item, or the requested list
+rate if that is longer. This departs from the pseudo code and is in
+[limitations](../limitations.md#the-revised-rate-of-a-list-is-the-fastest-rate-granted).
+
+### OQ-32: What a full buffer that all items share discards
+
+In the example of §2.5.4 (p. 18), "If the buffer can only hold 6, and the following items come in", "The Server
+would flush (1), (2), and (4)": the oldest values. **Decision:** while the limit of all items is used up, the
+item that changes keeps only its latest value, and other items keep theirs. This departs from the example and
+is in [limitations](../limitations.md#a-full-shared-buffer-does-not-discard-the-oldest-values).
+
+### OQ-33: Is `SubscriptionPingRate` required?
+
+The text says "This is a required attribute" (§3.5.1, p. 57); the schema (p. 90) has it optional with the
+default 0. **Reading:** the schema; a missing one counts as 0 (OQ-10).
+
+### OQ-34: Is `WaitTime` required?
+
+The schema of §3.6.1 (p. 62) has `use="required"`, Appendix B (p. 91) does not. **Reading:** optional; a
+missing one is 0.
+
+### OQ-35: Is `ReqType` of a `SubscribeRequestItem` required?
+
+The schema of p. 56 has `use="required"`, Appendix B (p. 90) does not. **Reading:** optional.
+
+### OQ-36: A change of exactly the deadband
+
+"Uninteresting" changes are "those which are less than the Deadband" (§2.5.3, p. 17), while the deadband is
+met in §3.5.1 (p. 57) when an element "exceeds" it. **Reading:** a change of exactly the deadband is reported.
+
+### OQ-37: The order of the subscriptions in a refresh reply
+
+§3.6 (p. 62) says that the server "will maintain the order of Items within each polled subscription list, and
+for subscriptions in the response (relative to the ServerSubHandles)"; p. 65 says "There is no implied ordering
+of the data returned based on the ServerSubHandles". **Reading:** the server keeps the order of the request; a
+client should go by `SubscriptionHandle`.
+
 ## Settled
 
 | No. | Question | Decision |
 |---|---|---|
 | OQ-3 | The specification names no limits on requests, subscriptions or message size. | Every limit is a field of `server.Config` with a default. |
-| OQ-4 | With a deadband and a full buffer, the values that exceeded the deadband can all be discarded (§2.5.4, p. 19). | The oldest values are discarded first and the latest value of an item is kept, as the text describes. |
+| OQ-4 | With a deadband and a full buffer, the values that exceeded the deadband can all be discarded (§2.5.4, p. 19). | The latest value of an item is kept. The limit of one item discards the oldest values first; the limit of all items does not ([OQ-32](#oq-32-what-a-full-buffer-that-all-items-share-discards)). |
 | OQ-6 | How namespace prefixes in attribute values are resolved. | By the scope rules of XML namespaces, also for prefixes declared again deeper in a document. |
 | OQ-7 | The form of faults. | A request is answered in its SOAP version; the forms are in [error mapping](error-mapping.md#faults-on-the-wire). |
 | OQ-10 | `SubscriptionPingRate` of 0 lets the server choose (§3.5.1, p. 57). | The server uses `DefaultSubscriptionPingRate`. |
