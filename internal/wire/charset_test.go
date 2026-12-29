@@ -6,27 +6,35 @@ import (
 	"testing"
 )
 
-// TestNewDocumentWithCharset pins what decides about the encoding: the
-// bytes themselves, then the document's own declaration, then the transport,
-// then XML's default.
+// TestNewDocumentWithCharset pins the rule about the encoding: every name is
+// known, the document is the same text under each of them, and it is UTF-8 if
+// there is none. "" for want: refused.
 func TestNewDocumentWithCharset(t *testing.T) {
 	const latin1, utf8Bytes = "\xF6", "\xC3\xB6" // ö
 	for name, tc := range map[string]struct{ prolog, charset, text, want string }{
-		"charset only":                 {``, "ISO-8859-1", latin1, "ö"},
-		"charset, unspecific prolog":   {`<?xml version="1.0"?>`, "iso-8859-1", latin1, "ö"},
-		"charset windows-1252":         {``, "windows-1252", "\x80", "€"},
-		"declaration beats charset":    {`<?xml version="1.0" encoding="ISO-8859-1"?>`, "utf-8", latin1, "ö"},
-		"declared UTF-8 beats charset": {`<?xml version="1.0" encoding="utf-8"?>`, "ISO-8859-1", utf8Bytes, "ö"},
-		"mark beats charset":           {"\xEF\xBB\xBF", "ISO-8859-1", utf8Bytes, "ö"},
-		"no charset":                   {``, "", utf8Bytes, "ö"},
-		"US-ASCII is UTF-8":            {``, "us-ascii", utf8Bytes, "ö"},
-		"unknown charset":              {``, "shift_jis", utf8Bytes, "ö"},
-		"UTF-16 in name only":          {``, "utf-16", utf8Bytes, "ö"},
-		"ISO-8859-1 keeps C1":          {``, "ISO-8859-1", "\x85", "\u0085"},
+		"charset only":                   {``, "ISO-8859-1", latin1, "ö"},
+		"charset, unspecific prolog":     {`<?xml version="1.0"?>`, "iso-8859-1", latin1, "ö"},
+		"charset windows-1252":           {``, "windows-1252", "\x80", "€"},
+		"declaration against charset":    {`<?xml version="1.0" encoding="ISO-8859-1"?>`, "utf-8", latin1, ""},
+		"declaration and charset, ASCII": {`<?xml version="1.0" encoding="ISO-8859-1"?>`, "utf-8", "o", "o"},
+		"declared UTF-8 against charset": {`<?xml version="1.0" encoding="utf-8"?>`, "ISO-8859-1", utf8Bytes, ""},
+		"mark against charset":           {"\xEF\xBB\xBF", "ISO-8859-1", utf8Bytes, ""},
+		"mark and charset":               {"\xEF\xBB\xBF", "utf-8", utf8Bytes, "ö"},
+		"no charset":                     {``, "", utf8Bytes, "ö"},
+		"UTF-8 is not US-ASCII":          {``, "us-ascii", utf8Bytes, ""},
+		"unknown charset":                {``, "shift_jis", "o", ""},
+		"UTF-16 in name only":            {``, "utf-16", utf8Bytes, ""},
+		"ISO-8859-1 keeps C1":            {``, "ISO-8859-1", "\x85", "\u0085"},
 	} {
-		doc, err := NewDocumentWithCharset([]byte(tc.prolog+"<a>"+tc.text+"</a>"), tc.charset, DocumentLimits{})
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
+		var charsets []string
+		if tc.charset != "" {
+			charsets = []string{tc.charset}
+		}
+		doc, err := NewDocumentWithCharset([]byte(tc.prolog+"<a>"+tc.text+"</a>"), charsets, DocumentLimits{})
+		if err != nil || tc.want == "" {
+			if (err == nil) != (tc.want != "") {
+				t.Errorf("%s: %v", name, err)
+			}
 			continue
 		}
 		var got string
@@ -34,15 +42,15 @@ func TestNewDocumentWithCharset(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want %q", name, got, err, tc.want)
 		}
 	}
-	if _, err := NewDocumentWithCharset([]byte("<a>\xF6</a>"), "", DocumentLimits{}); err == nil {
+	if _, err := NewDocumentWithCharset([]byte("<a>\xF6</a>"), nil, DocumentLimits{}); err == nil {
 		t.Error("bytes that are not UTF-8 were accepted without a statement about the encoding")
 	}
 	// The limit is about the size after transcoding, whoever named the encoding.
 	doc := []byte("<a>" + strings.Repeat("\x80", 100) + "</a>")
-	if _, err := NewDocumentWithCharset(doc, "windows-1252", DocumentLimits{MaxSize: 306}); err == nil {
+	if _, err := NewDocumentWithCharset(doc, []string{"windows-1252"}, DocumentLimits{MaxSize: 306}); err == nil {
 		t.Error("a document of 307 bytes in UTF-8 passed a limit of 306")
 	}
-	if _, err := NewDocumentWithCharset(doc, "windows-1252", DocumentLimits{MaxSize: 307}); err != nil {
+	if _, err := NewDocumentWithCharset(doc, []string{"windows-1252"}, DocumentLimits{MaxSize: 307}); err != nil {
 		t.Error(err)
 	}
 }
@@ -66,7 +74,7 @@ func TestWindows1252(t *testing.T) {
 // how the document was read.
 func TestDocumentCharset_Explained(t *testing.T) {
 	doc := []byte("<Envelope><Body><Read a=\"\xF6\"><ItemList>" + strings.Repeat("<Items/>", 3) + "</ItemList></Read></Body></Envelope>")
-	_, err := NewDocumentWithCharset(doc, "iso_8859_1", DocumentLimits{MaxItems: 2})
+	_, err := NewDocumentWithCharset(doc, []string{"iso_8859-1"}, DocumentLimits{MaxItems: 2})
 	var refused *DocumentError
 	var tooMany *TooManyItemsError
 	if !errors.As(err, &refused) || !errors.As(err, &tooMany) || !strings.Contains(err.Error(), "read as ISO-8859-1") {

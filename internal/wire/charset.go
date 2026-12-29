@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/dernate/gopcxmlda-server/internal/lexical"
 )
 
 // utf8BOM is the UTF-8 encoding of the byte-order mark. XML 1.0 §4.3.3
@@ -17,8 +20,8 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 
 // normalizeDocument returns the document in raw as UTF-8 without
 // byte-order mark and without XML declaration. It is the only place in
-// this package that interprets a declared encoding, and it does so at most
-// once per document.
+// this package that decides about the encoding, and it decodes raw at most
+// once for each encoding, never what it has decoded.
 //
 // Leaving that to encoding/xml's CharsetReader hook is not safe. The
 // decoder calls the hook for EVERY <?xml … encoding="…"?> it meets,
@@ -32,91 +35,193 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 // be the very first thing in a document), and the decoders reject it — see
 // newDecoder and buildPrefixTable.
 //
-// charset is the encoding the transport named, "" if none. It only counts if
-// the document itself says nothing about its encoding, and only for the
-// encodings that ASCII, and with it nearly every request, looks the same in:
-// anything else it could name is either visible in the bytes (UTF-16) or
-// unknown, and then XML's default, UTF-8, stays in place. That the document
-// is asked first is a deliberate choice of tolerance: HTTP libraries add a
-// charset without looking at the document, whose author knew the encoding.
+// The rule. Up to three things name the encoding: a byte-order mark (or,
+// for UTF-16, the first bytes, XML 1.0 Appendix F), the XML declaration,
+// and the transport, in charsets: the charset parameters of the
+// Content-Type. Every name has to be one of encodingNames. raw is decoded
+// under each encoding that is named; if all succeed and give the same
+// text, that is the document. None goes before another: whichever was
+// chosen, the text could be one the sender did not mean. If nothing names
+// an encoding, it is UTF-8.
 //
 // maxSize bounds the size of the result, which can be up to three times that
 // of raw; zero or less disables the check.
 //
-// use tells what charset did, also next to an error, and whether raw has bytes
-// that are not legal in its encoding. The document is converted all the same,
-// for the SOAP version to answer in; the caller has to refuse it then.
-func normalizeDocument(raw []byte, charset string, maxSize int64) (doc []byte, use charsetUse, err error) {
-	// The byte-order mark, or the bytes themselves, already settle the
-	// encoding in these two cases. The label is then redundant — and in a
-	// UTF-16 document it could not even be read before transcoding.
-	knownEncoding := false
-	switch {
-	case looksLikeUTF16(raw):
-		bigEndian := guessUTF16Endianness(raw)
-		if !isUTF16(raw, bigEndian) {
-			use.invalid = "UTF-16"
+// use.refusal says why raw is refused by the rule. There is a document all
+// the same then, for the SOAP version to answer in; the caller has to refuse
+// it. err is for what leaves none.
+func normalizeDocument(raw []byte, charsets []string, maxSize int64) (doc []byte, use charsetUse, err error) {
+	var named []namedEncoding
+	name := func(e encoding, by string) {
+		if !slices.ContainsFunc(named, func(n namedEncoding) bool { return n.e == e }) {
+			named = append(named, namedEncoding{e, by})
 		}
-		raw, knownEncoding = decodeUTF16(raw, bigEndian), true
-	case bytes.HasPrefix(raw, utf8BOM):
-		raw, knownEncoding = raw[len(utf8BOM):], true
 	}
-	length, label, err := readXMLDeclaration(raw)
+	// scan is raw as far as its first bytes tell how to read it: what the
+	// declaration and, of a refused document, the Envelope are taken from.
+	scan, marked := raw, false
+	wide := looksLikeUTF16(raw)
+	switch {
+	case wide:
+		bigEndian := guessUTF16Endianness(raw)
+		e := encUTF16LE
+		if bigEndian {
+			e = encUTF16BE
+		}
+		name(e, "its first bytes")
+		scan = decodeUTF16(raw, bigEndian)
+	case bytes.HasPrefix(raw, utf8BOM):
+		name(encUTF8, "its byte-order mark")
+		scan, marked = raw[len(utf8BOM):], true
+	}
+	length, label, err := readXMLDeclaration(scan)
 	if err != nil {
 		return nil, use, err
 	}
-	raw = raw[length:]
-	if label == "" && !knownEncoding {
-		switch normalizeCharsetLabel(charset) {
-		case "iso88591":
-			label = "ISO-8859-1"
-		case "windows1252":
-			label = "Windows-1252"
-		}
-		if label != "" && bytes.ContainsFunc(raw, func(r rune) bool { return r >= utf8.RuneSelf }) {
-			use = charsetUse{name: label, doubtful: utf8.Valid(raw)}
+	refuse := func(err error) {
+		if use.refusal == nil {
+			use.refusal = err
 		}
 	}
-	if label != "" && !knownEncoding {
-		if strings.HasPrefix(normalizeCharsetLabel(label), "utf16") {
-			return nil, use, fmt.Errorf("xmlda: the document declares encoding %q but is not encoded in it", label)
-		}
-		// US-ASCII ends at 0x7F; the others decoded here have a character for
-		// every byte.
-		if normalizeCharsetLabel(label) == "usascii" && bytes.IndexFunc(raw, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
-			use.invalid = "US-ASCII"
-		}
-		r, err := newCharsetReader(label, bytes.NewReader(raw))
-		if err != nil {
-			return nil, use, err
-		}
-		if raw, err = io.ReadAll(r); err != nil {
-			return nil, use, err
+	lookup := func(label, by string) {
+		e, known := encodingNames[strings.ToLower(label)]
+		switch {
+		case !known:
+			refuse(fmt.Errorf("xmlda: unsupported character encoding %q in %s "+
+				"(supported: UTF-8, UTF-16, ISO-8859-1, Windows-1252, US-ASCII)", lexical.Shortened(label), by))
+		case e.isUTF16() && !wide:
+			refuse(fmt.Errorf("xmlda: %s names %s, but the document is not encoded in UTF-16", by, e))
+		default:
+			name(e, by)
 		}
 	}
-	if use.name != "" && bytes.ContainsFunc(raw, func(r rune) bool { return 0x80 <= r && r <= 0x9F }) {
-		use.doubtful = true
+	if label != "" {
+		lookup(label, "its XML declaration")
 	}
-	if maxSize > 0 && int64(len(raw)) > maxSize {
-		return nil, use, &DocumentTooLargeError{Size: int64(len(raw)), Limit: maxSize}
+	byTransportOnly := !wide && !marked && len(named) == 0
+	for _, charset := range charsets {
+		lookup(charset, "the Content-Type")
 	}
-	return raw, use, nil
+	if len(named) == 0 {
+		name(encUTF8, "nothing else")
+	}
+
+	var text []byte
+	for i, n := range named {
+		decoded, valid := n.e.decode(raw)
+		switch {
+		case !valid:
+			refuse(fmt.Errorf("xmlda: the document is not valid %s", n.e.family()))
+		case i == 0:
+			text = decoded
+		case !bytes.Equal(text, decoded):
+			refuse(fmt.Errorf("xmlda: the document is not the same text in %s (%s) and in %s (%s)",
+				named[0].e, named[0].by, n.e, n.by))
+		}
+	}
+	switch {
+	case use.refusal != nil:
+		text = scan[length:]
+	default:
+		// The declaration is ASCII, so it has the same length in every
+		// encoding that gave this text.
+		text = text[length:]
+		first := named[0].e
+		if byTransportOnly && len(named) == 1 && (first == encLatin1 || first == encWindows1252) &&
+			bytes.ContainsFunc(scan, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			use.name = first.String()
+			use.doubtful = utf8.Valid(scan) ||
+				bytes.ContainsFunc(text, func(r rune) bool { return 0x80 <= r && r <= 0x9F })
+		}
+	}
+	if maxSize > 0 && int64(len(text)) > maxSize {
+		return nil, use, &DocumentTooLargeError{Size: int64(len(text)), Limit: maxSize}
+	}
+	return text, use, nil
 }
 
-// charsetUse is what the transport's charset meant for a document.
+// encoding is one of the encodings the server reads.
+type encoding int
+
+const (
+	encUTF8 encoding = iota + 1
+	encUSASCII
+	encLatin1
+	encWindows1252
+	encUTF16 // in the byte order the first bytes show
+	encUTF16BE
+	encUTF16LE
+)
+
+// encodingNames holds, in lower case, the names the encodings are accepted
+// under, in the XML declaration and in the Content-Type alike: those IANA
+// registers for them, "utf8", "ascii" and "cp1252". Any other name is refused.
+var encodingNames = map[string]encoding{
+	"utf-8": encUTF8, "utf8": encUTF8, "csutf8": encUTF8,
+	"us-ascii": encUSASCII, "ascii": encUSASCII, "ansi_x3.4-1968": encUSASCII, "ansi_x3.4-1986": encUSASCII,
+	"iso_646.irv:1991": encUSASCII, "iso646-us": encUSASCII, "iso-ir-6": encUSASCII, "us": encUSASCII,
+	"ibm367": encUSASCII, "cp367": encUSASCII, "csascii": encUSASCII,
+	"iso-8859-1": encLatin1, "iso_8859-1": encLatin1, "iso_8859-1:1987": encLatin1, "latin1": encLatin1,
+	"l1": encLatin1, "iso-ir-100": encLatin1, "ibm819": encLatin1, "cp819": encLatin1, "csisolatin1": encLatin1,
+	"windows-1252": encWindows1252, "cp1252": encWindows1252, "cswindows1252": encWindows1252,
+	"utf-16": encUTF16, "csutf16": encUTF16,
+	"utf-16be": encUTF16BE, "csutf16be": encUTF16BE,
+	"utf-16le": encUTF16LE, "csutf16le": encUTF16LE,
+}
+
+// namedEncoding is an encoding and what named it first, for the text of a
+// refusal.
+type namedEncoding struct {
+	e  encoding
+	by string
+}
+
+func (e encoding) String() string {
+	return [...]string{"", "UTF-8", "US-ASCII", "ISO-8859-1", "Windows-1252", "UTF-16", "UTF-16BE", "UTF-16LE"}[e]
+}
+
+func (e encoding) isUTF16() bool { return e >= encUTF16 }
+
+// family is e without its byte order.
+func (e encoding) family() encoding {
+	if e.isUTF16() {
+		return encUTF16
+	}
+	return e
+}
+
+// decode returns raw as UTF-8; valid is false if raw has bytes that are not
+// legal in e. A byte-order mark is left out where it is that of e, and is
+// text otherwise.
+func (e encoding) decode(raw []byte) (text []byte, valid bool) {
+	switch e {
+	case encUTF8:
+		raw = bytes.TrimPrefix(raw, utf8BOM)
+		return raw, utf8.Valid(raw)
+	case encUSASCII:
+		return raw, bytes.IndexFunc(raw, func(r rune) bool { return r >= utf8.RuneSelf }) < 0
+	case encLatin1:
+		return decodeSingleByte(raw, nil), true
+	case encWindows1252:
+		return decodeSingleByte(raw, &windows1252), true
+	}
+	bigEndian := e == encUTF16BE || e == encUTF16 && guessUTF16Endianness(raw)
+	return decodeUTF16(raw, bigEndian), isUTF16(raw, bigEndian)
+}
+
+// charsetUse is what normalizeDocument made of the names of the encoding.
 type charsetUse struct {
-	// name is the encoding the document was read in because of it; "" if
-	// something else decided, or if the document is ASCII and it made no
-	// difference.
+	// name is the encoding the document was read in because of the
+	// transport's charset alone; "" if something else named one, or if the
+	// document is ASCII and it made no difference.
 	name string
 	// doubtful reports that the encoding is probably another one: the
 	// document is valid UTF-8, which text in a single-byte encoding hardly
 	// ever is by accident, or it has control characters now (U+0080 to
 	// U+009F), which no text contains.
 	doubtful bool
-	// invalid names the encoding of a document that has bytes which are not
-	// legal in it, so that the conversion is not exact; "" otherwise.
-	invalid string
+	// refusal says why the document is not to be processed; nil if it is.
+	refusal error
 }
 
 // explain adds to err, which reading the document led to, how it was read.
@@ -138,6 +243,10 @@ func (e *DocumentTooLargeError) Error() string {
 	return fmt.Sprintf("xmlda: the document has %d bytes once decoded to UTF-8, more than the maximum of %d", e.Size, e.Limit)
 }
 
+// maxDeclarationLen bounds the XML declaration. The grammar allows any
+// amount of white space in it; none that is sent has a hundred bytes.
+const maxDeclarationLen = 1024
+
 // readXMLDeclaration reports the length of the XML declaration raw begins
 // with, zero if there is none, and the encoding it names, "" if it names
 // none.
@@ -151,7 +260,8 @@ func (e *DocumentTooLargeError) Error() string {
 // sender wrote. encoding/xml cannot be asked — it looks for the literal
 // "encoding=" and overlooks the white space XML allows around the "=".
 func readXMLDeclaration(raw []byte) (length int, label string, err error) {
-	rest, ok := bytes.CutPrefix(raw, []byte("<?xml"))
+	head := raw[:min(len(raw), maxDeclarationLen)]
+	rest, ok := bytes.CutPrefix(head, []byte("<?xml"))
 	// <?xml-stylesheet …?> and the like are other instructions.
 	if !ok || len(rest) == 0 || !isXMLSpace(rest[0]) && rest[0] != '?' {
 		return 0, "", nil
@@ -181,9 +291,12 @@ func readXMLDeclaration(raw []byte) (length int, label string, err error) {
 		d.fail(`expected encoding, standalone or "?>" at this place`)
 	}
 	if d.err != nil {
+		if len(raw) > len(head) && !bytes.Contains(head, []byte("?>")) {
+			return 0, "", fmt.Errorf("xmlda: XML declaration: longer than %d bytes", maxDeclarationLen)
+		}
 		return 0, "", d.err
 	}
-	return len(raw) - len(after), label, nil
+	return len(head) - len(after), label, nil
 }
 
 // declarationReader reads the pseudo-attributes of an XML declaration and
@@ -266,46 +379,6 @@ func refuseCharset(string, io.Reader) (io.Reader, error) {
 	return nil, errMisplacedDeclaration
 }
 
-// newCharsetReader returns a reader that yields input, encoded in the
-// encoding label names, as UTF-8. Its only caller is normalizeDocument.
-//
-// Without it, encoding/xml refuses any document whose declaration names
-// an encoding other than UTF-8 — including ISO-8859-1, which legacy
-// industrial clients (and anything speaking Windows code pages) still
-// emit for item names carrying umlauts. The refusal surfaced as a
-// transport-level fault quoting a Go-internal message, which is neither
-// conformant nor diagnosable.
-//
-// Only the encodings a real OPC XML-DA peer sends are supported, and each
-// is transcoded to UTF-8 up front rather than streamed: request bodies are
-// already fully buffered by the time they reach a decoder, so there is
-// nothing to gain from streaming and a single conversion keeps the
-// mapping tables trivial. An unknown label is still an error — this is a
-// tolerance for encodings that exist, not a guess at bytes.
-func newCharsetReader(label string, input io.Reader) (io.Reader, error) {
-	raw, err := io.ReadAll(input)
-	if err != nil {
-		return nil, fmt.Errorf("xmlda: reading %s-encoded document: %w", label, err)
-	}
-	switch normalizeCharsetLabel(label) {
-	case "utf8":
-		return bytes.NewReader(raw), nil
-	case "utf16":
-		return bytes.NewReader(decodeUTF16(raw, guessUTF16Endianness(raw))), nil
-	case "utf16be":
-		return bytes.NewReader(decodeUTF16(raw, true)), nil
-	case "utf16le":
-		return bytes.NewReader(decodeUTF16(raw, false)), nil
-	case "iso88591", "usascii":
-		return bytes.NewReader(decodeSingleByte(raw, nil)), nil
-	case "windows1252":
-		return bytes.NewReader(decodeSingleByte(raw, &windows1252)), nil
-	default:
-		return nil, fmt.Errorf("xmlda: unsupported character encoding %q "+
-			"(supported: UTF-8, UTF-16, ISO-8859-1, Windows-1252, US-ASCII)", label)
-	}
-}
-
 // looksLikeUTF16 reports whether raw carries a UTF-16 byte-order mark, or
 // — for the BOM-less form — begins with the NUL byte that an ASCII '<'
 // takes in either UTF-16 order.
@@ -330,21 +403,6 @@ func looksLikeUTF16(raw []byte) bool {
 		return true // little-endian, no BOM
 	}
 	return false
-}
-
-// normalizeCharsetLabel folds an encoding label to a comparable form:
-// lowercase, with separators removed, so "ISO-8859-1", "iso_8859_1" and
-// "iso88591" are one label.
-func normalizeCharsetLabel(label string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(label) {
-		switch r {
-		case '-', '_', ' ', ':':
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 // guessUTF16Endianness reads a byte-order mark, defaulting to big-endian

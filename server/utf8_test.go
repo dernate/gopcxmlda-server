@@ -60,7 +60,7 @@ func TestInvalidUTF8_WhatIsValidPasses(t *testing.T) {
 		calls := &atomic.Int64{}
 		be := calledBackend{calls}
 		h := newTestHandler(t, backend.Backend{Status: be, Reader: be, Writer: be}, Config{}, nil)
-		resp := doPostSOAP(h, doc)
+		resp := doPost(h, doc, "text/xml") // no charset to contradict a declaration
 		if raw := readBody(t, resp); resp.StatusCode != http.StatusOK || calls.Load() == 0 {
 			t.Errorf("%s: status %d\n%s", name, resp.StatusCode, raw)
 		}

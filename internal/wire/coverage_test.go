@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 
@@ -107,32 +106,28 @@ func TestDocument_EnvelopeNamespace(t *testing.T) {
 	}
 }
 
-// TestCharsetReader_RejectsWhatItCannotDecode pins the boundary of the
-// tolerance added for legacy clients: encodings that exist are decoded,
-// and an unknown label is still an error rather than a guess at bytes.
-func TestCharsetReader_RejectsWhatItCannotDecode(t *testing.T) {
-	for _, label := range []string{"utf-8", "UTF-8", "ISO-8859-1", "iso_8859_1", "windows-1252", "US-ASCII"} {
-		r, err := newCharsetReader(label, strings.NewReader("<a/>"))
-		if err != nil {
-			t.Errorf("%q was refused: %v", label, err)
-			continue
-		}
-		if _, err := io.ReadAll(r); err != nil {
-			t.Errorf("%q: reading the transcoded stream: %v", label, err)
+// TestEncodingNames pins the boundary of the tolerance added for legacy
+// clients: encodings that exist are decoded, and an unknown name is still an
+// error rather than a guess at bytes.
+func TestEncodingNames(t *testing.T) {
+	for label, want := range map[string]string{
+		"utf-8": "UTF-8", "UTF8": "UTF-8", "US-ASCII": "US-ASCII", "ASCII": "US-ASCII", "ANSI_X3.4-1968": "US-ASCII",
+		"us": "US-ASCII", "ISO-8859-1": "ISO-8859-1", "ISO_8859-1": "ISO-8859-1", "latin1": "ISO-8859-1",
+		"L1": "ISO-8859-1", "IBM819": "ISO-8859-1", "CP819": "ISO-8859-1", "windows-1252": "Windows-1252",
+		"cp1252": "Windows-1252", "UTF-16": "UTF-16", "UTF-16LE": "UTF-16LE", "UTF-16BE": "UTF-16BE",
+	} {
+		if e, known := encodingNames[strings.ToLower(label)]; !known || e.String() != want {
+			t.Errorf("%q: %v, %v; want %s", label, e, known, want)
 		}
 	}
-	for _, label := range []string{"EBCDIC-CP-BE", "shift_jis", "", "not-an-encoding"} {
-		if _, err := newCharsetReader(label, strings.NewReader("<a/>")); err == nil {
+	for _, label := range []string{"EBCDIC-CP-BE", "shift_jis", "koi8-r", "utf-7", "iso-8859-15", "ISO-885-91",
+		"iso88591", "'utf-8'", " utf-8", "", "not-an-encoding"} {
+		if _, known := encodingNames[strings.ToLower(label)]; known {
 			t.Errorf("unsupported encoding %q was silently accepted", label)
 		}
 	}
 	// Latin-1 maps every byte to the code point of the same value.
-	r, err := newCharsetReader("ISO-8859-1", bytes.NewReader([]byte{0xF6}))
-	if err != nil {
-		t.Fatalf("latin-1: %v", err)
-	}
-	got, _ := io.ReadAll(r)
-	if string(got) != "ö" {
+	if got, ok := encLatin1.decode([]byte{0xF6}); !ok || string(got) != "ö" {
 		t.Errorf("0xF6 decoded to %q, want %q", got, "ö")
 	}
 }

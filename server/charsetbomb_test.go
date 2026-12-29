@@ -70,6 +70,8 @@ const xmlDeclUTF8 = `<?xml version="1.0" encoding="utf-8"?>`
 func TestServeHTTP_TranscodedSizeIsBounded(t *testing.T) {
 	be, _, _ := newMinimalBackend()
 	h := newTestHandler(t, be, Config{MaxRequestBodyBytes: 1000}, clock.Real{})
+	// Without a charset: the one postSOAP names contradicts the declaration.
+	post := func(body string) *http.Response { return doPost(h, body, "text/xml") }
 	body := func(n int) string {
 		return latin1Declaration + soapEnvelopeOpen + `<GetStatus xmlns="` + xmlda.Namespace +
 			`" ClientRequestHandle="` + strings.Repeat("\xE9", n) + `"/>` + soapEnvelopeClose
@@ -77,10 +79,10 @@ func TestServeHTTP_TranscodedSizeIsBounded(t *testing.T) {
 	if len(body(500)) > 1000 {
 		t.Fatalf("the test body has %d bytes and never reaches the transcoder", len(body(500)))
 	}
-	if f := decodeFault(t, postSOAP(t, h, body(500))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
+	if f := decodeFault(t, post(body(500))); f == nil || f.Code.Local != "E_OUTOFMEMORY" {
 		t.Errorf("got fault %+v, want E_OUTOFMEMORY, as for a body too large as sent", f)
 	}
-	raw := readBody(t, postSOAP(t, h, body(100)))
+	raw := readBody(t, post(body(100)))
 	if !strings.Contains(raw, `ClientRequestHandle="`+strings.Repeat("é", 100)+`"`) {
 		t.Errorf("a latin-1 document within the limit was not served:\n%s", raw)
 	}

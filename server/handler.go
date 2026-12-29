@@ -687,17 +687,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	charset, err := charsetOf(r.Header.Get("Content-Type"))
+	charsets, err := wire.CharsetsOfContentType(r.Header.Values("Content-Type"))
 	if err != nil {
 		h.metrics.IncParseError()
-		writeFault(w, apparentVersion(r, body), soapClientFault("malformed request: "+err.Error()))
+		writeFault(w, apparentVersion(r, body), h.unreadableFault(opName, "malformed request: ", err))
 		return
 	}
 
 	// One Document for the whole request: its namespace-prefix table is
 	// built once here and reused by the typed decode in each handler,
 	// instead of being rebuilt from scratch per decode.
-	doc, err := wire.NewDocumentWithCharset(body, charset, wire.DocumentLimits{
+	doc, err := wire.NewDocumentWithCharset(body, charsets, wire.DocumentLimits{
 		MaxElementDepth:    h.cfg.MaxElementDepth,
 		MaxSize:            h.cfg.MaxRequestBodyBytes,
 		MaxNamespaceLength: h.cfg.MaxIdentifierLength,
