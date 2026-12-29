@@ -71,12 +71,11 @@ work towards the first beta. Code that uses the library: read
 
 - Items of type `time` and `date` are sent as `xsd:dateTime`, `duration` as `xsd:string`, each with a `ValueTypeQualifier`. Properties and `ArrayOfAnyType` elements keep their own type.
 - A nil value is sent by omitting `Value`, for write-only items too.
-- A failing item carries quality `bad`; a successful `Write` without `ReturnValuesOnReply` reports none.
 - An item without a timestamp from the backend has none, instead of the year 1.
 - `ReqType` converts between numbers, booleans and strings, and from dates and times to strings and back. Integers round half to even; numbers become the shortest decimal string (`1.5`, not `1.5E0`). See `Value.ConvertTo`.
 - `Write` with `ReturnValuesOnReply` returns what a `Read` directly afterwards would.
 - A `Write` of quality or timestamp without a value is `E_NOTSUPPORTED`.
-- A request with `LocaleID=""` gets the invariant locale if the backend lists it, instead of the default one.
+- A request that names no locale gets the default one also if the backend lists the invariant locale, and `RevisedLocaleID` names it; before, such a request got the invariant locale and the reply had no `RevisedLocaleID`. Ask for the invariant locale with `LocaleID=""`.
 - `RequestDeadline` is enforced while the backend works: unfinished items are `E_TIMEDOUT`.
 - For `Subscribe` and a polled refresh, `RequestDeadline` faults the request only if it had passed when the request was received. Items a `Subscribe` did not read in time are `E_TIMEDOUT`.
 
@@ -91,7 +90,7 @@ work towards the first beta. Code that uses the library: read
 - An `Envelope` in a namespace that is neither that of SOAP 1.1 nor that of SOAP 1.2 is a `VersionMismatch` fault. One without a namespace is read as SOAP 1.1.
 - `Header` and `Body` are those in the namespace of the `Envelope`. A request without such a `Body` is refused. Another element beside them is refused anywhere in SOAP 1.2; in SOAP 1.1 and without a namespace it is refused before the `Body` and not read after it.
 - In the `Body`, elements of a foreign namespace are skipped, never taken for the protocol's elements of the same name. So a foreign operation is `E_NOTSUPPORTED`, a foreign `ItemList` leaves no items, and a foreign `Value` is `E_BADTYPE`.
-- A written value that declares a namespace prefix which is no XML name is refused.
+- In content that is kept as XML (a value of a vendor type, the content of an `anyType` value), a declaration of a namespace prefix which is no XML name makes the written value `E_BADTYPE`.
 - A SOAP 1.2 `MustUnderstand` fault names the header blocks in `NotUnderstood`.
 - The `charset` of `Content-Type` now names the encoding, like a byte-order mark and the XML declaration; before, it was ignored. A request is processed only if every name is known and it is the same text in each encoding named. Names are those IANA registers, `utf8`, `ascii` and `cp1252`; other spellings that were read before, such as `iso88591`, `utf_8`, `usascii` and `windows1252`, are refused.
 - Also refused as a whole: bytes that are not legal in the encoding, that is invalid UTF-8 anywhere, in UTF-16 an unpaired or misordered surrogate or an odd number of bytes, and in US-ASCII a byte above 0x7F. Before, invalid UTF-8 in a comment or processing instruction was ignored, an unpaired surrogate became U+FFFD, an odd byte was dropped and US-ASCII was read as ISO-8859-1.
@@ -102,6 +101,7 @@ work towards the first beta. Code that uses the library: read
 #### Subscriptions, Browse and HTTP
 
 - With `ReturnValuesOnReply="false"` the first polled refresh delivers every initial value.
+- With a `ChangeNotifier`, an event older than a value the server has read meanwhile is dropped, without `DataBufferOverflow`. `Read` and the events of an item have to take their timestamps from the same clock.
 - A `SubscribeResponse` lists only items with a condition unless values were asked for. An item whose value the server did not get to is not an error; the value follows with the next refresh (meanwhile `badWaitingForInitialData`, if values were asked for).
 - `Subscribe` rejects with `E_BADTYPE` an item whose value can never be converted to its `ReqType`; if all items are rejected, no subscription is created.
 - An item with a revised sampling rate has `S_UNSUPPORTEDRATE` and is not reported as bad. The list's `RevisedSamplingRate` is that of the fastest item, or the requested list rate if longer.
@@ -122,7 +122,7 @@ work towards the first beta. Code that uses the library: read
 - A failed or hung poll is reported on the items it read, instead of the last value staying `good`.
 - A constant `NaN` in an array is not a change.
 - `ReturnAllItems` returns current values and timestamps.
-- Changes made while a watch is being set up, and the order of late events, are preserved.
+- Changes made while a watch is being set up are no longer lost.
 - `ReqType` conversion no longer loses digits of large decimals.
 - A value the server cannot encode costs its item, not the whole response.
 - `time` and `date` keep their timezone; missing strings in `ArrayOfString` stay missing.
@@ -157,7 +157,7 @@ work towards the first beta. Code that uses the library: read
 - `server.Server`: `TLSConfig`, `Middleware`, `Serve`, `Stats`, `HealthHandler`. With `TLSConfig`, `ReadHeaderTimeout` also bounds the TLS handshake.
 - `backend`: `LocaleFromContext`, `RequestedLocaleFromContext` (and `ContextWith…` for tests), `ChangeEvent.ResultID`, `Property.QName`, `RateRequest.Default`.
 - `xmlda`: `Value.ConvertTo` with `ConversionError`, `ErrNotConvertible` and `ErrValueOutOfRange`; `NoTimezone`; `CheckEncodable` on `Value` and `OPCQuality`; `ValidText`; `NewNullableStringArray` and `Array.NullableStrings`.
-- `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and filters, push, cancellation and modified results. Among the checks of writes, `WriteBadQualityKeepsTheValue` and `WriteQualityAndTimestampAlike` check the two rules for a quality and a timestamp, and `WriteKeepsTheItemsType` also sees a type that changes with a write applied up to 2 s late. **It writes to `Fixture.WritableItem`**, also a quality that is not good and a value of the wrong type. It restores value, quality and timestamp only as far as the backend allows, with a `NOTE` where it cannot: run it against a test instance, never a live plant.
+- `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and `BrowseFilter`, push, cancellation and modified results. Among the checks of writes, `WriteBadQualityKeepsTheValue` and `WriteQualityAndTimestampAlike` check the two rules for a quality and a timestamp, and `WriteKeepsTheItemsType` also sees a type that changes with a write applied up to 2 s late. **It writes to `Fixture.WritableItem`**, also a quality that is not good and a value of the wrong type. It restores value, quality and timestamp only as far as the backend allows, with a `NOTE` where it cannot: run it against a test instance, never a live plant.
 - `backendtest` waits at most 30 s for a backend call (longer for large reads), with no setting to change it. With large fixtures or slow devices, give `go test` a longer `-timeout`.
 - The example backend keeps an item's type and range on `Write`, understands DA name filters, and falls back to polling when a watcher lags.
 
