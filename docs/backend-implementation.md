@@ -343,7 +343,9 @@ otherwise. Each event replaces the item's previous state, so an item recovers wi
 and no code. The channel's sends are copies; only what `Err` points to must not change.
 
 `WatchRequest.RequestedSamplingRate` is the rate the client was promised and is never zero. **Keeping it is
-the backend's job**: the server does not thin events out to that rate. It does not report an event that
+the backend's job**: the server does not thin events out to that rate, and it does not sort them: **send the
+events of an item in the order of their timestamps**
+([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). It does not report an event that
 changes nothing or stays within the deadband, and without `EnableBuffering` it keeps only the latest change
 until the next refresh.
 

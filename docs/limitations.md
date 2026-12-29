@@ -106,7 +106,9 @@ limit can cause the code or a fault without need.
 ### A far `HoldTime` is shortened
 
 A `HoldTime` further ahead than `MaxPolledRefreshWait` (120 s) is shortened to it instead of being refused
-with `E_INVALIDHOLDTIME`. **What to do:** set `StrictHoldTime` if the client is rather to be refused.
+with `E_INVALIDHOLDTIME`. `WaitTime` is shortened too, so that hold and wait together stay within the same
+maximum, also with `StrictHoldTime`. **What to do:** set `StrictHoldTime` if the client is rather to be
+refused.
 
 ### Locale fallback within a language
 
@@ -114,6 +116,70 @@ A request for `de-AT` to a server that lists `de-DE` is answered in `de-DE`, and
 Without a match the default locale is used (§2.4, p.11). If a client asks for another locale and gets the
 invariant one, the reply has `RevisedLocaleID=""`. A backend that returns no `SupportedLocaleIDs` is only
 logged, and the `GetStatus` reply then has no such element, although at least one is asked for (§3.2.2, p.45).
+
+### Pushed values are neither sorted nor thinned
+
+With a `ChangeNotifier` the server hands the events of an item to the client in the order in which they arrive,
+whatever their timestamps say: events stamped :10, :05, :08 and :03 are returned in this order. It compares an
+event only with what it has read itself, not with the event before. §2.5.4 (p.18) says: "The server is
+required to return values for any particular item in chronological order. Values from different items may be
+interspersed but values for any specific item must be ordered by time for that item."
+
+The server does not thin events out to the sampling rate either: with `EnableBuffering`, four changes within
+milliseconds are all delivered for an item whose rate is 60 s. §2.5.3 (p.16) says: "the client should only
+expect values at the negotiated SamplingRate."
+
+**What to do:** a backend that wants chronological order must send the events of an item in that order, and
+keep to `WatchRequest.RequestedSamplingRate` itself. A client that may talk to any backend orders the values
+of an item by their timestamps.
+
+### The revised rate of a list is the fastest rate granted
+
+`RevisedSamplingRate` of the list is the shortest rate that the server granted to an item of the request, or
+the requested list rate if that is longer. §2.5.3 (p.17) asks for "Minimum (Fastest Supported Item Sampling
+Rates)": "If RqtSR-List > Minimum (Fastest Supported Item Sampling Rates) Then RevisedSamplingRate-List =
+RqtSR-List Else RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling Rates)". The two differ
+when no item inherits the list's rate: for a list of 50 ms with items that ask for 5 s and 7 s the reply says
+5 s, although the items could be sampled faster. **What to do:** take the rate as how often a refresh can have
+something new; for what an item supports, ask for it with a shorter rate.
+
+### A full shared buffer does not discard the oldest values
+
+`MaxTotalBufferedSamples` (1,000,000) bounds the buffered changes of all items together. While it is used up,
+an item that changes keeps only its latest changed value: its own older values are discarded, and those of
+other items stay, even if they are older. In the example of §2.5.4 (p.18), where one buffer of six values
+serves all items, "The Server would flush (1), (2), and (4)", that is the oldest ones. The loss is reported
+with `DataBufferOverflow` and `S_DATAQUEUEOVERFLOW`. The limit of one item, `MaxBufferedSamplesPerItem`, does
+discard the oldest. **What to do:** refresh often enough, or raise the limit
+(see [server configuration](server-configuration.md)).
+
+### A `ServerSubHandle` is not bound to a client
+
+Every `Subscribe` gets a handle of its own, 128 random bits, but whoever knows it can refresh and cancel the
+subscription, from any address and as any user. §3.5.2 (p.59) says: "ServerSubHandle is specific to the client
+making the request." The protocol has no identity of a client that the server could bind it to.
+**What to do:** treat the handle as a secret and use TLS; where clients must be kept apart, check in front of
+the handler who uses which handle.
+
+### A ping rate above the maximum is shortened
+
+A `SubscriptionPingRate` longer than `MaxSubscriptionPingRate` (24 h) is shortened to it, and the reply does
+not say so. The subscription can then be removed earlier than the client expects, while §2.5 (p.14) lets a
+server end it only "after the period specified by SubscriptionPingRate has elapsed since the last response".
+**What to do:** refresh at least once within the maximum, or raise it.
+
+### The server state in a reply can be up to `StatusCacheTTL` old
+
+For operations other than `GetStatus` the server uses the result of one `GetStatus` of the backend for
+`StatusCacheTTL` (250 ms). `ServerState` in such a reply, and whether the operation is refused because of the
+state, can be that old, while §3.1.6 (p.36) asks for the current state. **What to do:** set a negative
+`StatusCacheTTL` where this matters; every request then calls `GetStatus`.
+
+### A property name without a namespace is taken for a standard one
+
+In `PropertyNames`, `accessRights` without a namespace is read as the standard property of that name, although
+"QNames are equal only if the name and the namespace are equal" (§2.7.1, p.24). Clients send such names.
+**What to do:** name a vendor's property with its namespace.
 
 ## Values and types
 
@@ -127,8 +193,12 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 - **Years** of a `dateTime` or `date` are read with four digits only: a negative year or one above 9999 is
   refused from a client (`E_BADTYPE` for a value). A backend's value above 9999 is sent; one before the year
   1 is `E_FAIL`.
-- **A `Write` with `ReturnValuesOnReply`** returns the value in the type that was written. A value that cannot
-  be converted to it is sent in the type the backend has, although §3.4.2 (p.54) asks for the written type.
+- **A `Write` with `ReturnValuesOnReply`** returns the value in the type that was written, if the server can
+  convert it. Otherwise it is sent in the type the backend has, although §3.4.2 (p.54) says: "The data type of
+  the returned value(s) shall match the data type of the value(s) being supplied in the Write request."
+  **Arrays are never converted to the written type**, also where their elements could be: for a written
+  `ArrayOfInt` an `ArrayOfDouble` of the backend is returned as it is. **What to do:** return the item's value
+  in the written type from the `Writer` (`WriteOutcome`), or let the client accept the item's type.
 - **Enumerations have one representation.** The server does not map between the strings and the integers of
   an enumeration by the requested type (§2.7.2, p.24); the backend returns one of them.
 - **A `time` or `date` without a timezone** is sent as a `dateTime` without one (§2.7.1, p.24). **What to
@@ -164,8 +234,8 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 ## Subscriptions
 
 - Subscriptions live in memory. A restart ends them, and they are not shared between instances.
-- **The `ServerSubHandle` is a secret**: whoever knows it can refresh and cancel the subscription. It is
-  random. Use TLS where others can read the traffic.
+- **The `ServerSubHandle` is a secret**: whoever knows it can refresh and cancel the subscription, see
+  [above](#a-serversubhandle-is-not-bound-to-a-client).
 - **A deadband needs `highEU` and `lowEU`** from the backend. For an item without both, every change is
   reported (§3.5.1, p.57).
 - **The revised sampling rate is as good as the backend's answer.** Without a `SamplingRateReviser` the

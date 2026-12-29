@@ -93,6 +93,9 @@ per subscription (`TestPush_OneGoroutineForEachSubscription`).
 | An event's `Err` or `E_` `ResultID` becomes the item's result code; a later good event ends it. | `TestPush_ChangeEventError_ReportedThenRecovers` (`Err`), `TestHandlePolledRefresh_CodesOfPushedChanges` † (`ResultID`) |
 | An item subscribed twice gets every event twice, once per client handle. | `TestPush_DuplicateItemRef_BothClientHandlesUpdated` |
 
+Events are neither sorted by their timestamps nor thinned to the sampling rate
+([limitations](../limitations.md#pushed-values-are-neither-sorted-nor-thinned)).
+
 ## Slow and hung backends
 
 A context deadline asks a call to stop; it does not stop it. Every call of the engine therefore runs on its own
@@ -160,7 +163,7 @@ points that matter in operation (no test pins them as such):
 |---|---|
 | Without `EnableBuffering`, only the latest change is kept. | `TestPolledRefresh_NoBuffering_KeepsOnlyLatest` |
 | With it, changes are kept up to `MaxBufferedSamplesPerItem` (100); the oldest are purged first, the latest is never. | `TestPolledRefresh_Buffering_CapturesMultipleChanges`, `TestPolledRefresh_BufferOverflow_SetsDataBufferOverflow` |
-| Buffered samples of all items together are bounded by `MaxTotalBufferedSamples` (1000000). Beyond it, an item keeps its latest change only. | `TestSampleBudget_ExhaustionDegradesToLatestValue` |
+| Buffered samples of all items together are bounded by `MaxTotalBufferedSamples` (1000000). Beyond it, an item keeps its latest change only; other items keep their older ones ([limitations](../limitations.md#a-full-shared-buffer-does-not-discard-the-oldest-values)). | `TestSampleBudget_ExhaustionDegradesToLatestValue` |
 | A loss sets `DataBufferOverflow` in the reply, and `S_DATAQUEUEOVERFLOW` on the item's oldest entry that is not an error. It replaces a success code of the backend's; an error code stays. | `TestHandlePolledRefresh_OverflowMarksTheAffectedItem` †, `TestPolledRefresh_LossIsMarkedWhateverTheCode` †, `TestSnapshot_OverflowMarkSparesErrors` |
 
 A success code of the backend's that was replaced by the server's is delivered again when the value or the code
