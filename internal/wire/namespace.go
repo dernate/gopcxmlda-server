@@ -136,6 +136,8 @@ func isDocumentType(d xml.Directive) bool {
 type documentHead struct {
 	op    xml.Name // the SOAP Body's first child
 	envNS string   // the namespace of the root element
+	// cdataBeforeRoot reports a CDATA section before the root element.
+	cdataBeforeRoot bool
 	// rootLocal is the local name of the root element.
 	rootLocal string
 	envelope  EnvelopeChildren
@@ -274,6 +276,12 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 				table.bindings[prefix] = append(table.bindings[prefix], b)
 			}
 			continue
+		}
+		// A CDATA section is no more well-formed before the root element than
+		// other text is (XML 1.0 §2.8). The decoder hands out an empty or
+		// blank one as it does white space, and the request is processed.
+		if _, ok := tok.(xml.CharData); ok && !rootSeen && bytes.HasPrefix(raw[start:], []byte("<![CDATA[")) {
+			head.cdataBeforeRoot = true
 		}
 		if text, ok := tok.(xml.CharData); ok && depth == 0 && len(bytes.TrimSpace(text)) > 0 {
 			return nil, head, errors.New("xmlda: text outside the document's root element")
@@ -793,7 +801,8 @@ type DocumentError struct {
 	// EnvelopeNamespace is the namespace of the root element, as
 	// Document.EnvelopeNamespace returns it; "" if none was reached.
 	EnvelopeNamespace string
-	// RootLocal is the local name of the root element; "" if none was reached.
+	// RootLocal is the local name of the root element; "" if none was reached,
+	// or if a CDATA section stands before it.
 	RootLocal string
 	// Operation is the operation the document asks for; the zero Operation
 	// if that was not reached or is not one of the eight.
@@ -847,9 +856,15 @@ func NewDocumentWithCharset(raw []byte, charsets []string, limits DocumentLimits
 		err = errNotUTF8
 	}
 	if err != nil {
+		// RootName, for a request that is refused before it is scanned, makes
+		// out no root element behind a CDATA section; nor is one here.
+		rootLocal := head.rootLocal
+		if head.cdataBeforeRoot {
+			rootLocal = ""
+		}
 		return nil, &DocumentError{
 			EnvelopeNamespace: head.envNS,
-			RootLocal:         head.rootLocal,
+			RootLocal:         rootLocal,
 			Operation:         operations[xmlda.QName{Space: head.op.Space, Local: head.op.Local}],
 			Err:               use.explain(err),
 			localeID:          head.localeID,
