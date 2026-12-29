@@ -518,6 +518,14 @@ func TestAPI_NobodyMakesVendorContent(t *testing.T) {
 		for _, name := range []string{"Value", "Array"} {
 			typ := xmlda.Scope().Lookup(name).Type().(*types.Named)
 			for m := range typ.Methods() {
+				// Value.UnmarshalText changes nothing: it only returns an error, as
+				// TestValue_CannotBeDecoded in package xmlda checks, so that
+				// decoding into a Value does not silently leave it empty. Its
+				// receiver is a pointer because a struct that embeds a nil *Value
+				// would otherwise panic when it is decoded.
+				if name == "Value" && m.Name() == "UnmarshalText" {
+					continue
+				}
 				if _, ok := m.Signature().Recv().Type().(*types.Pointer); ok && m.Exported() {
 					t.Errorf("%s.%s has a pointer receiver and could change what has been checked", name, m.Name())
 				}
