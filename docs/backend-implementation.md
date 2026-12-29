@@ -125,8 +125,11 @@ There are two channels, and they are not interchangeable.
   fault. An error of `WatchItems`, `ReviseSamplingRates` or a poll is not a fault; see
   [subscriptions](#subscriptions). Neither is one of the `Read` after a `Write` with `ReturnValuesOnReply`,
   where the write has succeeded and the reply lacks the values, or one of the `GetProperties` for deadbands,
-  after which the deadbands are ignored. A `Read` or `Write` that fails after the request's `RequestDeadline`
-  has passed gives its items `E_TIMEDOUT` instead.
+  after which the deadbands are ignored. If the `Read` of watched items, which the server makes after
+  `WatchItems` and after a dropped event, fails, the items keep what they have. If `GetStatus` fails at the
+  end of a `SubscriptionPolledRefresh` that was held, the reply is a normal one with the server state of the
+  time the request arrived. A `Read` or `Write` that fails after the request's `RequestDeadline` has passed
+  gives its items `E_TIMEDOUT` instead.
 - **`Result.ResultID`** is the condition of one item. The other items are answered as usual.
 
 An unknown item, a refused value or a device point that cannot be reached is a `ResultID`. Return an `error`
@@ -145,12 +148,12 @@ and `E_FAIL` otherwise. `backend.ErrorCodeFor` does this mapping.
 
 `E_FAIL` and `E_OUTOFMEMORY` fit every operation. `E_SERVERSTATE` and `E_TIMEDOUT` fit every method but
 `GetStatus`, for which the specification names no other code (§3.2.2, p.45). The server sends the code of
-whichever method returned it. Since it asks for the status before any operation, an error of `GetStatus` is
-the fault of whatever the client asked for; to say that the server cannot work, return `ServerStatus.State`
-instead of an error. For `Browse` the specification also names `E_INVALIDCONTINUATIONPOINT`,
-`E_INVALIDFILTER`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_UNKNOWNITEMNAME` and `E_UNKNOWNITEMPATH`
-(§3.8.2, p.74). For `Read`, `Write` and `GetProperties` it names no other: what is wrong with one item belongs
-in its result.
+whichever method returned it. Since it asks for the status before any operation, an error of `GetStatus` then
+is the fault of whatever the client asked for (not so at the end of a held refresh, see above); to say that
+the server cannot work, return `ServerStatus.State` instead of an error. For `Browse` the specification also
+names `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`,
+`E_UNKNOWNITEMNAME` and `E_UNKNOWNITEMPATH` (§3.8.2, p.74). For `Read`, `Write` and `GetProperties` it names
+no other: what is wrong with one item belongs in its result.
 
 In a `ResultID`, an `S_` code qualifies a value and an `E_` code replaces it. A code that begins with
 neither is treated like an `E_` code. The server adds some codes itself:
