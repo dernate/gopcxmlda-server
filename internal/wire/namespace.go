@@ -136,8 +136,9 @@ func isDocumentType(d xml.Directive) bool {
 type documentHead struct {
 	op    xml.Name // the SOAP Body's first child
 	envNS string   // the namespace of the root element
-	// textBeforeRoot reports a CDATA section or a character reference before
-	// the root element.
+	// textBeforeRoot reports, before the root element, a CDATA section, a
+	// character reference, or a character that XML does not count as white
+	// space.
 	textBeforeRoot bool
 	// rootLocal is the local name of the root element.
 	rootLocal string
@@ -278,9 +279,12 @@ func buildPrefixTable(raw []byte, limits DocumentLimits) (*prefixTable, document
 			}
 			continue
 		}
-		// Neither a CDATA section nor a character reference is well-formed
-		// before the root element (XML 1.0 §2.8). The decoder hands out an
-		// empty or blank one as it does white space, and the request is
+		// Before the root element only space, tab, CR and LF are white space
+		// (XML 1.0 §2.3, §2.8), and neither a CDATA section nor a character
+		// reference may stand there. The check for text below goes by
+		// bytes.TrimSpace, which also trims U+0085, U+00A0, U+3000 and the
+		// other white space of Unicode: these, written as they are, and an
+		// empty or blank section or reference pass it, and the request is
 		// processed.
 		if _, ok := tok.(xml.CharData); ok && !rootSeen && len(bytes.TrimLeft(raw[start:d.InputOffset()], " \t\r\n")) > 0 {
 			head.textBeforeRoot = true
@@ -804,7 +808,8 @@ type DocumentError struct {
 	// Document.EnvelopeNamespace returns it; "" if none was reached.
 	EnvelopeNamespace string
 	// RootLocal is the local name of the root element; "" if none was reached,
-	// or if a CDATA section or a character reference stands before it.
+	// or if a CDATA section, a character reference or a character that XML does
+	// not count as white space stands before it.
 	RootLocal string
 	// Operation is the operation the document asks for; the zero Operation
 	// if that was not reached or is not one of the eight.

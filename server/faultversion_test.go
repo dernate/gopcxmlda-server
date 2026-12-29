@@ -149,12 +149,12 @@ func TestFaultVersion_NoSlotForTheOperation(t *testing.T) {
 	}
 }
 
-// TestFaultVersion_CDATABeforeRoot: neither a CDATA section nor a character
+// TestFaultVersion_TextBeforeRoot: neither a CDATA section nor a character
 // reference may stand before the root element (XML 1.0 §2.8), so the root
-// cannot be made out behind one, and the media type decides, whatever the
-// request is refused for. That holds for an empty or blank one, too, although a
-// request with no other fault is processed.
-func TestFaultVersion_CDATABeforeRoot(t *testing.T) {
+// cannot be made out behind one, and the media type decides for the refusals
+// made up to the end of the scan of the document. That holds for an empty or
+// blank one, too, although a request with no other fault is processed.
+func TestFaultVersion_TextBeforeRoot(t *testing.T) {
 	doc := `<e:Envelope xmlns:e="` + soap.NS11 + `"><e:Body><GetStatus xmlns="` + xmlda.Namespace + `"/></e:Body></e:Envelope>`
 	for name, section := range map[string]string{"empty": "<![CDATA[]]>", "blank": "<![CDATA[ ]]>", "text": "<![CDATA[x]]>", "character reference": "&#32;"} {
 		for refusal, tc := range map[string]struct {
