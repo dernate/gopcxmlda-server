@@ -79,15 +79,16 @@ rely on whether `ctx.Err()` is `context.Canceled` or `context.DeadlineExceeded`.
 | Call | Its context ends |
 | --- | --- |
 | `Read`, `Write`, `Browse`, `GetProperties` for a request | after `Config.RequestTimeout` (30 s), and for `Read`, `Write` and `Subscribe` at an earlier `RequestDeadline` |
-| `GetStatus` for the `GetStatus` operation | after `Config.RequestTimeout`; the first call also at an earlier `RequestDeadline` |
+| `GetStatus` for the `GetStatus` operation | after `Config.RequestTimeout`. It is called twice if the client names a `LocaleID` |
 | `GetStatus` for the state check of other requests, kept for `StatusCacheTTL` | when the call has returned or is given up after `BackendTimeout`; it has no deadline. With a negative `StatusCacheTTL` each request calls it, with the context of that request |
 | `Read` for a polled subscription | after `Config.PollTimeout` (30 s) |
 | `WatchItems` | with the subscription |
 
 **A panic in a method**, and `runtime.Goexit`, are caught and logged. In a call made for a request they fail
 the request with `E_FAIL`; after a `Write`, a panic of the `Read` that fetches the values only leaves them
-out. In a poll the items get `E_FAIL`. In `WatchItems` they lead to polling, in `ReviseSamplingRates` to the
-requested rates, and in the `GetProperties` for deadbands to ignored deadbands.
+out. In a poll the items get `E_FAIL`. In `WatchItems` they lead to polling. In `ReviseSamplingRates` and in
+the `GetProperties` for deadbands they fail the `Subscribe` with `E_FAIL`, unlike an error those methods
+return.
 
 ### Serial devices
 
@@ -139,7 +140,8 @@ the code and the text for it, **never** `Err`, which is only logged. A `Code` th
 begin with `E_` becomes `E_FAIL`. Any other error becomes `E_TIMEDOUT` if it is `context.DeadlineExceeded`
 and `E_FAIL` otherwise. `backend.ErrorCodeFor` does this mapping.
 
-`E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE` and `E_TIMEDOUT` fit every operation. For `Browse` the
+`E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE` and `E_TIMEDOUT` fit every operation but `GetStatus`, for which
+the specification names only the first two (§3.2.2, p.45). For `Browse` the
 specification also names `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDITEMNAME`,
 `E_INVALIDITEMPATH`, `E_UNKNOWNITEMNAME` and `E_UNKNOWNITEMPATH` (§3.8.2, p.74). For `Read`, `Write` and
 `GetProperties` it names no other: what is wrong with one item belongs in its result.
@@ -276,7 +278,9 @@ case errors.Is(err, xmlda.ErrValueOutOfRange):
 case err != nil:
 	results[i].ResultID = xmlda.ErrBadType
 default:
-	err = writeDevice(ctx, item.Ref, v) // your function
+	if err := writeDevice(ctx, item.Ref, v); err != nil { // your function
+		results[i].ResultID = backend.ErrorCodeFor(err) // E_FAIL, E_TIMEDOUT or what err says
+	}
 }
 ```
 
@@ -314,10 +318,12 @@ have, as for `GetProperties`.
 `GetProperties` answers several items. `All` asks for every property; otherwise `Names` lists those to
 return, standard names and vendor's, to be compared with `Property.QName()`. The server answers a name
 that is missing in the result with `E_INVALIDPID`. `IncludeValues` says whether `Property.Value` is needed;
-the property itself is returned either way.
+the property itself is returned either way. The server does not remove properties that were not asked for, so
+returning only those in `Names` is the backend's part.
 
 A `Property` has either a standard `ID`, such as `xmlda.PropDataType`, or a `Name` with a `Namespace` of
-your own. A vendor's property without a namespace is left out and logged (§3.1.10, p.39). `Result.ResultID`
+your own. Set `Property.Ref` only if the property is itself an item that a client can address. A vendor's
+property without a namespace is left out and logged (§3.1.10, p.39). `Result.ResultID`
 is about the item as a whole, `Property.ResultID` about one property.
 
 A backend that offers `highEU` and `lowEU` for an analog item enables deadbands for it, see below. Give
@@ -336,6 +342,11 @@ A poll is bounded by `Config.PollTimeout`.
 channel of `ChangeEvent`s. Close the channel when the context is done, or when the watch cannot go on; the
 server then polls. An error from `WatchItems` also leads to polling. The server reads the items again after
 the watch has started, so that nothing is lost in between.
+
+**`Read` and the events of an item must take their timestamps from the same clock.** An event that is older
+than the value the server last read itself can be dropped, without `DataBufferOverflow`
+([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). An event without a timestamp is
+not dropped.
 
 A `ChangeEvent` has the same meaning as a `Result` of `Read`: `Sample`, `ResultID`, `DiagnosticInfo`. With
 `Err` set it is a failure, whose code is `ResultID` if that is an `E_` code and `ErrorCodeFor(Err)`

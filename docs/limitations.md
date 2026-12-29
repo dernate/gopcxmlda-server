@@ -11,15 +11,17 @@ here is a claim of compliance. Which clients it is tested with is in [interopera
 ### Every SOAP fault has HTTP status 500
 
 A fault that the request caused (`Code/Value` `Sender`) has status 500 too, not a status of the 4xx class.
-In a one-off probe with Microsoft's .NET SOAP stack, a fault with status 400 reached the application only as
-"(400) Bad Request", so that the OPC code was lost. The fault itself is as SOAP 1.2
+The reason, a client stack that loses the content of a 400 response, is in
+[ADR-016](architecture/decisions/016-fault-http-status.md). The fault itself is as SOAP 1.2
 prescribes: `Code/Value` is `Sender` or `Receiver` and the OPC code is in the `Subcode`. **What to do:** read
 the fault in the body of a 500 response.
 
 ### A request that cannot be read is a fault with a code of SOAP
 
 Such a fault has no OPC result code. §2.6 (p.21) asks for the fault code to be set to a code of the
-specification whenever possible, but none of them says that a request cannot be read. It is so for:
+specification whenever possible, but none of them says that a request cannot be read. The operation tables
+leave room for such faults: "Additional faults may occur due to protocol or parsing errors" (for example p.50
+and p.74). It is so for:
 
 - a body that is no well-formed XML, is empty, or nests elements deeper than `MaxElementDepth`;
 - XML in which the server finds no operation: no SOAP envelope, no body, or an empty one;
@@ -37,7 +39,8 @@ namespace is a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault) fault. 
 to do:** do not expect an OPC code in every fault; correct the request before sending it again.
 
 Other refusals are different: an operation that does not exist is `E_NOTSUPPORTED`, a request over another
-limit is `E_OUTOFMEMORY`, and 403, 405, 408 and 415 are plain HTTP errors without a SOAP fault.
+limit is `E_OUTOFMEMORY`, and 400 (the body of the request cannot be received), 403, 405, 408 and 415 are
+plain HTTP errors without a SOAP fault.
 
 ### The form of a `VersionMismatch` fault
 
@@ -89,7 +92,8 @@ is treated by operation:
 
 - `SubscriptionPolledRefresh`: the item gets `E_OUTOFMEMORY`, once.
 - `Read`, `Subscribe`, `Browse`, `GetProperties`: the whole request is a fault `E_OUTOFMEMORY`.
-- `Write`: the items are written, and the reply leaves out all values.
+- `Write`: the items are written, and the reply leaves out all values. The items then have quality `bad` and
+  no `ResultID`: an item without an `E_` code was written.
 
 An item also gets the code if the server did not look at its value because values that cannot be sent had
 already taken too much work, and if its `ClientItemHandle` is longer than `MaxIdentifierLength`. A request
@@ -113,25 +117,35 @@ refused.
 ### Locale fallback within a language
 
 A request for `de-AT` to a server that lists `de-DE` is answered in `de-DE`, and `RevisedLocaleID` says so.
-Without a match the default locale is used (§2.4, p.11). If a client asks for another locale and gets the
+Without a match the default locale is used, while §2.4 (p.11) asks for the default one already if the server
+does not support `de` itself. **What to do:** list `de` too, or name a supported locale exactly. If a client asks for another locale and gets the
 invariant one, the reply has `RevisedLocaleID=""`. A backend that returns no `SupportedLocaleIDs` is only
 logged, and the `GetStatus` reply then has no such element, although at least one is asked for (§3.2.2, p.45).
 
 ### Pushed values are neither sorted nor thinned
 
 With a `ChangeNotifier` the server hands the events of an item to the client in the order in which they arrive,
-whatever their timestamps say: events stamped :10, :05, :08 and :03 are returned in this order. It compares an
-event only with what it has read itself, not with the event before. §2.5.4 (p.18) says: "The server is
-required to return values for any particular item in chronological order. Values from different items may be
-interspersed but values for any specific item must be ordered by time for that item."
+without sorting them: events stamped :10, :05, :08 and :03 are returned in this order. §2.5.4 (p.18) says: "The
+server is required to return values for any particular item in chronological order. Values from different items
+may be interspersed but values for any specific item must be ordered by time for that item."
+
+The one comparison is with what the server has read itself with `Read`: for the `Subscribe`, and once more after
+the watch has started. Until an event arrives that is not older than the value read, an older event is dropped,
+without `DataBufferOverflow`; this also holds for one that reports an error. (If the item has an error at that
+moment and the older event reports none, the value read takes its place.) An event with the same timestamp, or
+with none, is not dropped. After dropping an event the server reads the items again, a sampling period later
+(the shortest of the subscription). That read gives the present value only. So if a backend stamps its events
+behind the clock of its `Read` by more than the time between two changes, changes are lost for as long as that
+lasts.
 
 The server does not thin events out to the sampling rate either: with `EnableBuffering`, four changes within
 milliseconds are all delivered for an item whose rate is 60 s. §2.5.3 (p.16) says: "the client should only
 expect values at the negotiated SamplingRate."
 
-**What to do:** a backend that wants chronological order must send the events of an item in that order, and
-keep to `WatchRequest.RequestedSamplingRate` itself. A client that may talk to any backend orders the values
-of an item by their timestamps.
+**What to do:** a backend takes the timestamps of `Read` and of the events from the same clock, or sends events
+without a timestamp (a change is then delivered without one); it sends the events of an item in
+chronological order and keeps to `WatchRequest.RequestedSamplingRate` itself. A client that may talk to any
+backend orders the values of an item by their timestamps.
 
 ### The revised rate of a list is the fastest rate granted
 
@@ -139,8 +153,8 @@ of an item by their timestamps.
 the requested list rate if that is longer. §2.5.3 (p.17) asks for "Minimum (Fastest Supported Item Sampling
 Rates)": "If RqtSR-List > Minimum (Fastest Supported Item Sampling Rates) Then RevisedSamplingRate-List =
 RqtSR-List Else RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling Rates)". The two differ
-when no item inherits the list's rate: for a list of 50 ms with items that ask for 5 s and 7 s the reply says
-5 s, although the items could be sampled faster. **What to do:** take the rate as how often a refresh can have
+when an item asks for a slower rate than it supports: for a list of 50 ms with items that ask for 5 s and 7 s
+the reply says 5 s, although the items could be sampled faster. **What to do:** take the rate as how often a refresh can have
 something new; for what an item supports, ask for it with a shorter rate.
 
 ### A full shared buffer does not discard the oldest values
@@ -166,13 +180,16 @@ the handler who uses which handle.
 A `SubscriptionPingRate` longer than `MaxSubscriptionPingRate` (24 h) is shortened to it, and the reply does
 not say so. The subscription can then be removed earlier than the client expects, while §2.5 (p.14) lets a
 server end it only "after the period specified by SubscriptionPingRate has elapsed since the last response".
+(p.57 also lets a server check for the client "at a rate faster than the SubscriptionPingRate based on its own
+implementation, and resource constraints".)
 **What to do:** refresh at least once within the maximum, or raise it.
 
 ### The server state in a reply can be up to `StatusCacheTTL` old
 
 For operations other than `GetStatus` the server uses the result of one `GetStatus` of the backend for
 `StatusCacheTTL` (250 ms). `ServerState` in such a reply, and whether the operation is refused because of the
-state, can be that old, while §3.1.6 (p.36) asks for the current state. **What to do:** set a negative
+state, can be that old, while §3.1.8 (ReplyBase, p.36) says that `ServerState` communicates the current
+state. **What to do:** set a negative
 `StatusCacheTTL` where this matters; every request then calls `GetStatus`.
 
 ### A property name without a namespace is taken for a standard one
@@ -181,6 +198,20 @@ In `PropertyNames`, `accessRights` without a namespace is read as the standard p
 "QNames are equal only if the name and the namespace are equal" (§2.7.1, p.24). Clients send such names.
 **What to do:** name a vendor's property with its namespace.
 
+### Error texts are English unless the application translates them
+
+`RevisedLocaleID` names the locale chosen from the backend's `SupportedLocaleIDs`, but the server's own error
+texts exist in English only: a `Read` with `LocaleID="de-AT"` can be answered with `RevisedLocaleID="de-DE"`
+and an English text. §2.4 (p.11) says that "localized strings will be returned in the language specified by the
+value of the RevisedLocaleID". **What to do:** set `Config.ErrorText`.
+
+### An item is not always told its sampling rate
+
+With `ReturnValuesOnReply="false"` an item without a result code is not listed in the `SubscribeResponse`. If
+neither it nor the list asked for a rate, or it asked for 0, the reply does not say which rate it got: the
+list's `RevisedSamplingRate` is the shortest of all items. **What to do:** ask for a rate, or subscribe with
+`ReturnValuesOnReply="true"`.
+
 ## Values and types
 
 - **Conversions for `ReqType`** (§3.1.3, p.29) exist among numbers, booleans and strings, and between strings
@@ -188,8 +219,8 @@ In `PropertyNames`, `accessRights` without a namespace is read as the standard p
   vendor types are not converted. Strings are the same for every locale, with a point as decimal separator
   (§3.4.1, p.53, makes localized conversion optional). A number becomes its shortest decimal form, and
   rounding to an integer goes to the nearest, ties to even. A time or date without a timezone stays without.
-- **`dateTime` values are sent in UTC with milliseconds.** The offset a value was written with, and finer
-  fractions, are not kept.
+- **A `dateTime` value is sent in UTC with milliseconds.** The offset it was written with, and finer
+  fractions, are not kept. A `date` or `time` value, which is sent as a `dateTime`, keeps its own timezone.
 - **Years** of a `dateTime` or `date` are read with four digits only: a negative year or one above 9999 is
   refused from a client (`E_BADTYPE` for a value). A backend's value above 9999 is sent; one before the year
   1 is `E_FAIL`.
@@ -250,7 +281,9 @@ In `PropertyNames`, `accessRights` without a namespace is read as the standard p
   Enumeration values with surrounding blanks (`BrowseFilter=" item "`) are refused.
 - A request with a character reference to a code point XML forbids, or that redefines the reserved prefixes
   or namespaces `xml` and `xmlns`, is refused as a whole.
-- A written value that declares a namespace prefix which is no XML name is `E_BADTYPE`.
+- In content that is kept as XML (a value of a vendor type, the content of an `anyType` value), a declaration
+  of a namespace prefix which is no XML name makes the written value `E_BADTYPE`. Elsewhere such a declaration
+  is not refused.
 - **A request whose encoding is in any doubt is refused**, see [the encoding of a request](#the-encoding-of-a-request).
 - **A document type declaration (DOCTYPE) is refused**, as is any other `<!` construct that is no comment and
   no CDATA section, wherever it stands, inside a value too. The whole request is a fault and the backend is not
@@ -269,7 +302,8 @@ In `PropertyNames`, `accessRights` without a namespace is read as the standard p
 - **Not every breach of XML namespace well-formedness is refused**, for example an unused `xmlns:p=""`. This
   is planned for after the first public beta.
 - A `RequestDeadline` that passes while a request is processed gives the remaining items `E_TIMEDOUT` for
-  `Read`, `Write` and `Subscribe`; a `SubscriptionPolledRefresh` only checks it on arrival (§3.1.6, p.34).
+  `Read`, `Write` and `Subscribe` (§3.1.6, p.34); a `SubscriptionPolledRefresh` only checks it on arrival
+  (§3.6.1, p.62).
 
 ### The encoding of a request
 
@@ -290,6 +324,9 @@ request with `charset=utf-8` and `encoding="ISO-8859-1"` passes while it is ASCI
 | ISO-8859-1 | `ISO-8859-1`, `ISO_8859-1`, `ISO_8859-1:1987`, `latin1`, `l1`, `iso-ir-100`, `IBM819`, `CP819`, `csISOLatin1` |
 | Windows-1252 | `windows-1252`, `cp1252`, `csWindows1252` |
 | UTF-16 | `UTF-16`, `csUTF16`; with the byte order: `UTF-16BE`, `csUTF16BE`, `UTF-16LE`, `csUTF16LE` |
+
+`ISO_646.irv:1991` and `ISO_8859-1:1987` work as `charset` only: an XML declaration cannot carry them, since
+the grammar of XML 1.0 has no `:` in an encoding name, and such a declaration is refused.
 
 Any other name is refused, also a near one such as `iso88591` or `utf_8`, and so is an empty `charset`. A
 UTF-16 name needs a request that is UTF-16 by its first bytes.
