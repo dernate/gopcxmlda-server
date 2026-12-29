@@ -1065,7 +1065,8 @@ func acceptableContentType(ct string) bool {
 // or for which there is no memory, if the part that was read ends before the
 // start tag of the root element does. One that is not well-formed up to the end
 // of that tag, for text or broken markup before it, a declaration without "?>"
-// or an attribute in it. One whose tag does not end within the first 64 KiB,
+// or an attribute in it; a "<!" that may not stand there is passed over, as
+// the scan of the document does. One whose tag does not end within the first 64 KiB,
 // if the scan of the document does not get to it either. And one whose root has
 // a prefix that it does not declare: its namespace is undefined, not none.
 func faultVersion(r *http.Request, root xml.Name) soap.Version {

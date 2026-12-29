@@ -5,7 +5,7 @@ import (
 	"encoding/xml"
 )
 
-// maxRootSearch bounds how many bytes of a request RootNamespace looks at.
+// maxRootSearch bounds how many bytes of a request RootName looks at.
 const maxRootSearch = 64 << 10
 
 // RootName returns the name of the root element of raw, a request that is
@@ -17,10 +17,10 @@ const maxRootSearch = 64 << 10
 // It reads the head of raw as UTF-16 if the first bytes show that (a
 // byte-order mark, XML 1.0 Appendix F), else as something that agrees with
 // ASCII, skips what may stand before the root element, the XML declaration,
-// comments, processing instructions, a document type declaration and white
-// space, and takes the name from the start tag. It does not ask whether the declaration or the header
-// name the same encoding: in all of them the server reads, the names of SOAP
-// are the same.
+// comments, processing instructions, a document type declaration (or another
+// "<!") and white space, and takes the name from the start tag. It does not ask whether the
+// declaration or the header name the same encoding: in all of them the server
+// reads, the names of SOAP are the same.
 func RootName(raw []byte) (name xml.Name, found bool) {
 	head := raw[:min(len(raw), maxRootSearch)]
 	if looksLikeUTF16(head) {
@@ -36,9 +36,12 @@ func RootName(raw []byte) (name xml.Name, found bool) {
 			head, end = head[len("<!--"):], "-->"
 		case bytes.HasPrefix(head, []byte("<?")):
 			head, end = head[len("<?"):], "?>"
-		case bytes.HasPrefix(head, []byte("<!DOCTYPE")):
-			// The decoder knows where it ends: quotes, comments and the
-			// declarations within can hold a ">".
+		case bytes.HasPrefix(head, []byte("<!")) && !bytes.HasPrefix(head, []byte("<![")):
+			// A document type declaration. No other "<!" is well-formed here,
+			// but the scan of a document passes over all of them, and every
+			// refusal of one request has to find the same root. The decoder
+			// knows where it ends: quotes, comments and the declarations
+			// within can hold a ">".
 			d := xml.NewDecoder(bytes.NewReader(head))
 			if _, err := d.RawToken(); err != nil {
 				return xml.Name{}, false

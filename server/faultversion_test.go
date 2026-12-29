@@ -47,6 +47,10 @@ func TestFaultVersion_OneRule(t *testing.T) {
 		"declaration": `<?xml version="1.0" encoding="utf-8"?>`,
 		"comment":     "<!-- " + soap.NS12 + " -->",
 		"DOCTYPE":     `<!DOCTYPE e [<!ENTITY a "]>"> <!-- ] > -->]>`,
+		// Neither is well-formed here, as XML writes DOCTYPE in capitals (XML 1.0
+		// §2.8). The server passes over them, and finds the root behind.
+		"doctype": `<!doctype e>`,
+		"ELEMENT": `<!ELEMENT a ANY>`,
 	}
 	const padding = "<!--                                                                                                    -->"
 	kinds := []struct {
@@ -94,6 +98,7 @@ func TestFaultVersion_OneRule(t *testing.T) {
 							}
 							before = kind.declaration + before
 						}
+						declared := prolog == "DOCTYPE" || prolog == "doctype" || prolog == "ELEMENT"
 						want := root.own
 						if want == "" || kind.unread {
 							want = soap.NS11
@@ -117,7 +122,7 @@ func TestFaultVersion_OneRule(t *testing.T) {
 						if got != wantType || !strings.Contains(reply, `="`+want+`"`) {
 							t.Errorf("%s: %d %s, want %s\n%.600s", name, w.Code, got, want, reply)
 						}
-						processed := kind.name == "none" && root.own != "" && root.name != "unclosed" && prolog != "DOCTYPE"
+						processed := kind.name == "none" && root.own != "" && root.name != "unclosed" && !declared
 						if processed != (w.Code == http.StatusOK) {
 							t.Errorf("%s: status %d\n%.600s", name, w.Code, reply)
 						}
