@@ -101,7 +101,9 @@ work towards the first beta. Code that uses the library: read
 #### Subscriptions, Browse and HTTP
 
 - With `ReturnValuesOnReply="false"` the first polled refresh delivers every initial value.
-- With a `ChangeNotifier`, an event older than a value the server has read meanwhile is dropped, without `DataBufferOverflow`. `Read` and the events of an item have to take their timestamps from the same clock; a dropped event is logged.
+- With a `ChangeNotifier`, an event older than a value the server has read meanwhile is dropped, without
+  `DataBufferOverflow`. `Read` and the events of an item have to take their timestamps from the same clock;
+  the first dropped event of an item is logged, later ones are counted.
 - A `SubscribeResponse` lists only items with a condition unless values were asked for. An item whose value the server did not get to is not an error; the value follows with the next refresh (meanwhile `badWaitingForInitialData`, if values were asked for).
 - `Subscribe` rejects with `E_BADTYPE` an item whose value can never be converted to its `ReqType`; if all items are rejected, no subscription is created.
 - An item with a revised sampling rate has `S_UNSUPPORTEDRATE` and is not reported as bad. The list's `RevisedSamplingRate` is that of the fastest item, or the requested list rate if longer.
