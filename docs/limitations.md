@@ -75,10 +75,10 @@ not written.
 
 ### A missing `ReturnValuesOnReply` is accepted
 
-The schema requires the attribute on `Write` and `Subscribe` (§3.4.1 p.51, §3.5.1 p.56). If it is missing,
-it counts as `false`. This departs from §2.6 (p.21), which says of a SOAP fault: "This would occur, for
-instance, in response to a badly formatted request (e.g., missing required attributes).". For a `Subscribe`, the first values then come with the first
-`SubscriptionPolledRefresh`.
+The schema requires the attribute on `Write` and `Subscribe` (§3.4.1 p.51, §3.5.1 p.56). If it is missing, it
+counts as `false`, because clients leave it out. This departs from §2.6 (p.21), which says of a SOAP fault:
+"This would occur, for instance, in response to a badly formatted request (e.g., missing required
+attributes).". For a `Subscribe`, the first values then come with the first `SubscriptionPolledRefresh`.
 
 A missing `ItemName`, which §3.1.4 (p.30) calls a required attribute, is not refused either, in departure
 from the same sentence: the backend gets an empty name and answers for it. An `ItemPath`
@@ -97,11 +97,12 @@ is treated by operation:
 
 An item also gets the code if the server did not look at its value because values that cannot be sent had
 already taken too much work, and if its `ClientItemHandle` is longer than `MaxIdentifierLength`. A request
-refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means
-a concurrent refresh of the same subscription (§3.1.9, p.37). Such refusals for overload are in English
-(`ErrorText` is not asked); one given before the request is read has the SOAP version that the `Content-Type`
-names (`application/soap+xml` for 1.2, else 1.1). **What to do:** repeat later; raise the limit
-(see [server configuration](server-configuration.md)).
+refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means a concurrent
+refresh of the same subscription (§3.1.9, p.37). Why: the code is in the fault list of every operation and is
+what the server answers at all its other limits. Such refusals for overload are in English (`ErrorText` is not
+asked); one given before the request is read has the SOAP version that the `Content-Type` names
+(`application/soap+xml` for 1.2, else 1.1). **What to do:** repeat later; raise the limit (see [server
+configuration](server-configuration.md)).
 
 A value within a few hundred bytes of `MaxResponseBytes` (more with long error texts or other items in the
 reply) can get the code although it would just have fitted. Very long result codes that together approach the
@@ -111,17 +112,22 @@ limit can cause the code or a fault without need.
 
 A `HoldTime` further ahead than `MaxPolledRefreshWait` (120 s) is shortened to it instead of being refused
 with `E_INVALIDHOLDTIME`. `WaitTime` is shortened too, so that hold and wait together stay within the same
-maximum, also with `StrictHoldTime`. **What to do:** set `StrictHoldTime` if the client is rather to be
-refused.
+maximum, also with `StrictHoldTime`. A refresh without changes can therefore be answered sooner than p.14
+says, and the client is not told: "the server will not respond to the client refresh request until the sum of
+Holdtime and Waittime has elapsed". Why: a waiting refresh holds a request slot, for a time that the client
+chooses; and a `HoldTime` is shortened rather than refused because a client that always asks for more than the
+maximum would otherwise fail at every refresh. **What to do:** set `StrictHoldTime` if the client is rather to
+be refused for its `HoldTime`.
 
 ### Locale fallback within a language
 
 A request for `de-AT` to a server that lists `de-DE` is answered in `de-DE`, and `RevisedLocaleID` says so.
 Without a match the default locale is used, while §2.4 (p.11) asks for the default one already if the server
-does not support `de` itself. **What to do:** list `de` too, or name a supported locale exactly. If a client
-asks for another locale and gets the invariant one, the reply has `RevisedLocaleID=""`. A backend that returns
-no `SupportedLocaleIDs` is only logged, and the `GetStatus` reply then has no such element, although at least
-one is asked for (§3.2.2, p.45).
+does not support `de` itself. Why: another country of the same language is closer to what was asked for than
+the default. **What to do:** list `de` too, or name a supported locale exactly. If a client asks for another
+locale and gets the invariant one, the reply has `RevisedLocaleID=""`. A backend that returns no
+`SupportedLocaleIDs` is only logged, and the `GetStatus` reply then has no such element, although at least one
+is asked for (§3.2.2, p.45).
 
 ### Pushed values are neither sorted nor thinned
 
@@ -129,6 +135,10 @@ With a `ChangeNotifier` the server hands the events of an item to the client in 
 without sorting them: events stamped :10, :05, :08 and :03 are returned in this order. §2.5.4 (p.18) says: "The
 server is required to return values for any particular item in chronological order. Values from different items
 may be interspersed but values for any specific item must be ordered by time for that item."
+
+Why it does not sort: the order of a backend's events is its own business, and comparing the timestamps of one
+event with the next would silence an item whose clock is set back. Why it compares with a `Read` at all: events
+may lag behind a read, and the client would then get an older value after a newer one.
 
 The one comparison is with what the server has read itself with `Read`: for the `Subscribe`, and once more after
 the watch has started. Until an event arrives that is not older than the value read, an older event is dropped,
@@ -153,20 +163,27 @@ backend orders the values of an item by their timestamps.
 `RevisedSamplingRate` of the list is the shortest rate that the server granted to an item of the request, or
 the requested list rate if that is longer. §2.5.3 (p.17) asks for "Minimum (Fastest Supported Item Sampling
 Rates)": "If RqtSR-List > Minimum (Fastest Supported Item Sampling Rates) Then RevisedSamplingRate-List =
-RqtSR-List Else RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling Rates)". The two differ
-when an item asks for a slower rate than it supports: for a list of 50 ms with items that ask for 5 s and 7 s
-the reply says 5 s, although the items could be sampled faster. **What to do:** take the rate as how often a
-refresh can have something new; for what an item supports, ask for it with a shorter rate.
+RqtSR-List Else RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling Rates)". The two can
+differ when an item asks for a rate of its own: for a list of 50 ms with items that ask for 5 s and 7 s the
+reply says 5 s, although the items could be sampled faster. Why: the server knows what rate each item got, not
+how fast it could be sampled; p.15 calls the rate "an indication of the fastest that a client should be
+submitting SubscriptionPolledRefresh requests", and nothing changes for the client faster than the fastest
+rate granted. **What to do:** take the rate as how often a refresh can have something new; for what an item
+supports, ask for it with a shorter rate.
 
 ### A full shared buffer does not discard the oldest values
 
 `MaxTotalBufferedSamples` (1,000,000) bounds the buffered changes of all items together. While it is used up,
 an item that changes keeps only its latest changed value: its own older values are discarded, and those of
 other items stay, even if they are older. In the example of §2.5.4 (p.18), where one buffer of six values
-serves all items, "The Server would flush (1), (2), and (4)", that is the oldest ones. The loss is reported
-with `DataBufferOverflow` and `S_DATAQUEUEOVERFLOW`. The limit of one item, `MaxBufferedSamplesPerItem`, does
-discard the oldest. **What to do:** refresh often enough, or raise the limit
-(see [server configuration](server-configuration.md)).
+serves all items, "The Server would flush (1), (2), and (4)", that is the oldest ones; the rule there is: "If
+the server determines that its maximum buffer capacity has been reached, then it will push out the older data,
+keeping the newest data in the buffer." Why: the limit bounds the memory of all subscriptions together, which
+the specification does not provide for; an item that changes while it is used up gives up its own history, so
+that its changes keep being delivered and the latest value of every item is kept. The loss is reported with
+`DataBufferOverflow` and `S_DATAQUEUEOVERFLOW`. The limit of one item, `MaxBufferedSamplesPerItem`, does
+discard the oldest. **What to do:** refresh often enough, or raise the limit (see [server
+configuration](server-configuration.md)).
 
 ### A `ServerSubHandle` is not bound to a client
 
@@ -179,25 +196,31 @@ the handler who uses which handle.
 ### A ping rate above the maximum is shortened
 
 A `SubscriptionPingRate` longer than `MaxSubscriptionPingRate` (24 h) is shortened to it, and the reply does
-not say so. The subscription can then be removed earlier than the client expects, while §2.5 (p.14) lets a
-server end it only "after the period specified by SubscriptionPingRate has elapsed since the last response".
-(p.57 also lets a server check for the client "at a rate faster than the SubscriptionPingRate based on its own
-implementation, and resource constraints".)
-**What to do:** refresh at least once within the maximum, or raise it.
+not say so. The subscription can then be removed earlier than the client expects. §2.5 (p.14) lets a server end
+it only "after the period specified by SubscriptionPingRate has elapsed since the last response"; p.57 says
+that the server "may reevaluate the existence of the client at a rate faster than the SubscriptionPingRate
+based on its own implementation, and resource constraints", and the server relies on that
+([OQ-38](specification/open-questions.md#oq-38-may-a-server-shorten-a-subscriptionpingrate)). Why: the client
+chooses the rate, and until the time has passed a client that is gone for good holds its share of
+`MaxConcurrentSubscriptions` and has its items polled. **What to do:** refresh at least once within the
+maximum, or raise it.
 
 ### The server state in a reply can be up to `StatusCacheTTL` old
 
 For operations other than `GetStatus` the server uses the result of one `GetStatus` of the backend for
 `StatusCacheTTL` (250 ms). `ServerState` in such a reply, and whether the operation is refused because of the
-state, can be that old, while §3.1.8 (ReplyBase, p.36) says that `ServerState` communicates the current
-state. **What to do:** set a negative
-`StatusCacheTTL` where this matters; every request then calls `GetStatus`.
+state, can be that old, while §3.1.8 (ReplyBase, p.36) says that `ServerState` communicates the current state.
+Why: without the cache every request costs one more `GetStatus` call of the backend, which doubles the load on
+a device and adds its latency to the request. **What to do:** set a negative `StatusCacheTTL` where this
+matters; every request then calls `GetStatus`.
 
 ### A property name without a namespace is taken for a standard one
 
 In `PropertyNames`, `accessRights` without a namespace is read as the standard property of that name, although
-"QNames are equal only if the name and the namespace are equal" (§2.7.1, p.24). Clients send such names.
-**What to do:** name a vendor's property with its namespace.
+"QNames are equal only if the name and the namespace are equal" (§2.7.1, p.24). Why: no vendor may use such a
+name (§3.1.10, p.39), and toolkits that put a prefix on every element send it without one, as the
+`PropertyNames` of the specification's own example do (p.77). **What to do:** name a vendor's property with
+its namespace.
 
 ### Error texts are English unless the application translates them
 
@@ -208,10 +231,11 @@ value of the RevisedLocaleID". **What to do:** set `Config.ErrorText`.
 
 ### An item is not always told its sampling rate
 
-With `ReturnValuesOnReply="false"` an item without a result code is not listed in the `SubscribeResponse`. If
-neither it nor the list asked for a rate, or it asked for 0, the reply does not say which rate it got: the
-list's `RevisedSamplingRate` is the shortest of all items. **What to do:** ask for a rate, or subscribe with
-`ReturnValuesOnReply="true"`.
+With `ReturnValuesOnReply="false"` an item without a result code is not listed in the `SubscribeResponse`,
+because §3.5.2 (p.60) says: "If ReturnValuesOnReply is “false” and no errors are found, RItemList will be
+empty." If neither it nor the list asked for a rate, or it asked for 0, the reply does not say which rate it
+got: the list's `RevisedSamplingRate` is the shortest of all items. **What to do:** ask for a rate, or
+subscribe with `ReturnValuesOnReply="true"`.
 
 ## Values and types
 
@@ -321,13 +345,14 @@ request with `charset=utf-8` and `encoding="ISO-8859-1"` passes while it is ASCI
 | Encoding | Names, compared without regard to case |
 | --- | --- |
 | UTF-8 | `utf-8`, `utf8`, `csUTF8` |
-| US-ASCII | `us-ascii`, `ascii`, `ANSI_X3.4-1968`, `ANSI_X3.4-1986`, `ISO_646.irv:1991`, `ISO646-US`, `iso-ir-6`, `us`, `IBM367`, `cp367`, `csASCII` |
-| ISO-8859-1 | `ISO-8859-1`, `ISO_8859-1`, `ISO_8859-1:1987`, `latin1`, `l1`, `iso-ir-100`, `IBM819`, `CP819`, `csISOLatin1` |
+| US-ASCII | `us-ascii`, `ascii`, `ANSI_X3.4-1968`, `ANSI_X3.4-1986`, `ISO_646.irv:1991` †, `ISO646-US`, `iso-ir-6`, `us`, `IBM367`, `cp367`, `csASCII` |
+| ISO-8859-1 | `ISO-8859-1`, `ISO_8859-1`, `ISO_8859-1:1987` †, `latin1`, `l1`, `iso-ir-100`, `IBM819`, `CP819`, `csISOLatin1` |
 | Windows-1252 | `windows-1252`, `cp1252`, `csWindows1252` |
 | UTF-16 | `UTF-16`, `csUTF16`; with the byte order: `UTF-16BE`, `csUTF16BE`, `UTF-16LE`, `csUTF16LE` |
 
-`ISO_646.irv:1991` and `ISO_8859-1:1987` work as `charset` only: an XML declaration cannot carry them, since
-the grammar of XML 1.0 has no `:` in an encoding name, and such a declaration is refused.
+`ISO_646.irv:1991` and `ISO_8859-1:1987`, marked † in the table, work as `charset` only: an XML declaration
+cannot carry them, since the grammar of XML 1.0 has no `:` in an encoding name, and such a declaration is
+refused.
 
 Any other name is refused, also a near one such as `iso88591` or `utf_8`, and so is an empty `charset`. A
 UTF-16 name needs a request that is UTF-16 by its first bytes.
