@@ -339,7 +339,7 @@ func FuzzCharset(f *testing.F) {
 // doubt: ASCII, and no quoted string with a quote or a backslash in it.
 var (
 	plainContentType = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+.-]+/[A-Za-z0-9+.-]+` +
-		`(?:[ \t]*;[ \t]*[A-Za-z0-9*._-]+=(?:"[ !#-\[\]-~]*"|[!#-\x27*-:<-\[\]-~]+))*[ \t]*;?[ \t]*$`)
+		`(?:[ \t]*;(?:[ \t]*[A-Za-z0-9*._-]+=(?:"[ !#-\[\]-~]*"|[!#-\x27*-:<-\[\]-~]+))?)*[ \t]*$`)
 	plainParameter = regexp.MustCompile(`;[ \t]*([A-Za-z0-9*._-]+)=(?:"([^"]*)"|([^ \t;"]+))`)
 )
 
