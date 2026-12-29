@@ -44,8 +44,9 @@ No refused request reaches the backend.
 ## Consequences
 - A request is answered in the SOAP version of its envelope ([ADR-014](014-namespace-processing.md)). The
   exceptions are `VersionMismatch`, which follows the `Content-Type`, and the refusals given before the envelope
-  is read (a lack of capacity, a body that is too large, a `Content-Type` or an encoding that is refused),
-  which go by the namespace found as ASCII text in the first bytes, and otherwise by the `Content-Type`.
+  is processed, which go by the namespace of the root element if it can be made out, and otherwise by the
+  `Content-Type`; a lack of a request slot goes by the `Content-Type` alone
+  ([the rule](../../limitations.md#the-encoding-of-a-request)).
 - The tests of the tested clients pass with the namespace rules.
 - The form of the `VersionMismatch` fault departs from the letter of SOAP 1.1 §4.1.2, and the missing
   `Upgrade` block from a recommendation of SOAP 1.2 Part 1 §5.4.7

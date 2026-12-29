@@ -36,7 +36,7 @@ bytes that are not legal in a document's encoding a fatal error.
   is in UTF-8 and ISO-8859-1. A byte-order mark is part of that: with a UTF-8 byte-order mark,
   `encoding="ISO-8859-1"` is refused also for ASCII text.
 - Spellings outside the table are refused, although a lenient reader could guess them.
-- An empty parameter in a `Content-Type` that names a `charset` is refused, although HTTP allows it.
+- Empty parameters in a `Content-Type` are passed over, as HTTP allows them.
 - [ADR-022](022-envelope-and-markup.md) says what a request is once it is text. The full rule, with the table of
   names, is in [limitations](../../limitations.md#the-encoding-of-a-request).
 - Tests: `TestEncodingRule`, `TestEncodingRule_Bounds`, `TestContentType_Statuses`,

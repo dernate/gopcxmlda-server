@@ -98,7 +98,7 @@ server/                  handler.go (request path, faults), server.go (Server), 
                          itemvalue.go replyvalues.go coerce.go opcontext.go (locale) deadline.go
                          limits.go budget.go errors.go texts.go origin.go health.go requiresfault.go
                          repeatedlog.go capture_on.go capture_off.go
-internal/wire/           one file per operation, dispatch.go doc.go namespace.go charset.go contenttype.go,
+internal/wire/           one file per operation, dispatch.go doc.go namespace.go charset.go contenttype.go root.go,
                          valuecodec.go derivedtype.go literals.go rawvalue.go qualitycodec.go,
                          itemvalue.go itemparams.go itemproperty.go requestoptions.go replybase.go
                          opcerrors.go clienttext.go
