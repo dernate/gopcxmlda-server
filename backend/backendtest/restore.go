@@ -94,24 +94,31 @@ func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.Writ
 			s, readable := readOne(f, ref)
 			onItsWay = readable && value(s)
 		}
-		// Written back whether the item looks changed or not, with the time it
-		// had. A backend that cannot write a timestamp refuses that as a whole.
+		// Written back whether the item looks changed or not: value and time
+		// first, then the quality, since a Write of a quality that is not good
+		// need not take the value. Each is judged by reading the item. What a
+		// Write with the time did not achieve is written again without it,
+		// except to an item that changes by itself, where that cannot be seen.
 		var stamp *time.Time
 		if !had.Timestamp.IsZero() {
 			stamp = &had.Timestamp
 		}
-		send := stamp
-		write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Timestamp: send})
+		write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Timestamp: stamp})
 		if refused != "" && stamp != nil {
+			// A backend that cannot write a timestamp refuses it as a whole.
 			write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
 		}
-		var restored bool
+		var restored, changes, said bool
+		changes = moves
 		if refused == "" {
 			restored = settles(value)
+			if !restored && !changes && now.Value.IsValid() {
+				changes = movesByItself(t, f, ref, now.Value, "that it was restored")
+				said = changes
+			}
 			// A backend may drop a Write that is stamped earlier than the item,
-			// and report success. Without the time, then.
-			if stamp != nil && !(restored && both(now)) {
-				send = nil
+			// and report success.
+			if !restored && !changes && stamp != nil {
 				write(backend.WriteRequestItem{Ref: ref, Value: had.Value})
 				if refused == "" {
 					restored = settles(value)
@@ -123,19 +130,33 @@ func restoreAfter(t *testing.T, f Fixture) (restore func(accepted []backend.Writ
 			now, readable = readOne(f, ref)
 			restored = readable && value(now)
 		}
-		if restored && !both(now) {
+		quality := func(s backend.ItemSample) bool { return s.Quality.QualityField() == had.Quality.QualityField() }
+		if (restored || changes) && !quality(now) {
+			taken := both
+			if changes {
+				taken = quality
+			}
+			timed := stamp != nil && now.Timestamp.Equal(*stamp)
 			// A backend that cannot write a quality refuses this as a whole.
-			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: send})
-			settles(both)
+			write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality, Timestamp: stamp})
+			if (refused != "" || !settles(taken)) && !changes && stamp != nil {
+				write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Quality: &had.Quality})
+				if (refused != "" || !settles(both)) && timed && !now.Timestamp.Equal(*stamp) {
+					// The quality is not to be had; the time was.
+					write(backend.WriteRequestItem{Ref: ref, Value: had.Value, Timestamp: stamp})
+					settles(value)
+				}
+			}
 		}
 		switch {
-		case restored && both(now) && !moves && stamp != nil && !now.Timestamp.Equal(*stamp):
-			t.Logf("NOTE: Fixture.WritableItem has its value and quality again, but not the timestamp %s: it has %s. "+
-				"The backend stamps writes itself, or cannot write a timestamp.",
-				stamp.Format(time.RFC3339Nano), now.Timestamp.Format(time.RFC3339Nano))
+		case restored && both(now) && !changes && stamp != nil && !now.Timestamp.Equal(*stamp):
+			t.Logf("NOTE: Fixture.WritableItem has its value and quality again, but not the timestamp %s: after being "+
+				"written back it has %s.", stamp.Format(time.RFC3339Nano), now.Timestamp.Format(time.RFC3339Nano))
 		case restored && both(now):
-		case moves:
-			t.Logf("NOTE: %+v changes by itself, so it could not be checked that it was restored", ref)
+		case changes:
+			if !said {
+				t.Logf("NOTE: %+v changes by itself, so it could not be checked that it was restored", ref)
+			}
 		case restored:
 			t.Logf("NOTE: Fixture.WritableItem has its value again, but the quality %q instead of %q",
 				now.Quality.QualityField(), had.Quality.QualityField())
