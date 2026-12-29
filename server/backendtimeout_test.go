@@ -294,6 +294,7 @@ func TestBackendTimeout_CancelsTheContextOfTheCall(t *testing.T) {
 			backend: func(c ctxBackend) backend.StatusProvider {
 				return localizedStatus{c, &atomic.Int64{}}
 			}},
+		"Subscribe's read":             {method: "Read", body: subscribeRequestBody("A", "h", true)},
 		"Read":                         {method: "Read", body: read},
 		"Write":                        {method: "Write", body: write},
 		"the read of what was written": {method: "Read", body: write},

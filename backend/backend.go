@@ -23,6 +23,17 @@
 // from then on: the slices, and what pointers in them point to, are for this
 // call only. The server neither reads their elements again nor changes them,
 // so the backend may keep them, and change them.
+//
+// # Contexts
+//
+// When the server stops waiting for a call — after server.Config.BackendTimeout
+// or PollTimeout, or because the request the call was made for ended — the
+// context of the call is done. A backend that honours it leaves nothing
+// behind; one that ignores it keeps the call running, and the limits there are
+// on such calls are those server.Config.BackendTimeout lists. The GetStatus
+// whose answer requests share is made for none of them: its context is done
+// after BackendTimeout, not when a request ends. A context handed to WatchItems
+// lives as long as the watch.
 package backend
 
 import (
