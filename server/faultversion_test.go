@@ -1,0 +1,125 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// TestFaultVersion_OneRule checks every kind of refusal against this rule:
+// "The fault is in the SOAP version of the request's Envelope if the root
+// element can be made out and is an Envelope the server would process — in the
+// SOAP 1.1 namespace, in the SOAP 1.2 namespace, or without a namespace (which
+// the server takes for SOAP 1.1). In every other case it is in the version of
+// the media type: application/soap+xml gives SOAP 1.2, anything else, or none,
+// SOAP 1.1." A request that is processed is answered in the version of its
+// Envelope.
+func TestFaultVersion_OneRule(t *testing.T) {
+	body := func(prefix string) string {
+		return "<" + prefix + `Body><GetStatus xmlns="` + xmlda.Namespace + `"/></` + prefix + "Body>"
+	}
+	envelope := func(ns string) string {
+		return `<e:Envelope xmlns:e="` + ns + `">` + body("e:") + "</e:Envelope>"
+	}
+	// own is the version the root element gives, "" if it gives none.
+	roots := []struct{ name, doc, own string }{
+		{"SOAP 1.1", envelope(soap.NS11), soap.NS11},
+		{"SOAP 1.2", envelope(soap.NS12), soap.NS12},
+		{"no namespace", "<Envelope>" + body("") + "</Envelope>", soap.NS11},
+		{"foreign namespace", envelope("urn:x"), ""},
+		{"foo", "<foo/>", ""},
+		{"none", "", ""},
+		{"unclosed", `<e:Envelope xmlns:e="` + soap.NS12 + `"><e:Body>`, soap.NS12},
+		{"unfinished tag", `<e:Envelope xmlns:e="` + soap.NS12 + `"`, ""},
+	}
+	prologs := map[string]string{
+		"none":        "",
+		"declaration": `<?xml version="1.0" encoding="utf-8"?>`,
+		"comment":     "<!-- " + soap.NS12 + " -->",
+		"DOCTYPE":     `<!DOCTYPE e [<!ENTITY a "]>"> <!-- ] > -->]>`,
+	}
+	const padding = "<!--                                                                                                    -->"
+	kinds := []struct {
+		name string
+		// parameters of the Content-Type, a declaration in place of the
+		// prolog's, and what follows the document.
+		parameters, declaration, after string
+		config                         Config
+		prepare                        func(*Handler)
+		// nothing of the request is read.
+		unread bool
+	}{
+		{name: "none"},
+		{name: "header unreadable", parameters: `; charset="utf-8`},
+		{name: "header extended", parameters: `; charset*=utf-8''utf-8`},
+		{name: "charset unknown", parameters: "; charset=koi8-r"},
+		{name: "declared encoding unknown", declaration: `<?xml version="1.0" encoding="koi8-r"?>`},
+		{name: "declaration malformed", declaration: `<?xml version="1.0" encoding=x?>`},
+		{name: "illegal bytes", after: "<!--\xff-->"},
+		{name: "not well-formed", after: "<"},
+		{name: "too large", after: padding + padding + padding, config: Config{MaxRequestBodyBytes: 250}},
+		// What the elements would take decoded is more than a request may
+		// hold without drawing on the budget, which is all taken.
+		{name: "no memory", after: strings.Repeat("<a/>", 1000), prepare: func(h *Handler) {
+			h.memory.take(h.memory.limit)
+		}},
+		{name: "no slot", config: Config{MaxConcurrentRequests: 1, MaxConcurrentPolledRefresh: -1}, unread: true,
+			prepare: func(h *Handler) { h.acquireRequestSlot() }},
+	}
+	for _, kind := range kinds {
+		t.Run(kind.name, func(t *testing.T) {
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, kind.config, nil)
+			if kind.prepare != nil {
+				kind.prepare(h)
+			}
+			for _, root := range roots {
+				for _, media := range []string{"text/xml", "application/soap+xml", "application/xml", ""} {
+					if media == "" && kind.parameters != "" {
+						continue // parameters need a media type
+					}
+					for prolog, before := range prologs {
+						if kind.declaration != "" {
+							if prolog == "declaration" {
+								continue
+							}
+							before = kind.declaration + before
+						}
+						want := root.own
+						if want == "" || kind.unread {
+							want = soap.NS11
+							if media == "application/soap+xml" {
+								want = soap.NS12
+							}
+						}
+						r := httptest.NewRequest("POST", "/", strings.NewReader(before+root.doc+kind.after))
+						if media != "" {
+							r.Header.Set("Content-Type", media+kind.parameters)
+						}
+						w := httptest.NewRecorder()
+						h.ServeHTTP(w, r)
+						reply := w.Body.String()
+						name := fmt.Sprintf("root %s, %q, prolog %s", root.name, media, prolog)
+						wantType := "text/xml; charset=utf-8"
+						if want == soap.NS12 {
+							wantType = "application/soap+xml; charset=utf-8"
+						}
+						got := w.Header().Get("Content-Type")
+						if got != wantType || !strings.Contains(reply, `="`+want+`"`) {
+							t.Errorf("%s: %d %s, want %s\n%.600s", name, w.Code, got, want, reply)
+						}
+						processed := kind.name == "none" && root.own != "" && root.name != "unclosed" && prolog != "DOCTYPE"
+						if processed != (w.Code == http.StatusOK) {
+							t.Errorf("%s: status %d\n%.600s", name, w.Code, reply)
+						}
+					}
+				}
+			}
+		})
+	}
+}

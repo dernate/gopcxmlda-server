@@ -572,9 +572,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w = fw
 
 	opName := "unknown"
-	// Until the root element has been read there is nothing to mirror, and
-	// SOAP 1.1 is what OPC XML-DA 1.0 is defined over.
-	version := soap.Version11
+	// The SOAP version of the reply. As long as the Envelope is not processed,
+	// faultVersion decides it, from what has been seen of the request.
+	version := apparentVersion(r, nil)
+	fw.unprocessed = &version
 	// Measured for EVERY request, including the ones rejected before an
 	// operation is even known — a latency series with the failures cut out
 	// hides exactly the requests an operator is looking for.
@@ -631,7 +632,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// opName is still "unknown" here by construction: admission
 		// control runs before the body is read, which is the point. The
 		// SOAP version is only known from the media type for that reason.
-		h.refuseBusy(w, apparentVersion(r, nil), opName, "", h.cfg.MaxConcurrentRequests)
+		h.refuseBusy(w, version, opName, "", h.cfg.MaxConcurrentRequests)
 		return
 	}
 	defer release()
@@ -654,14 +655,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(connWriter, r.Body, h.cfg.MaxRequestBodyBytes)
 	body, err := readAccounted(r.Body, r.ContentLength, mem)
+	// From here on the body can say, or what was read of it.
+	version = apparentVersion(r, body)
 	if errors.Is(err, errBudgetExhausted) || errors.Is(err, errBudgetTooSmall) {
-		h.refuseMemory(w, apparentVersion(r, body), opName, err, true)
+		h.refuseMemory(w, version, opName, err, true)
 		return
 	}
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			h.refuseTooLarge(w, apparentVersion(r, body))
+			h.refuseTooLarge(w, version)
 			return
 		}
 		h.metrics.IncParseError()
@@ -683,14 +686,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// What decoding takes is reserved at once, before it starts. The
 	// request keeps it to the end, as it does what was decoded.
 	if err := mem.reserve(decodeCost(body)); err != nil {
-		h.refuseMemory(w, apparentVersion(r, body), opName, err, true)
+		h.refuseMemory(w, version, opName, err, true)
 		return
 	}
 
 	charsets, err := wire.CharsetsOfContentType(r.Header.Values("Content-Type"))
 	if err != nil {
 		h.metrics.IncParseError()
-		writeFault(w, apparentVersion(r, body), h.unreadableFault(opName, "malformed request: ", err))
+		writeFault(w, version, h.unreadableFault(opName, "malformed request: ", err))
 		return
 	}
 
@@ -706,13 +709,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var refused *wire.DocumentError
 		if errors.As(err, &refused) {
-			// Known as soon as the root element was read, whatever is wrong
-			// behind it.
-			version = soap.VersionOf(refused.EnvelopeNamespace)
-			if !refused.RootRead() {
-				// Nothing of the document can say, as with a request that is
-				// refused before it is read.
-				version = apparentVersion(r, body)
+			// If the scan of the document got to the root element, it knows
+			// its name better than a look at the head of the body.
+			if refused.RootLocal != "" {
+				version = faultVersion(r, xml.Name{Space: refused.EnvelopeNamespace, Local: refused.RootLocal})
 			}
 			fw.refused = refused
 		}
@@ -740,7 +740,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var tooLarge *wire.DocumentTooLargeError
 		if errors.As(err, &tooLarge) {
-			h.refuseTooLarge(w, apparentVersion(r, body))
+			h.refuseTooLarge(w, version)
 			return
 		}
 		// Bucket 1: not well-formed XML/SOAP at all.
@@ -753,12 +753,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// error code it was waiting for.
 	version = soapVersion(doc)
 	fw.doc = doc
+	// A document that is no Envelope of a version the server speaks can get to
+	// the decoding of an operation, which refuses it. Its faults are answered
+	// by the same rule as those given here.
+	root := xml.Name{Space: doc.EnvelopeNamespace()}
+	if doc.IsEnvelope() {
+		root.Local = "Envelope"
+	}
+	if _, ok := envelopeVersion(root); ok {
+		fw.unprocessed = nil
+	} else {
+		refusal := faultVersion(r, root)
+		fw.unprocessed = &refusal
+	}
 	// An Envelope of another version of SOAP is not to be processed (SOAP 1.1
 	// §4.1.2). One without a namespace is taken for SOAP 1.1: there are
 	// clients that send it.
 	if ns := doc.EnvelopeNamespace(); ns != "" && ns != soap.NS11 && ns != soap.NS12 && doc.IsEnvelope() {
 		h.metrics.IncParseError()
-		writeFault(w, apparentVersion(r, nil), versionMismatchFault())
+		writeFault(w, version, versionMismatchFault())
 		return
 	}
 	h.logDoubtfulCharset(doc)
@@ -1038,23 +1051,39 @@ func acceptableContentType(ct string) bool {
 	}
 }
 
-// apparentVersion tells the SOAP version of a request that is refused
-// without being parsed. body is what was read of it. The namespace of its
-// root element decides, if wire.RootNamespace finds that of an Envelope of
-// SOAP; failing that, the media type, which clients are known to get wrong
-// (gopcxmlda 1.1 sends a SOAP 1.1 envelope as application/soap+xml).
-func apparentVersion(r *http.Request, body []byte) soap.Version {
-	switch namespace, _ := wire.RootNamespace(body); namespace {
-	case soap.NS11:
-		return soap.Version11
-	case soap.NS12:
-		return soap.Version12
+// faultVersion is the one rule for the SOAP version of a fault that answers a
+// request whose Envelope is not processed. root is the name of its root
+// element, the zero Name if none can be made out. The fault is in the version
+// of the request's Envelope if the root element is an Envelope the server would
+// process: in the namespace of SOAP 1.1 or 1.2, or in none, which is taken for
+// SOAP 1.1. Else it is in that of the media type, which alone is not to be
+// trusted: clients are known to get it wrong (gopcxmlda 1.1 sends a SOAP 1.1
+// envelope as application/soap+xml).
+func faultVersion(r *http.Request, root xml.Name) soap.Version {
+	if version, ok := envelopeVersion(root); ok {
+		return version
 	}
 	mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 	if strings.EqualFold(strings.TrimSpace(mediaType), "application/soap+xml") {
 		return soap.Version12
 	}
 	return soap.Version11
+}
+
+// envelopeVersion returns the SOAP version of an Envelope the server would
+// process; ok is false for any other root element.
+func envelopeVersion(root xml.Name) (version soap.Version, ok bool) {
+	if root.Local != "Envelope" || root.Space != "" && root.Space != soap.NS11 && root.Space != soap.NS12 {
+		return soap.Version11, false
+	}
+	return soap.VersionOf(root.Space), true
+}
+
+// apparentVersion is faultVersion for a request that has not been parsed. body
+// is what was read of it.
+func apparentVersion(r *http.Request, body []byte) soap.Version {
+	root, _ := wire.RootName(body)
+	return faultVersion(r, root)
 }
 
 // soapVersion reports the SOAP version a decoded request was written in,
@@ -1270,6 +1299,16 @@ func sendAllButLast(ctx context.Context, w http.ResponseWriter, version soap.Ver
 // that may be gone: more than the round trip on most networks.
 const resetWait = 250 * time.Millisecond
 
+// answeredIn is the SOAP version of a fault written to w, which the caller
+// takes to be version: that of faultVersion if the request's Envelope is not
+// processed.
+func answeredIn(w http.ResponseWriter, version soap.Version) soap.Version {
+	if fw, ok := w.(*faultWriter); ok && fw.unprocessed != nil {
+		return *fw.unprocessed
+	}
+	return version
+}
+
 // writeFault encodes f as a SOAP Fault response body. The w of ServeHTTP
 // replaces the text with the localized one; see faultWriter.
 //
@@ -1281,6 +1320,7 @@ const resetWait = 250 * time.Millisecond
 // does it: WriteHeader cannot be taken back, so an encode failure partway
 // through must not reach the client as a truncated fault body.
 func writeFault(w http.ResponseWriter, version soap.Version, f *soap.Fault) {
+	version = answeredIn(w, version)
 	if fw, ok := w.(*faultWriter); ok {
 		f = fw.localize(f)
 	}

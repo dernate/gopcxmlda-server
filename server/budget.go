@@ -404,6 +404,7 @@ func (h *Handler) refuseBusy(w http.ResponseWriter, version soap.Version, opName
 // it would run without a slot, however many requests are refused.
 func (h *Handler) refuseOverload(w http.ResponseWriter, version soap.Version, opName, cause, text string) {
 	h.metrics.IncRequestError(opName, cause)
+	version = answeredIn(w, version) // w is passed by below
 	if dw := deadlineWriterOf(w); dw != nil {
 		w = dw
 	}
