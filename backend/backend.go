@@ -520,7 +520,7 @@ type WatchRequest struct {
 // is dropped, and the client does not get it, so that it does not replace the
 // newer value (§2.5.4, p.18). If the item has an E_ condition at that time, an
 // older event that reports no failure ends it instead, and the client gets the
-// value last read. All this is so until an event with the timestamp of the read
+// value it last had. All this is so until an event with the timestamp of the read
 // or a later one arrives, after which the order of the events is not looked at
 // until the next read; an event with no timestamp is never dropped. The server
 // reads the item again a sampling period after a drop, so with a clock that
@@ -638,7 +638,11 @@ type ChangeNotifier interface {
 // E_TIMEDOUT instead. If the Read after a Write with ReturnValuesOnReply fails,
 // the Write has succeeded and the reply lacks the values; if the GetProperties
 // for the engineering unit ranges of a Deadband fails, the Deadband is ignored.
-// An error of WatchItems or ReviseSamplingRates does not reach the client.
+// If the Read of watched items, which the server makes after WatchItems and
+// after a dropped event, fails, the items keep what they have. If GetStatus
+// fails at the end of a SubscriptionPolledRefresh that was held, the reply is a
+// normal one with the server state of the time the request arrived. An error of
+// WatchItems or ReviseSamplingRates does not reach the client.
 //
 // The specification names these codes for the faults of the operations,
 // besides E_FAIL and E_OUTOFMEMORY, which fit all of them. E_SERVERSTATE and

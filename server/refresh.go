@@ -409,7 +409,8 @@ func (h *Handler) stateNow(ctx context.Context, atReceipt xmlda.ServerState) xml
 // ceiling, and one that asks for more faults on every single poll and never
 // receives its subscription's data at all. Clamping gives it a shorter hold and
 // a valid reply; the request's own context deadline (MaxPolledRefreshWait +
-// polledRefreshGrace) then cannot be raced, because the clamped hold is by construction inside it.
+// polledRefreshGrace) then cannot be raced, because the clamped hold is by
+// construction inside it.
 // Config.StrictHoldTime restores the rejecting behavior.
 func (h *Handler) resolveHoldTime(holdTime *time.Time, now time.Time) (*time.Time, xmlda.ErrorCode, bool) {
 	if holdTime == nil {

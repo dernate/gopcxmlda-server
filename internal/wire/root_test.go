@@ -18,6 +18,7 @@ func TestRootName_WhichDeclarationCounts(t *testing.T) {
 		`<Envelope xmlns:y="` + b + `">`:                              "",
 		`<x:Envelope xmlns="` + a + `">`:                              "x", // not declared
 		`<!DOCTYPE e [<!ENTITY q "]>">]><Envelope xmlns="` + a + `">`: a,
+		`<!doctype e><!ELEMENT a ANY><Envelope xmlns="` + a + `">`:    a,
 	} {
 		name, found := RootName([]byte(doc))
 		if want := (xml.Name{Space: want, Local: "Envelope"}); !found || name != want {
