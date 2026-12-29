@@ -143,6 +143,14 @@ func TestContentType_Statuses(t *testing.T) {
 		"application/octet-stream; charset=utf-8": no, "text/plain; charset=iso-8859-1": no,
 		"text/plain; " + strings.Repeat("a=b; ", 1000): no,
 	} {
+		if want == refused {
+			// Every refusal: the SOAP version of the request, a text that
+			// says why, no call of the backend.
+			for _, ns := range []string{soap.NS11, soap.NS12} {
+				checkRefused(t, ns, contentType, "malformed request: ")
+			}
+			continue
+		}
 		status, reply, _ := postWritten(t, utf8Request(soap.NS11, "", "", "v", ""), contentType)
 		if status != want {
 			t.Errorf("%q: status %d, want %d\n%s", contentType, status, want, reply)

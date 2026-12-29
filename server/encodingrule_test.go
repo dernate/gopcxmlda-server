@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 )
 
@@ -68,6 +70,10 @@ func TestEncodingRule(t *testing.T) {
 		"unknown declaration":                {declared: "koi8-r", value: "a", refused: unknown},
 		"unknown charset beside a known one": {charset: "shift_jis", declared: "UTF-8", value: "a", refused: unknown},
 		"charset UTF-16 of a UTF-8 document": {charset: "utf-16", value: "a", refused: not16},
+		// Every one of several charsets counts, wherever it stands.
+		"a second charset that differs": {charset: "utf-8; charset=iso-8859-1", value: ue, refused: differ},
+		"a first charset that differs":  {charset: "iso-8859-1; charset=utf-8", value: ue, refused: differ},
+		"a second charset unknown":      {charset: "utf-8; charset=koi8-r", value: "a", refused: unknown},
 
 		"UTF-16LE":                {encode: le, value: "ü€", want: "ü€"},
 		"UTF-16BE":                {encode: be, value: "ü€", want: "ü€"},
@@ -121,14 +127,25 @@ func TestContentType_HeaderLines(t *testing.T) {
 		"an empty first":   {[]string{"", "text/xml"}, http.StatusInternalServerError},
 		"415 as before":    {[]string{"text/plain", "text/xml"}, http.StatusUnsupportedMediaType},
 	} {
-		be, _, _ := newMinimalBackend()
-		h := newTestHandler(t, be, Config{}, nil)
-		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(utf8Request(soap.NS11, "", "", "v", "")))
-		r.Header["Content-Type"] = c.lines
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != c.want {
-			t.Errorf("%s: status %d, want %d\n%s", name, w.Code, c.want, w.Body)
+		for ns, code := range map[string]string{soap.NS11: ":Client<", soap.NS12: ":Sender<"} {
+			calls := 0
+			h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader(),
+				Writer: funcWriter(func(_ context.Context, items []backend.WriteRequestItem) (writeResults, error) {
+					calls++
+					return make(writeResults, len(items)), nil
+				})}, Config{}, nil)
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(utf8Request(ns, "", "", "v", "")))
+			r.Header["Content-Type"] = c.lines
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			reply := w.Body.String()
+			if w.Code != c.want {
+				t.Errorf("%s: status %d, want %d\n%s", name, w.Code, c.want, reply)
+			}
+			if c.want == http.StatusInternalServerError && (calls != 0 || !strings.Contains(reply, ns) ||
+				!strings.Contains(reply, code) || !strings.Contains(reply, "malformed request: ")) {
+				t.Errorf("%s: %d calls of the backend; want none and a fault of the sender in %s\n%s", name, calls, ns, reply)
+			}
 		}
 	}
 }

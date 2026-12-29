@@ -246,8 +246,39 @@ func FuzzCharset(f *testing.F) {
 	// A quoted value that ends in a backslash.
 	f.Add([]byte("<a/>"), `text/xml; a=b:c; x="\`)
 	f.Add([]byte("<a/>"), `text/xml; charset="l1\`)
+	// Several charsets that are not the same text; a byte-order mark and
+	// UTF-16 with a declaration that says something else; a name of one byte
+	// order; the extended forms of a charset.
+	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"utf-8; charset=iso-8859-1")
+	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"iso-8859-1; charset=utf-8")
+	f.Add([]byte("\xef\xbb\xbf"+`<?xml version="1.0" encoding="ISO-8859-1"?><a>`+"\xc3\xbc</a>"), "")
+	for _, order := range []binary.AppendByteOrder{binary.LittleEndian, binary.BigEndian} {
+		for _, doc := range []string{`<?xml version="1.0" encoding="UTF-8"?><a/>`, `<?xml version="1.0" encoding="UTF-16BE"?><a/>`} {
+			var wide []byte
+			for _, u := range utf16Units("\ufeff" + doc) {
+				wide = order.AppendUint16(wide, u)
+			}
+			f.Add(wide, "")
+			f.Add(wide, xml+"UTF-16BE")
+		}
+	}
+	for _, p := range []string{
+		"charset*=utf-8''utf-8", "charset=iso-8859-1; charset*=utf-8''utf-8", "charset=iso-8859-1; charset*0=utf-8",
+		"a=b:c; charset*=utf-8''utf-8", `action="urn:charset*"`,
+	} {
+		f.Add([]byte("<a>\xc3\xbc</a>"), "text/xml; "+p)
+	}
 	f.Fuzz(func(t *testing.T, raw []byte, contentType string) {
 		charsets, err := CharsetsOfContentType([]string{contentType})
+		named, extended, certain := readPlainContentType(contentType)
+		switch {
+		case !certain:
+			named = charsets
+		case extended && err == nil:
+			t.Fatalf("accepted with an extended form of charset: %q", contentType)
+		case !extended && err != nil && len(contentType) <= MaxContentTypeLen:
+			t.Fatalf("%q has nothing that cannot be read, but: %v", contentType, err)
+		}
 		if err != nil {
 			return
 		}
@@ -265,7 +296,7 @@ func FuzzCharset(f *testing.F) {
 		if !utf8.Valid(d.raw) {
 			t.Fatalf("accepted, but not UTF-8: %q", d.raw)
 		}
-		checkExact(t, raw, charsets, d.raw)
+		checkExact(t, raw, named, d.raw)
 		if length, label, err := readXMLDeclaration(d.raw); err == nil && (length > 0 || label != "") {
 			t.Fatalf("an XML declaration is left: %q", d.raw)
 		}
@@ -302,6 +333,35 @@ func FuzzCharset(f *testing.F) {
 			t.Fatalf("in UTF-16 the document is %q, was %q", w.raw, d.raw)
 		}
 	})
+}
+
+// plainContentType and plainParameter are the headers that can be read without
+// doubt: ASCII, and no quoted string with a quote or a backslash in it.
+var (
+	plainContentType = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+.-]+/[A-Za-z0-9+.-]+` +
+		`(?:[ \t]*;[ \t]*[A-Za-z0-9*._-]+=(?:"[ !#-\[\]-~]*"|[!#-\x27*-:<-\[\]-~]+))*[ \t]*;?[ \t]*$`)
+	plainParameter = regexp.MustCompile(`;[ \t]*([A-Za-z0-9*._-]+)=(?:"([^"]*)"|([^ \t;"]+))`)
+)
+
+// readPlainContentType is the oracle for CharsetsOfContentType, written
+// without it: the values of the parameters named charset, and whether one has
+// an extended form of that name. certain is false for a header that is not
+// plain.
+func readPlainContentType(ct string) (charsets []string, extended, certain bool) {
+	if !plainContentType.MatchString(ct) {
+		return nil, false, false
+	}
+	// Matching one parameter after the other, a ";" inside a quoted value is
+	// part of that value.
+	for _, m := range plainParameter.FindAllStringSubmatch(ct, -1) {
+		switch name := strings.ToLower(m[1]); {
+		case name == "charset":
+			charsets = append(charsets, m[2]+m[3])
+		case strings.HasPrefix(name, "charset*"):
+			extended = true
+		}
+	}
+	return charsets, extended, true
 }
 
 func utf16Units(s string) []uint16 {
