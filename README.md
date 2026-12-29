@@ -112,8 +112,8 @@ The tests against real clients are in modules of their own, and the schema check
 ## The specification
 
 [`docs/OPCDataAccessXMLSpecification.pdf`](docs/OPCDataAccessXMLSpecification.pdf) is the OPC XML-DA 1.0
-specification of the [OPC Foundation](https://opcfoundation.org/), copyright OPC Foundation. It is an
-unchanged copy, kept as the reference this implementation follows. It is not covered by the licence of this
+specification of the [OPC Foundation](https://opcfoundation.org/), copyright OPC Foundation. It is kept
+as the reference this implementation follows. It is not covered by the licence of this
 repository. The origin and terms of the schema files are described in
 [`testdata/schema`](testdata/schema/README.md).
 

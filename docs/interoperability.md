@@ -2,11 +2,15 @@
 
 What the server is tested against, what each of those clients does differently, and how to run the tests.
 
-The server follows the specification and does not bend to a client's defect, with these exceptions: it
-accepts a few literal spellings that client libraries write (see
-[limitations](limitations.md#some-literals-that-xml-schema-does-not-have-are-accepted)), it takes the type of
-a written value from `ValueTypeQualifier` if `xsi:type` is missing, which pyopcxmlda needs, and it sends every
-fault with status 500 because of [.NET](#microsoft-net). Page numbers refer to the
+The server follows the specification and seldom bends to a client's defect. Among the exceptions: it accepts
+a few literal spellings that client libraries write
+([limitations](limitations.md#some-literals-that-xml-schema-does-not-have-are-accepted)), property names
+without a namespace ([limitations](limitations.md#a-property-name-without-a-namespace-is-taken-for-a-standard-one)),
+an unquoted `action=urn:a` in the `Content-Type` ([limitations](limitations.md#the-encoding-of-a-request)) and a
+`Write` or `Subscribe` without `ReturnValuesOnReply`
+([limitations](limitations.md#a-missing-returnvaluesonreply-is-accepted)); it takes the type of a written value
+from `ValueTypeQualifier` if `xsi:type` is missing, which pyopcxmlda needs; and it sends every fault with
+status 500 because of [.NET](#microsoft-net). Page numbers refer to the
 [specification](OPCDataAccessXMLSpecification.pdf).
 
 ## Tested clients
@@ -81,9 +85,9 @@ and `INF`.
 
 ## Microsoft .NET
 
-In a one-off probe with Microsoft's .NET SOAP stack, a fault with HTTP status 400 reached the application
-only as "(400) Bad Request". This is why every fault has status 500, see
-[limitations](limitations.md#every-soap-fault-has-http-status-500). This is not part of the test suites.
+Every fault has status 500 because of Microsoft's .NET SOAP stack, see
+[limitations](limitations.md#every-soap-fault-has-http-status-500). The observation behind this is recorded in
+[ADR-016](architecture/decisions/016-fault-http-status.md); it is not part of the test suites.
 
 ## Things to know when writing a client
 
@@ -118,8 +122,7 @@ The tests with containers need Docker; a rootless daemon is enough:
 cd test/dockerintegration && DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock go test -timeout 70m ./...
 ```
 
-The first run builds the Haskell client with all its dependencies, which takes about a quarter of an hour on
-14 cores. `DOCKERINTEGRATION_CLIENTS=pyopcxmlda,zeep` runs only those clients. The suite also has a soak
+The first run builds the Haskell client with all its dependencies, which takes a while. `DOCKERINTEGRATION_CLIENTS=pyopcxmlda,zeep` runs only those clients. The suite also has a soak
 test of 30 seconds (`DOCKERINTEGRATION_SOAK` changes that; `-short` skips it).
 
 Every reply that the tests of the library and of `test/clientintegration` produce is validated against the

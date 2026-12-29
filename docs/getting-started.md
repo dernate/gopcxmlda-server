@@ -71,6 +71,8 @@ func main() {
 }
 ```
 
+Save it as `main.go` in a module that requires the library, and start it with `go run .`.
+
 The program listens on port 8080 of all interfaces, over plain HTTP and without authentication. Before a
 server with real data is reachable by others, see [server configuration](server-configuration.md).
 
@@ -169,6 +171,21 @@ curl -s http://localhost:8080/ -H 'Content-Type: text/xml' --data-binary @- <<'E
 <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
   <soap:Body>
     <Browse xmlns="http://opcfoundation.org/webservices/XMLDA/1.0/"/>
+  </soap:Body>
+</soap:Envelope>
+EOF
+```
+
+Ask for the properties of an item:
+
+```sh
+curl -s http://localhost:8080/ -H 'Content-Type: text/xml' --data-binary @- <<'EOF'
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <GetProperties xmlns="http://opcfoundation.org/webservices/XMLDA/1.0/" ReturnAllProperties="true"
+        ReturnPropertyValues="true">
+      <ItemIDs ItemName="Demo/Temperature"/>
+    </GetProperties>
   </soap:Body>
 </soap:Envelope>
 EOF

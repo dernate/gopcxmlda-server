@@ -66,8 +66,8 @@ knows the request to be at fault, for example when it exceeds a limit.
 
 ### Other refusals
 
-Not every refusal is a SOAP fault: a request from another web origin or for an unlisted host gets 403, and a
-request body that does not arrive in time 408.
+Not every refusal is a SOAP fault: a request from another web origin or for an unlisted host gets 403, a
+request body that cannot be received 400, and one that does not arrive in time 408.
 
 The text of `E_NOSUBSCRIPTION` is the one of §3.1.9, also in a reply where only some of the handles are
 invalid; `InvalidServerSubHandles` says which.

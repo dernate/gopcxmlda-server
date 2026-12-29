@@ -30,16 +30,17 @@ value does: "off" switches the limit off, "refused" means that `New` and `NewSer
 | `MaxIdentifierLength` | 1024 bytes | off | Each string of a client that is kept, passed to the backend or repeated in the reply: item path and name, handles, locale, `ReqType`, property and type names, namespace URIs. It protects against small requests with huge replies. Too long for one item: that item fails; for the request: fault. Values, continuation points and the `Browse` filters are bounded only by the body size |
 | `MaxElementDepth` | 64 | off | Nesting of elements in a request, checked before decoding, because deep nesting is expensive to decode |
 | `MaxResponseBytes` | 32 MiB | off, only if `MaxBufferedBytes` is negative too | The encoded reply. Larger: fault `E_OUTOFMEMORY`, except as described below |
-| `MaxBufferedBytes` | 256 MiB, or more if one request at both limits above takes more | off | Memory of all requests in flight for their bodies and replies. The first 128 KiB of each request are not counted. A value too small for one request is refused |
+| `MaxBufferedBytes` | 256 MiB, or more if one request at both limits above takes more | off | Memory of all requests in flight for their bodies and replies. The first 128 KiB of each request are not counted. A value too small for one request is refused. Used up: fault `E_OUTOFMEMORY` |
 | `MaxBrowseElements` | 5000 | off | Elements of one `Browse` reply; more are reported with `MoreElements`. Smaller pages for a request naming more than 17 properties |
 
 A `Write` whose results would not fit is refused before anything is written; if only the values to be
-returned do not fit, it is carried out and answered without them. A refresh that is too large leaves out the
+returned do not fit, it is carried out and answered without them, and its items then have quality `bad`
+([limitations](limitations.md#e_outofmemory-also-for-one-item-and-for-overload)). A refresh that is too large leaves out the
 oldest changes and sets `DataBufferOverflow`; what still does not fit comes with the next refresh, and a
 single value larger than a reply is replaced by `E_OUTOFMEMORY` for its item, once.
 
-`MaxBufferedBytes` does not count the backend's own values, subscriptions or connection buffers, and the Go
-heap grows to about twice what is in use unless `GOMEMLIMIT` is set. A client that reads slowly holds its
+`MaxBufferedBytes` does not count the backend's own values, subscriptions or connection buffers. With the
+default `GOGC=100` the Go heap grows to about twice what is in use; `GOMEMLIMIT` sets a soft limit for it. A client that reads slowly holds its
 reply for long (see `ResponseWriteTimeout`); where clients are not trusted to read swiftly, lower
 `MaxResponseBytes`.
 
@@ -273,7 +274,7 @@ a warning. They are limited by kind, so that port scans do not fill the log:
 | `TLS handshake, callback` | an error of `GetCertificate`, `GetConfigForClient` or `VerifyConnection`, or an unknown reason |
 | `TLS handshake, other` | any other `tls:` error |
 
-The kind decides the limit; it is not a field of the entry. If no client gets in, look for the certificate,
+The kind decides the limit. It is a field only of the later entry with the count. If no client gets in, look for the certificate,
 configuration and callback reasons.
 
 `ReadHeaderTimeout` bounds the handshake, so a handshake that stalls is ended after it.
