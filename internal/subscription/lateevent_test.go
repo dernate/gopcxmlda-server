@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -74,8 +75,19 @@ func TestPush_DroppedEventIsLogged(t *testing.T) {
 	if got := log.logged(); len(got) != 1 || !strings.HasSuffix(got[0], want) {
 		t.Fatalf("logged %q, want one line ending in %q", got, want)
 	}
-	if got := refreshAsTable(t, m, h, false); got != "" {
-		t.Errorf("got %q: a dropped event is not to reach the client", got)
+	res, err := m.PolledRefresh(context.Background(), RefreshRequest{Handles: []Handle{h}})
+	if err != nil {
+		t.Fatalf("PolledRefresh: %v", err)
+	}
+	for _, sub := range res.Subscriptions {
+		if len(sub.Items) != 0 {
+			t.Errorf("got %d items: a dropped event is not to reach the client", len(sub.Items))
+		}
+	}
+	// Nothing was purged from a buffer: the flag, which is about that
+	// (§3.6.2, p.65), stays unset. The warning is all that tells of the loss.
+	if res.DataBufferOverflow {
+		t.Error("DataBufferOverflow is set for an event dropped for its timestamp")
 	}
 	// The others are counted, and the count is logged at the end at the latest.
 	shutdownManager(t, m)
