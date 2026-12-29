@@ -1039,17 +1039,15 @@ func acceptableContentType(ct string) bool {
 }
 
 // apparentVersion tells the SOAP version of a request that is refused
-// without being parsed. body is what was read of it. The envelope's
-// namespace is near its beginning; failing that, the media type decides,
-// which clients are known to get wrong (gopcxmlda 1.1 sends a SOAP
-// 1.1 envelope as application/soap+xml).
+// without being parsed. body is what was read of it. The namespace of its
+// root element decides, if wire.RootNamespace finds that of an Envelope of
+// SOAP; failing that, the media type, which clients are known to get wrong
+// (gopcxmlda 1.1 sends a SOAP 1.1 envelope as application/soap+xml).
 func apparentVersion(r *http.Request, body []byte) soap.Version {
-	head := body[:min(len(body), 4096)]
-	at11, at12 := bytes.Index(head, []byte(soap.NS11)), bytes.Index(head, []byte(soap.NS12))
-	switch {
-	case at11 >= 0 && (at12 < 0 || at11 < at12):
+	switch namespace, _ := wire.RootNamespace(body); namespace {
+	case soap.NS11:
 		return soap.Version11
-	case at12 >= 0:
+	case soap.NS12:
 		return soap.Version12
 	}
 	mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
