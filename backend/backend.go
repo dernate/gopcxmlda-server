@@ -621,11 +621,24 @@ type ChangeNotifier interface {
 //
 //	return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
 //
-// The client gets a SOAP fault with Code and the text for it, never Err,
-// which goes to the server's log alone. Any other error becomes E_TIMEDOUT
-// if it is context.DeadlineExceeded, and otherwise E_FAIL. The
-// specification names these codes, besides E_FAIL, E_OUTOFMEMORY,
-// E_SERVERSTATE and E_TIMEDOUT, which fit every operation:
+// The client gets a SOAP fault with Code and a text of the server's, never
+// Err, which goes to the server's log alone. Any other error becomes
+// E_TIMEDOUT if it is context.DeadlineExceeded, and otherwise E_FAIL. The
+// server sends the code of whichever method returned it, without asking
+// whether it fits the operation.
+//
+// Not every failed call is a fault. An error of Read when the server polls the
+// items of a subscription becomes their ResultID. A Read or Write that fails
+// after the RequestDeadline of the request has passed gives its items
+// E_TIMEDOUT instead. An error of WatchItems or ReviseSamplingRates does not
+// reach the client.
+//
+// The specification names these codes for the faults of the operations,
+// besides E_FAIL and E_OUTOFMEMORY, which fit all of them. E_SERVERSTATE and
+// E_TIMEDOUT fit every method but GetStatus, for which it names no other
+// (§3.2.2). The server asks for the status before any operation, so an error
+// of GetStatus is the fault of whatever the client asked for. To say that the
+// server cannot work, return ServerStatus.State instead of an error. And:
 //
 //   - Browse (§3.8.2, p.74): E_INVALIDCONTINUATIONPOINT, E_INVALIDFILTER,
 //     E_INVALIDITEMNAME, E_INVALIDITEMPATH, E_UNKNOWNITEMNAME,
