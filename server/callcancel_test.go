@@ -67,7 +67,7 @@ func TestObserveBackend_ACallTheRequestEndedIsNotCancelledOnTop(t *testing.T) {
 		synctest.Wait()
 		select {
 		case got := <-ended:
-			if got != context.DeadlineExceeded {
+			if !errors.Is(got, context.DeadlineExceeded) {
 				t.Errorf("the backend saw %v, want %v", got, context.DeadlineExceeded)
 			}
 		default:

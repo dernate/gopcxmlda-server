@@ -307,7 +307,10 @@ func TestBackendTimeout_CancelsTheContextOfTheCall(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				be := ctxBackend{calledBackend{&atomic.Int64{}}, tc.method, &atomic.Int64{}}
-				cfg := Config{RequestTimeout: time.Hour, BackendTimeout: 10 * time.Second, ReapInterval: 24 * time.Hour}
+				// The first poll of a Subscribe would else be a new call, at the
+				// very instant at which the test counts those left behind.
+				cfg := Config{RequestTimeout: time.Hour, BackendTimeout: 10 * time.Second, ReapInterval: 24 * time.Hour,
+					DefaultSamplingRate: time.Hour}
 				if tc.noCache {
 					cfg.StatusCacheTTL = -1
 				}
