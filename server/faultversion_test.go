@@ -97,7 +97,7 @@ func TestFaultVersion_OneRule(t *testing.T) {
 								want = soap.NS12
 							}
 						}
-						r := httptest.NewRequest("POST", "/", strings.NewReader(before+root.doc+kind.after))
+						r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(before+root.doc+kind.after))
 						if media != "" {
 							r.Header.Set("Content-Type", media+kind.parameters)
 						}
