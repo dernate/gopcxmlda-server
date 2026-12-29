@@ -34,6 +34,10 @@ func TestFaultVersion_OneRule(t *testing.T) {
 		{"no namespace", "<Envelope>" + body("") + "</Envelope>", soap.NS11},
 		{"foreign namespace", envelope("urn:x"), ""},
 		{"foo", "<foo/>", ""},
+		// A namespace of SOAP does not make an Envelope of another element.
+		{"no Envelope, SOAP 1.2", `<e:foo xmlns:e="` + soap.NS12 + `">` + body("e:") + "</e:foo>", ""},
+		// Its namespace is undefined, which is not the same as none.
+		{"undeclared prefix", "<S:Envelope>" + body("S:") + "</S:Envelope>", ""},
 		{"none", "", ""},
 		{"unclosed", `<e:Envelope xmlns:e="` + soap.NS12 + `"><e:Body>`, soap.NS12},
 		{"unfinished tag", `<e:Envelope xmlns:e="` + soap.NS12 + `"`, ""},
@@ -121,5 +125,21 @@ func TestFaultVersion_OneRule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFaultVersion_NoSlotForTheOperation: the slot of an operation is taken
+// once the request has been read. A root that is no Envelope gets the version of
+// the media type there, too.
+func TestFaultVersion_NoSlotForTheOperation(t *testing.T) {
+	h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, Config{MaxConcurrentPolledRefresh: 1}, nil)
+	h.acquireOperationSlot("SubscriptionPolledRefresh")
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+		`<foo><Body><SubscriptionPolledRefresh xmlns="`+xmlda.Namespace+`"/></Body></foo>`))
+	r.Header.Set("Content-Type", "application/soap+xml")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if got := w.Header().Get("Content-Type"); got != "application/soap+xml; charset=utf-8" || !strings.Contains(w.Body.String(), "E_OUTOFMEMORY") {
+		t.Errorf("got %s, want a SOAP 1.2 fault for the lack of a slot\n%s", got, w.Body)
 	}
 }
