@@ -33,7 +33,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | ID | Page | Priority | Requirement |
 |---|---|---|---|
 | REQ-SUBSCRIPTION-004 | pp.62-63 | M | One `SubscriptionPolledRefresh` can name several `ServerSubHandles`; hold and wait apply once to the call. |
-| REQ-SUBSCRIPTION-005 | pp.13-14, pp.62-63 | M | Nothing is returned before `HoldTime`; after it the server waits up to `WaitTime` and returns at once when there is a change. |
+| REQ-SUBSCRIPTION-005 | pp.13-14, pp.62-63 | M | Nothing is returned before `HoldTime`; after it the server waits up to `WaitTime` and returns at once when there is a change; without one, not before both have passed. |
 | REQ-SUBSCRIPTION-016 | p.62 | M | Without `HoldTime`, `WaitTime` is ignored and the refresh is answered at once. |
 | REQ-SUBSCRIPTION-017 | p.62 | M | A `HoldTime` that has passed counts as reached. |
 | REQ-SUBSCRIPTION-018 | p.37, p.66 | S | A `HoldTime` further ahead than the server allows is refused with `E_INVALIDHOLDTIME`. |
@@ -41,7 +41,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-SAMPLING-002 | pp.15-16 | M | A requested rate of 0 asks for the fastest practical rate and is not the same as a missing rate. |
 | REQ-SAMPLING-003 | p.15, pp.17, 59-60 | M | The reply states the rate the server supports as `RevisedSamplingRate` of an item: the requested rate, or the fastest supported one if the requested one is faster. |
 | REQ-SAMPLING-004 | p.17 | M | `RevisedSamplingRate` of the list is the requested list rate if that is slower than the fastest supported rate of the items, else, also without a requested rate, that fastest rate (or a default). |
-| REQ-SUBSCRIPTION-019 | pp.15-16 | M | An item is sampled at its revised rate and each item keeps its own rate. |
+| REQ-SUBSCRIPTION-019 | pp.15-17, p.20 | M | An item is sampled at its revised rate and each item keeps its own rate. |
 | REQ-DEADBAND-001 | p.17, p.57 | M | A deadband is a percentage of the full engineering unit range (`highEU` - `lowEU`); smaller changes are neither kept nor returned. |
 | REQ-DEADBAND-002 | p.57 | M | A deadband lies between 0 and 100; 0 is the default. |
 | REQ-DEADBAND-003 | p.57 | M | The deadband applies only to analog (integer and floating point) values; values of other types are reported on every change. |
@@ -54,7 +54,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-SUBSCRIPTION-007 | p.18, p.65 | M | A full buffer drops the oldest values and keeps the latest changed value of each item. |
 | REQ-BUFFER-004 | p.65 | M | The reply sets `DataBufferOverflow` when values were lost, and the affected items are marked with `S_DATAQUEUEOVERFLOW`. |
 | REQ-TIMESTAMP-001 | p.19 | M | An item with an array value has one timestamp for all elements. |
-| REQ-TIMESTAMP-002 | p.19, p.31 | S | `Timestamp` is the time the device obtained value and quality, if available, or else the time the server updated or validated them in its cache. |
+| REQ-TIMESTAMP-002 | p.19, pp.31-32 | S | `Timestamp` is the time the device obtained value and quality, if available, or else the time the server updated or validated them in its cache. |
 | REQ-SUBSCRIPTION-012 | pp.19-20 | M | Timestamps of refreshed values follow the tables of §2.5.5: a sampled item carries the time of the check that found the value, an exception based item the time of the change; with `ReturnAllItems`, unchanged items carry the current time. |
 
 ## Faults and result codes (§2.6, §3.1.9)
@@ -68,7 +68,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-ERROR-009 | p.21 | M | A backend or internal failure without a more specific code is `E_FAIL`. |
 | REQ-ERROR-002 | pp.21-22 | M | A condition of one item or property is a `ResultID`; without one there is no abnormal condition, and the other items are served. |
 | REQ-ERROR-010 | pp.21, 32 | M | With a critical error (`E_`) the value of an item may not be useful, with a success code (`S_`) it is useful (p.21). The server sends no value and the quality `bad` for the former, as the quality table has it for a bad value (p.32). |
-| REQ-ERROR-003 | p.22, p.38, pp.49, 54, 60 | M | The reply lists every result code used once in `Errors`, as `OPCError` with `ID` and `Text`; there are `Errors` only if items contain result codes. |
+| REQ-ERROR-003 | p.22, p.38, pp.49, 54, 60, p.65 | M | The reply lists every result code used once in `Errors`, as `OPCError` with `ID` and `Text`; there are `Errors` only if items contain result codes or, in a refresh, a server handle was invalid. |
 | REQ-ERROR-011 | p.37 | M | Every `OPCError` has a `Text`. |
 | REQ-ERROR-015 | p.37 | M | The encoding of the `Text` of an `OPCError` is based on the `LocaleID`. |
 | REQ-ERROR-004 | p.34, p.38 | M | `ReturnErrorText` (default true) switches the `Errors` elements; with `false` no `OPCError` is returned. |
@@ -211,7 +211,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-SUBSCRIPTION-002 | p.60 | M | A subscription is created if at least one item is valid; else the item errors are returned with an empty `ServerSubHandle`. |
 | REQ-SUBSCRIPTION-025 | p.59 | M | `ServerSubHandle` is specific to the client that made the request. |
 | REQ-SUBSCRIPTION-015 | p.57 | M | With a `SubscriptionPingRate` of 0 or none, the server chooses the time itself. |
-| REQ-SUBSCRIPTION-013 | p.14, p.57 | O | The server may end a subscription that was not refreshed for longer than the ping rate after the last reply, and not before. |
+| REQ-SUBSCRIPTION-013 | p.14, p.57 | O | The server may end a subscription that was not refreshed for longer than the ping rate after the last reply (p.14); it may also check for the client at a faster rate (p.57). |
 | REQ-SUBSCRIPTION-026 | p.37, p.60 | M | A requested rate that is not supported is `S_UNSUPPORTEDRATE`; the item is subscribed. |
 | REQ-SUBSCRIPTION-027 | pp.60-61 | M | Item codes: `E_ACCESS_DENIED`, `E_BADTYPE`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_RANGE`, `E_TIMEDOUT`, `E_UNKNOWNITEMNAME`, `E_UNKNOWNITEMPATH`, `E_WRITEONLY`, `S_UNSUPPORTEDRATE` and vendor codes. |
 | REQ-SUBSCRIPTION-028 | p.61 | M | Faults: `E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE`, `E_TIMEDOUT`. |

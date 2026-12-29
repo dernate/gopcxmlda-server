@@ -134,8 +134,9 @@ judge ([ADR-023](../architecture/decisions/023-writing-qualifiers.md)).
 ### OQ-30: The order of pushed values
 
 "The server is required to return values for any particular item in chronological order" (§2.5.4, p. 18).
-**Decision:** the values of an item are returned in the order in which the server got them; events that a
-backend sends out of the order of their timestamps stay so. This departs from the text and is in
+**Decision:** the server does not sort pushed events; it returns them in the order in which it got them. It
+compares them only with what it has read itself with `Read`: an older event can be dropped, without
+`DataBufferOverflow`, until one arrives that is not older. Both depart from the text and are in
 [limitations](../limitations.md#pushed-values-are-neither-sorted-nor-thinned).
 
 ### OQ-31: The revised sampling rate of a list
@@ -148,10 +149,12 @@ rate if that is longer. This departs from the pseudo code and is in
 
 ### OQ-32: What a full buffer that all items share discards
 
-In the example of §2.5.4 (p. 18), "If the buffer can only hold 6, and the following items come in", "The Server
-would flush (1), (2), and (4)": the oldest values. **Decision:** while the limit of all items is used up, the
-item that changes keeps only its latest value, and other items keep theirs. This departs from the example and
-is in [limitations](../limitations.md#a-full-shared-buffer-does-not-discard-the-oldest-values).
+"If the server determines that its maximum buffer capacity has been reached, then it will push out the older
+data, keeping the newest data in the buffer" (§2.5.4, p. 18), and in the example there, "If the buffer can only
+hold 6, and the following items come in", "The Server would flush (1), (2), and (4)": the oldest values.
+**Decision:** while the limit of all items is used up, the item that changes keeps only its latest value, and
+other items keep theirs. This departs from the rule and the example and is in
+[limitations](../limitations.md#a-full-shared-buffer-does-not-discard-the-oldest-values).
 
 ### OQ-33: Is `SubscriptionPingRate` required?
 
@@ -178,6 +181,23 @@ met in §3.5.1 (p. 57) when an element "exceeds" it. **Reading:** a change of ex
 for subscriptions in the response (relative to the ServerSubHandles)"; p. 65 says "There is no implied ordering
 of the data returned based on the ServerSubHandles". **Reading:** the server keeps the order of the request; a
 client should go by `SubscriptionHandle`.
+
+### OQ-38: May a server shorten a `SubscriptionPingRate`?
+
+"The server is free to terminate the subscription any time after the period specified by SubscriptionPingRate
+has elapsed since the last response to a refresh service call" (§2.5, p. 14). The description of the attribute
+says that the server "should attempt to honor the client’s request, but it may reevaluate the existence of the
+client at a rate faster than the SubscriptionPingRate based on its own implementation, and resource
+constraints" (§3.5.1, p. 57). **Reading:** the second permits a maximum: a longer ping rate is shortened to
+`MaxSubscriptionPingRate`. The reply cannot say so
+([limitations](../limitations.md#a-ping-rate-above-the-maximum-is-shortened)).
+
+### OQ-39: What "`ServerSubHandle` is specific to the client" asks
+
+"ServerSubHandle is specific to the client making the request" (§3.5.2, p. 59). The protocol has no identity of
+a client that a server could check a handle against. **Decision:** every `Subscribe` gets a handle of its own,
+128 random bits, and whoever knows it can use it. This departs from a binding of the handle to a client and is
+in [limitations](../limitations.md#a-serversubhandle-is-not-bound-to-a-client).
 
 ## Settled
 

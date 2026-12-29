@@ -89,7 +89,7 @@ per subscription (`TestPush_OneGoroutineForEachSubscription`).
 |---|---|
 | If `WatchItems` fails or does not return in time, or the channel closes early, the subscription is polled. | `TestPush_FallsBackToPollOnWatchItemsError`, `TestPush_WatchItemsTimeout_FallsBackToPoll`, `TestPush_UncleanChannelClose_FallsBackToPoll` |
 | The items are read once after the watch is set up, so that a change between `Subscribe`'s read and the watch is not lost. | `TestPush_ChangeBeforeTheWatchIsNotLost` |
-| An event older than that read is dropped, and the items are read again one period later. | `TestPush_LaggingEventsStayInOrder`, `TestPush_DroppedEventIsVerified` |
+| Until an event arrives that is not older than what the server has read (for `Subscribe`, or then), an older one is dropped, without `DataBufferOverflow`, and the items are read again one period later. | `TestPush_LaggingEventsStayInOrder`, `TestPush_DroppedEventIsVerified` |
 | An event's `Err` or `E_` `ResultID` becomes the item's result code; a later good event ends it. | `TestPush_ChangeEventError_ReportedThenRecovers` (`Err`), `TestHandlePolledRefresh_CodesOfPushedChanges` † (`ResultID`) |
 | An item subscribed twice gets every event twice, once per client handle. | `TestPush_DuplicateItemRef_BothClientHandlesUpdated` |
 
