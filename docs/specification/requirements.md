@@ -39,8 +39,8 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-SUBSCRIPTION-018 | p.37, p.66 | S | A `HoldTime` further ahead than the server allows is refused with `E_INVALIDHOLDTIME`. |
 | REQ-SAMPLING-001 | p.16, p.57 | M | The rate of an item is its own `RequestedSamplingRate`, else that of the list, else a default. |
 | REQ-SAMPLING-002 | pp.15-16 | M | A requested rate of 0 asks for the fastest practical rate and is not the same as a missing rate. |
-| REQ-SAMPLING-003 | p.15, pp.59-60 | M | The reply states the rate the server supports as `RevisedSamplingRate` of an item. |
-| REQ-SAMPLING-004 | p.17 | M | `RevisedSamplingRate` of the list is the requested list rate, raised to the fastest supported rate of the items. |
+| REQ-SAMPLING-003 | p.15, pp.17, 59-60 | M | The reply states the rate the server supports as `RevisedSamplingRate` of an item: the requested rate, or the fastest supported one if the requested one is faster. |
+| REQ-SAMPLING-004 | p.17 | M | `RevisedSamplingRate` of the list is the requested list rate if that is slower than the fastest supported rate of the items, else, also without a requested rate, that fastest rate (or a default). |
 | REQ-SUBSCRIPTION-019 | pp.15-16 | M | An item is sampled at its revised rate and each item keeps its own rate. |
 | REQ-DEADBAND-001 | p.17, p.57 | M | A deadband is a percentage of the full engineering unit range (`highEU` - `lowEU`); smaller changes are neither kept nor returned. |
 | REQ-DEADBAND-002 | p.57 | M | A deadband lies between 0 and 100; 0 is the default. |
@@ -50,9 +50,11 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-BUFFER-001 | p.17, p.65 | M | Without buffering, at most one value per item is returned by a refresh: the latest. |
 | REQ-BUFFER-002 | p.18, p.65 | M | With buffering, a refresh returns the changes since the last one, in order of time per item. |
 | REQ-BUFFER-003 | p.18 | M | Unchanged values are neither buffered nor returned, unless `ReturnAllItems` is set. |
+| REQ-BUFFER-005 | p.12 | M | A refresh returns every change of value and/or quality since the previous one. |
 | REQ-SUBSCRIPTION-007 | p.18, p.65 | M | A full buffer drops the oldest values and keeps the latest changed value of each item. |
 | REQ-BUFFER-004 | p.65 | M | The reply sets `DataBufferOverflow` when values were lost, and the affected items are marked with `S_DATAQUEUEOVERFLOW`. |
 | REQ-TIMESTAMP-001 | p.19 | M | An item with an array value has one timestamp for all elements. |
+| REQ-TIMESTAMP-002 | p.19, p.31 | S | `Timestamp` is the time the device obtained value and quality, if available, or else the time the server updated or validated them in its cache. |
 | REQ-SUBSCRIPTION-012 | pp.19-20 | M | Timestamps of refreshed values follow the tables of §2.5.5: a sampled item carries the time of the check that found the value, an exception based item the time of the change; with `ReturnAllItems`, unchanged items carry the current time. |
 
 ## Faults and result codes (§2.6, §3.1.9)
@@ -66,7 +68,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-ERROR-009 | p.21 | M | A backend or internal failure without a more specific code is `E_FAIL`. |
 | REQ-ERROR-002 | pp.21-22 | M | A condition of one item or property is a `ResultID`; without one there is no abnormal condition, and the other items are served. |
 | REQ-ERROR-010 | pp.21, 32 | M | With a critical error (`E_`) the value of an item may not be useful, with a success code (`S_`) it is useful (p.21). The server sends no value and the quality `bad` for the former, as the quality table has it for a bad value (p.32). |
-| REQ-ERROR-003 | p.22, p.38 | M | The reply lists every result code used once in `Errors`, as `OPCError` with `ID` and `Text`. |
+| REQ-ERROR-003 | p.22, p.38, pp.49, 54, 60 | M | The reply lists every result code used once in `Errors`, as `OPCError` with `ID` and `Text`; there are `Errors` only if items contain result codes. |
 | REQ-ERROR-011 | p.37 | M | Every `OPCError` has a `Text`. |
 | REQ-ERROR-015 | p.37 | M | The encoding of the `Text` of an `OPCError` is based on the `LocaleID`. |
 | REQ-ERROR-004 | p.34, p.38 | M | `ReturnErrorText` (default true) switches the `Errors` elements; with `false` no `OPCError` is returned. |
@@ -134,6 +136,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-QUALITY-003 | pp.32-33 | M | A bad quality comes without a value, except the last known value with `badLastKnownValue`. |
 | REQ-QUALITY-004 | p.32 | M | An uncertain quality comes with a value. |
 | REQ-QUALITY-007 | p.32, p.52 | M | Quality and timestamp written by a client reach the server's data source. |
+| REQ-QUALITY-008 | p.33 | M | A bad quality without a last known value comes without a `Timestamp`. |
 
 ## Item properties (§3.1.10)
 
@@ -142,7 +145,10 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-PROPERTIES-003 | pp.40-42 | M | The standard properties with the IDs 1-8 and 100-108 are known by their names. |
 | REQ-PROPERTIES-005 | p.39 | M | A vendor property is qualified with a vendor namespace, and a client can ask for it by that name. |
 | REQ-PROPERTIES-010 | p.39 | M | A returned property has a qualified `Name` and a `Description`, and, if it can be read, written or subscribed to, the `ItemPath` and `ItemName` that identify it. |
+| REQ-PROPERTIES-012 | p.24 | M | Property names are QNames: equal only if name and namespace are equal. |
 | REQ-PROPERTIES-006 | pp.40-42 | M | The value of a standard property has the data type of the table, and `accessRights` and `euType` one of the listed strings. |
+| REQ-PROPERTIES-013 | p.41 | M | `highEU`, `lowEU`, `highIR` and `lowIR` are present only for analog data, `closeLabel` and `openLabel` only for discrete data. |
+| REQ-PROPERTIES-014 | pp.40, 42 | M | The property IDs 9-99, 109-199 and 300-399 are reserved; a vendor does not use them. |
 
 ## GetStatus (§3.2)
 
@@ -179,14 +185,15 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-WRITE-009 | p.51, p.52 | M | The returned value, quality and time are those of a read after all writes. |
 | REQ-WRITE-010 | p.52 | M | `ItemPath` is hierarchical. |
 | REQ-WRITE-003 | p.52 | M | Value, quality and timestamp of an item are written together or not at all. |
-| REQ-WRITE-011 | p.52 | M | A combination that cannot be written, such as a quality or a timestamp alone, is `E_NOTSUPPORTED` and nothing is written. |
+| REQ-WRITE-011 | p.52 | M | A client can supply a subset of time and quality, and only that is written. A combination that cannot be written is `E_NOTSUPPORTED` and nothing is written. |
 | REQ-WRITE-012 | p.52 | M | A write-only item is `E_WRITEONLY` in a reply that was to return its value. |
 | REQ-WRITE-016 | p.52 | M | A server supports writing none of time, `QualityField`, `LimitField` and `VendorField`, or all of them per item. |
 | REQ-WRITE-017 | p.52 | M | With a quality other than good, the value written "will be ignored by the server". |
 | REQ-WRITE-013 | p.53 | S | Physical writes keep the order of the items as much as possible. |
 | REQ-WRITE-004 | p.53 | M | A value that cannot be converted to the type of the item is `E_BADTYPE`. |
-| REQ-WRITE-014 | p.53 | O | Localized strings are converted according to the locale. |
+| REQ-WRITE-014 | p.53 | M | Strings may be converted according to the locale; a server that does not support localized conversion, or the locale named, returns `E_BADTYPE`. |
 | REQ-WRITE-015 | p.54 | M | The data type of a returned value shall match the data type of the value that was written. |
+| REQ-WRITE-018 | p.52 | M | A value returned by a `Write` comes with its `QualityField`, and `LimitField` and `VendorField` as appropriate. |
 | REQ-WRITE-005 | p.37, p.55 | M | A value that was clamped is reported with `S_CLAMP`, and the write succeeds. |
 | REQ-WRITE-006 | pp.54-55 | M | Item codes: `E_ACCESS_DENIED`, `E_BADTYPE`, `E_INVALIDITEMID`, `E_INVALIDITEMNAME`, `E_INVALIDITEMPATH`, `E_NOTSUPPORTED`, `E_RANGE`, `E_READONLY`, `E_TIMEDOUT`, `E_UNKNOWNITEMNAME`, `E_UNKNOWNITEMPATH`, `E_WRITEONLY`, `S_CLAMP` and vendor codes. |
 | REQ-WRITE-007 | p.55 | M | Faults: `E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE`, `E_TIMEDOUT`. |
@@ -229,7 +236,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 
 | ID | Page | Priority | Requirement |
 |---|---|---|---|
-| REQ-SUBSCRIPTION-010 | p.67 | M | A cancelled subscription ends: its handle is invalid afterwards. A refresh waiting on it goes on for the others, returns at once if it was the last, and lists the cancelled handles as invalid. |
+| REQ-SUBSCRIPTION-010 | p.67 | M | A cancelled subscription ends: processing for it is cancelled and its handle is invalid afterwards. A refresh waiting on it goes on for the others, returns at once if it was the last, and lists the cancelled handles as invalid. |
 | REQ-SUBSCRIPTION-011 | p.68 | M | The reply has only `ClientRequestHandle`, no `ReplyBase`. |
 | REQ-SUBSCRIPTION-014 | p.68 | M | Cancelling an unknown or cancelled handle is answered without a fault (a reading: the specification defines no code for it). |
 | REQ-SUBSCRIPTION-029 | p.68 | M | Faults: `E_FAIL`, `E_OUTOFMEMORY`, `E_SERVERSTATE`. |
@@ -248,6 +255,7 @@ Priority: **M** required of a server, **S** recommended, **O** optional.
 | REQ-BROWSE-007 | p.70 | M | With `ReturnAllProperties` the server must return all properties, and `PropertyNames` is ignored; else the named ones. |
 | REQ-BROWSE-011 | p.70 | M | With `ReturnPropertyValues` the server must return the property values in addition to the names; without it none are sent. |
 | REQ-BROWSE-012 | p.73 | M | Errors of element properties are listed in `Errors`. |
+| REQ-BROWSE-016 | p.74 | M | Property codes of `Browse`: `E_INVALIDPID`, `E_WRITEONLY` and vendor codes. |
 | REQ-BROWSE-005 | p.73 | M | `IsItem` and `HasChildren` are always present; `HasChildren` may be true if unknown. |
 | REQ-BROWSE-013 | p.73 | O | An element can be a hint: `IsItem` without `ItemPath` and `ItemName`. |
 | REQ-BROWSE-014 | p.73 | M | A `BrowseElement` has a `Name` to show, and `ItemPath` and `ItemName` that identify it in later requests. |
