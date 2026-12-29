@@ -209,7 +209,7 @@ in [limitations](../limitations.md#a-serversubhandle-is-not-bound-to-a-client).
 | OQ-3 | The specification names no limits on requests, subscriptions or message size. | Every limit is a field of `server.Config` with a default. |
 | OQ-4 | With a deadband and a full buffer, the values that exceeded the deadband can all be discarded (§2.5.4, p. 19). | The latest value of an item is kept. The limit of one item discards the oldest values first; the limit of all items does not ([OQ-32](#oq-32-what-a-full-buffer-that-all-items-share-discards)). |
 | OQ-6 | How namespace prefixes in attribute values are resolved. | By the scope rules of XML namespaces, also for prefixes declared again deeper in a document. |
-| OQ-7 | The form of faults. | A request is answered in its SOAP version; the forms are in [error mapping](error-mapping.md#faults-on-the-wire). |
+| OQ-7 | The form of faults. | A request that is processed is answered in its SOAP version; the forms, and the version for any other, are in [error mapping](error-mapping.md#faults-on-the-wire). |
 | OQ-10 | `SubscriptionPingRate` of 0 lets the server choose (§3.5.1, p. 57). | The server uses `DefaultSubscriptionPingRate`. |
 | OQ-12 | `time`, `date` and `duration` in their own type or as `dateTime` and `string` with `ValueTypeQualifier` (§2.7.1, p. 24). | An item value is sent in the form with the qualifier; both forms are accepted. |
 | OQ-13 | Where the fault decoder of `internal/soap` looks for the prefix of a fault code. | On the element with the code. The server does not receive faults, so this has no effect on clients. |

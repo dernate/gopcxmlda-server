@@ -42,11 +42,10 @@ No refused request reaches the backend.
   `application/soap+xml` expects a SOAP 1.2 envelope.
 
 ## Consequences
-- A request is answered in the SOAP version of its envelope ([ADR-014](014-namespace-processing.md)). The
-  exceptions are `VersionMismatch`, which follows the `Content-Type`, and the refusals given before the envelope
-  is processed, which go by the namespace of the root element if it can be made out, and otherwise by the
-  `Content-Type`; a lack of a request slot goes by the `Content-Type` alone
-  ([the rule](../../limitations.md#the-encoding-of-a-request)).
+- A request that the server processes is answered in the SOAP version of its envelope
+  ([ADR-014](014-namespace-processing.md)). A fault for one that it does not process, `VersionMismatch` among
+  them, goes by the root element if that is an envelope the server would process, and otherwise by the
+  `Content-Type` ([the rule](../../specification/error-mapping.md#faults-on-the-wire)).
 - The tests of the tested clients pass with the namespace rules.
 - The form of the `VersionMismatch` fault departs from the letter of SOAP 1.1 §4.1.2, and the missing
   `Upgrade` block from a recommendation of SOAP 1.2 Part 1 §5.4.7
