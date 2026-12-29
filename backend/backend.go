@@ -484,9 +484,11 @@ type WatchRequest struct {
 	// nothing that changes neither the result code, the quality nor, beyond
 	// the Deadband, the value; of an item without EnableBuffering the client
 	// gets the latest change at its next refresh, of one with it every
-	// change that the server's buffer limits leave room for. An event whose
-	// sample is older than a read the server has made of the item is dropped
-	// until the events have caught up.
+	// change that the server's buffer limits leave room for.
+	//
+	// Read and the events of an item must take their timestamps from the same
+	// clock. An event stamped earlier than the server's own last Read of the item
+	// is dropped, and logged, until the events have caught up; see ChangeEvent.
 	RequestedSamplingRate time.Duration
 	// Deadband is 0-100, in percent of the item's engineering unit range,
 	// and meaningful only for numbers and arrays of them. The server applies
@@ -511,6 +513,16 @@ type WatchRequest struct {
 // If the backend's watch is broken more broadly rather than for just one
 // item, close the whole channel instead (see ChangeNotifier.WatchItems)
 // to trigger the subscription-wide poll-mode fallback.
+//
+// Read and the events of an item must take their timestamps from the same
+// clock. The server reads a watched item itself, and an event stamped earlier
+// than what that read returned is taken for one that was still on its way: it
+// is dropped, and the client does not get it, so that the values of the item
+// stay in the order of time (§2.5.4, p.18). That is so until an event with the
+// timestamp of the read or a later one arrives; one with no timestamp is never
+// dropped. The server reads the item again a sampling period after a drop, so
+// with a clock that stays behind it goes on. It logs a warning for the first
+// drop of an item and, at most once an hour, how many followed.
 //
 // A ChangeEvent is sent as a copy, so the backend may use its own again for the
 // next one. Only what Err points to must not change any more.
