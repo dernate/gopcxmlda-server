@@ -18,9 +18,9 @@ const maxRootSearch = 64 << 10
 // byte-order mark, XML 1.0 Appendix F), else as something that agrees with
 // ASCII, skips what may stand before the root element, the XML declaration,
 // comments, processing instructions, a document type declaration (or another
-// "<!") and white space, and takes the name from the start tag. It does not ask whether the
-// declaration or the header name the same encoding: in all of them the server
-// reads, the names of SOAP are the same.
+// "<!") and white space, and takes the name from the start tag. It does not ask
+// whether the declaration or the header name the same encoding: in all of them
+// the server reads, the names of SOAP are the same.
 func RootName(raw []byte) (name xml.Name, found bool) {
 	head := raw[:min(len(raw), maxRootSearch)]
 	if looksLikeUTF16(head) {
@@ -40,8 +40,13 @@ func RootName(raw []byte) (name xml.Name, found bool) {
 			// A document type declaration. No other "<!" is well-formed here,
 			// but the scan of a document passes over all of them, and every
 			// refusal of one request has to find the same root. The decoder
-			// knows where it ends: quotes, comments and the declarations
-			// within can hold a ">".
+			// knows where it ends, as far as quotes, comments and the
+			// declarations within go, which can hold a ">". It does not know
+			// processing instructions there: a ">" in one can end the
+			// declaration too early, and a start tag that follows in the
+			// instruction is then taken for the root, here and by the scan.
+			// Such a request is refused in any case; only the SOAP version of
+			// the fault can be that of this tag.
 			d := xml.NewDecoder(bytes.NewReader(head))
 			if _, err := d.RawToken(); err != nil {
 				return xml.Name{}, false

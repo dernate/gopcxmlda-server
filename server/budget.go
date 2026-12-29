@@ -398,9 +398,12 @@ func (h *Handler) refuseBusy(w http.ResponseWriter, version soap.Version, opName
 // operation, and what this server answers at most of its other limits. Others
 // have answers of their own: a request nested beyond Config.MaxElementDepth,
 // for example, gets a fault of the sender without an OPC code, and an item name
-// beyond Config.MaxIdentifierLength E_INVALIDITEMNAME. E_BUSY is not: it says that the server "is currently processing another polled
-// refresh for one or more of the subscriptions" (§3.1.9, p.37), which a
-// client answers by waiting for its own other request to end.
+// beyond Config.MaxIdentifierLength E_INVALIDITEMNAME.
+//
+// E_BUSY is not the code for this: it says that the server "is currently
+// processing another polled refresh for one or more of the subscriptions"
+// (§3.1.9, p.37), which a client answers by waiting for its own other request
+// to end.
 //
 // The fault goes past the faultWriter: Config.ErrorText is not asked, since
 // it would run without a slot, however many requests are refused.

@@ -148,3 +148,35 @@ func TestFaultVersion_NoSlotForTheOperation(t *testing.T) {
 		t.Errorf("got %s, want a SOAP 1.2 fault for the lack of a slot\n%s", got, w.Body)
 	}
 }
+
+// TestFaultVersion_CDATABeforeRoot: neither a CDATA section nor a character
+// reference may stand before the root element (XML 1.0 §2.8), so the root
+// cannot be made out behind one, and the media type decides, whatever the
+// request is refused for. That holds for an empty or blank one, too, although a
+// request with no other fault is processed.
+func TestFaultVersion_CDATABeforeRoot(t *testing.T) {
+	doc := `<e:Envelope xmlns:e="` + soap.NS11 + `"><e:Body><GetStatus xmlns="` + xmlda.Namespace + `"/></e:Body></e:Envelope>`
+	for name, section := range map[string]string{"empty": "<![CDATA[]]>", "blank": "<![CDATA[ ]]>", "text": "<![CDATA[x]]>", "character reference": "&#32;"} {
+		for refusal, tc := range map[string]struct {
+			parameters string
+			config     Config
+			after      string
+		}{
+			"header":    {parameters: `; charset="utf-8`},
+			"too large": {config: Config{MaxRequestBodyBytes: 250}, after: strings.Repeat(" ", 300)},
+			"encoding":  {parameters: "; charset=koi8-r"},
+		} {
+			t.Run(name+", "+refusal, func(t *testing.T) {
+				h := newTestHandler(t, backend.Backend{Status: newTestStatus(), Reader: newTestReader()}, tc.config, nil)
+				r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(section+doc+tc.after))
+				r.Header.Set("Content-Type", "application/soap+xml"+tc.parameters)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				got := w.Header().Get("Content-Type")
+				if w.Code != http.StatusInternalServerError || got != "application/soap+xml; charset=utf-8" {
+					t.Errorf("status %d, %s, want a SOAP 1.2 fault\n%s", w.Code, got, w.Body)
+				}
+			})
+		}
+	}
+}

@@ -26,3 +26,16 @@ func TestRootName_WhichDeclarationCounts(t *testing.T) {
 		}
 	}
 }
+
+// TestRootName_InstructionInDeclaration pins a known inexactness, not a
+// requirement: encoding/xml does not know a processing instruction inside a
+// document type declaration, so a start tag in one can be taken for the root
+// element. The request is refused in any case.
+func TestRootName_InstructionInDeclaration(t *testing.T) {
+	const a, b = "http://schemas.xmlsoap.org/soap/envelope/", "http://www.w3.org/2003/05/soap-envelope"
+	doc := `<!DOCTYPE a [<?p >><t:Envelope xmlns:t='` + b + `'>?>]><e:Envelope xmlns:e="` + a + `">`
+	name, found := RootName([]byte(doc))
+	if want := (xml.Name{Space: b, Local: "Envelope"}); !found || name != want {
+		t.Errorf("%v %v, want %v: if the tag in the instruction is no longer taken, this test can go", name, found, want)
+	}
+}
