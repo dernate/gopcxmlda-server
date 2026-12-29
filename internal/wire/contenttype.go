@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"mime"
 	"strings"
+	"unicode"
 )
 
 // MaxContentTypeLen bounds the Content-Type of a request. That of a SOAP 1.2
@@ -17,6 +18,11 @@ var errContentTypeCharset = errors.New("xmlda: the Content-Type has a charset th
 // Content-Type; values are the values of that header, one per header line.
 // The field takes one value, so lines that differ are refused, as is a value
 // longer than MaxContentTypeLen.
+//
+// A parameter in the extended form of RFC 2231 (charset*, charset*0,
+// charset*0*) is refused, never read: mime.ParseMediaType would give it in
+// place of the plain charset beside it, and a name would have been chosen.
+// No SOAP client sends one.
 //
 // A value is read by mime.ParseMediaType. One that it rejects, for an unquoted
 // action=urn:a for example, which SOAP 1.2 clients send, is read by
@@ -35,16 +41,12 @@ func CharsetsOfContentType(values []string) ([]string, error) {
 	if len(ct) > MaxContentTypeLen {
 		return nil, fmt.Errorf("xmlda: the Content-Type is longer than %d bytes", MaxContentTypeLen)
 	}
-	// Whether ct has the charset in the extended form of RFC 2231, of no use
-	// for a name of an encoding.
-	extended := strings.Contains(strings.ToLower(ct), "charset*")
+	if hasExtendedCharset(ct) {
+		return nil, errContentTypeCharset
+	}
 	if _, params, err := mime.ParseMediaType(ct); err == nil {
-		charset, found := params["charset"]
-		switch {
-		case found:
+		if charset, found := params["charset"]; found {
 			return []string{charset}, nil
-		case extended: // ParseMediaType drops one it cannot decode
-			return nil, errContentTypeCharset
 		}
 		return nil, nil
 	}
@@ -57,11 +59,8 @@ func CharsetsOfContentType(values []string) ([]string, error) {
 	}
 	var charsets []string
 	for _, p := range params {
-		switch name := strings.ToLower(p[0]); {
-		case name == "charset":
+		if strings.EqualFold(p[0], "charset") {
 			charsets = append(charsets, p[1])
-		case strings.HasPrefix(name, "charset*"):
-			return nil, errContentTypeCharset
 		}
 	}
 	return charsets, nil
@@ -140,4 +139,49 @@ func splitContentType(ct string) (params [][2]string, ok bool) {
 		}
 		params = append(params, [2]string{name, value.String()})
 	}
+}
+
+// hasExtendedCharset reports whether a parameter of ct has a name that begins
+// with "charset*". It looks at names only, not into values, and at ct as it
+// was sent, whether or not anything can read it. A quoted string begins where
+// a value does, after "=".
+func hasExtendedCharset(ct string) bool {
+	_, rest, more := strings.Cut(ct, ";")
+	for more {
+		end := strings.IndexAny(rest, "=;")
+		name := rest
+		if end >= 0 {
+			name = rest[:end]
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "charset*") {
+			return true
+		}
+		switch {
+		case end < 0:
+			return false
+		case rest[end] == ';':
+			rest = rest[end+1:]
+			continue
+		}
+		value := strings.TrimLeftFunc(rest[end+1:], unicode.IsSpace)
+		if quoted, ok := strings.CutPrefix(value, `"`); ok {
+			value = afterQuoted(quoted)
+		}
+		_, rest, more = strings.Cut(value, ";")
+	}
+	return false
+}
+
+// afterQuoted returns what follows the quoted string that s is inside of, ""
+// if it does not end.
+func afterQuoted(s string) string {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return s[i+1:]
+		}
+	}
+	return ""
 }

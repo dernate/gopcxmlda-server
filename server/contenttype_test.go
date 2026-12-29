@@ -49,6 +49,23 @@ func TestContentType_UnreadableIsRefused(t *testing.T) {
 		`charset=ISO-8859-1, action="a"`,
 		`charset=="ISO-8859-1"`,
 		`action="urn:a; charset=ISO-8859-1`,
+		// The extended and continued forms of RFC 2231, alone, over a plain
+		// charset and under one: never read.
+		`charset*=utf-8''utf-8`,
+		`charset=iso-8859-1; charset*=utf-8''utf-8`,
+		`charset*=utf-8''utf-8; charset=iso-8859-1`,
+		`charset=iso-8859-1; charset*0=utf-8`,
+		`charset=koi8-r; charset*=utf-8''utf-8`,
+		`charset=utf-8; charset*=utf-8''koi8-r`,
+		`charset=utf-8; charset*=koi8-r''iso-8859-1`,
+		`charset=utf-8; charset*`,
+		`charset=utf-8; charset*1=iso-8859-1`,
+		`charset*0=utf-8; charset*1=""`,
+		`charset*0*=utf-8''utf; charset*1=-8`,
+		`CharSet*=utf-8''utf-8; charset=utf-8`,
+		"charset*\u00a0=utf-8''utf-8",
+		`a="x\"y"; charset*=utf-8''utf-8`,
+		`a=b:c; charset*=utf-8''utf-8`,
 	} {
 		for ns, mediaType := range map[string]string{soap.NS11: "text/xml", soap.NS12: "application/soap+xml"} {
 			checkRefused(t, ns, mediaType+"; "+parameters, "malformed request: the Content-Type")
@@ -92,8 +109,11 @@ func TestContentType_Statuses(t *testing.T) {
 		`text/xml; action="a\";charset=utf-8"; charset=iso-8859-1; x=y:z`: ok,
 		"text/xml; xcharset=iso-8859-1":                                   ok, "text/xml; xcharset=iso-8859-1; y=a:b": ok,
 		"text/xml; action=urn:a; charset=iso-8859-1": ok, "application/soap+xml; charset=iso-8859-1; action=urn:a": ok,
-		"text/xml; charset\u00a0=iso-8859-1": ok, "text/xml; charset*=utf-8''iso-8859-1": ok,
-		"text/xml; charset*0=iso-8859; charset*1=-1": ok, "text/xml; foo": ok, "text/xml; =x": ok, "text/xml; a=1; a=2": ok,
+		"text/xml; charset\u00a0=iso-8859-1": ok, // Only the names of parameters count, not what stands in a value.
+		`text/xml; action="urn:charset*"`:    ok, `text/xml; action="charset*=x"`: ok, `text/xml; action="charset=x"`: ok,
+		`text/xml; action="a; charset*=x"; charset=utf-8`: ok, `text/xml; action="a\"; charset*=x"`: ok,
+		`text/xml; action="urn:charset*"; x=y:z`: ok, "text/xml; action=urn:charset*": ok,
+		"text/xml; foo": ok, "text/xml; =x": ok, "text/xml; a=1; a=2": ok,
 		"text/xml; charsét=iso-8859-1": ok,
 		// No charset can be hiding behind this backslash.
 		`text/xml; a=b:c; x="\`: ok,
@@ -105,6 +125,7 @@ func TestContentType_Statuses(t *testing.T) {
 		"text/xml; charset='iso-8859-1'": refused, `text/xml; charset=""`: refused, "text/xml; charset=": refused,
 		`text/xml; charset=" iso-8859-1 "`: refused, "text/xml; charset=; charset=iso-8859-1": refused,
 		"text/xml; charset*=koi8-r''iso-8859-1": refused, "text/xml; charset*=utf-8''iso-8859-1; x=a:b": refused,
+		"text/xml; charset*=utf-8''iso-8859-1": refused, "text/xml; charset*0=iso-8859; charset*1=-1": refused,
 		// Headers that could name one the server cannot read.
 		"text/xml; charset": refused, "text/xml;; charset=iso-8859-1": refused, "application/soap+xml;;charset=utf-8": refused,
 		"text/xml; action=urn:a charset=iso-8859-1": refused, "text/xml; action=urn:a, charset=iso-8859-1": refused,
