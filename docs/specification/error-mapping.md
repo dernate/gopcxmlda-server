@@ -93,12 +93,11 @@ Both are logged.
 
 ## Faults on the wire
 
-Every fault has HTTP status 500
-([limitations](../limitations.md#every-soap-fault-has-http-status-500)). The reply is in the SOAP version
-of the request's envelope. Where the server refuses a request before it has read the envelope (a lack of
-capacity, a body that is too large, a `Content-Type` or an encoding that is refused), it takes the namespace of
-SOAP 1.1 or 1.2 that it finds as ASCII text in the first 4096 bytes of what it has read, and otherwise the
-media type (`application/soap+xml` for 1.2, else 1.1). A `VersionMismatch` goes by the media type.
+Every fault has HTTP status 500 ([limitations](../limitations.md#every-soap-fault-has-http-status-500)). The
+reply is in the SOAP version of the request's envelope. A request that the server refuses before it has
+processed the envelope is answered in the version of the namespace of the root element, if that can be made
+out, and otherwise in that of the media type; a lack of a request slot and a `VersionMismatch` go by the media
+type alone ([the rule](../limitations.md#the-encoding-of-a-request)).
 
 | | SOAP 1.1 | SOAP 1.2 |
 |---|---|---|
