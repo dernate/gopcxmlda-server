@@ -18,7 +18,8 @@ const maxRootSearch = 64 << 10
 // byte-order mark, XML 1.0 Appendix F), else as something that agrees with
 // ASCII, skips what may stand before the root element, the XML declaration,
 // comments, processing instructions, a document type declaration (or another
-// "<!") and white space, and takes the name from the start tag. It does not ask
+// declaration "<!…>", but not "<!>", "<!-x>" or a section "<![…]]>") and the
+// white space of XML, and takes the name from the start tag. It does not ask
 // whether the declaration or the header name the same encoding: in all of them
 // the server reads, the names of SOAP are the same.
 func RootName(raw []byte) (name xml.Name, found bool) {
