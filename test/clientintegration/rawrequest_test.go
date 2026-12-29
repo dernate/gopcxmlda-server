@@ -473,10 +473,9 @@ func TestIntegration_BrowsePropertyErrorsCarryText(t *testing.T) {
 
 // --- an over-long HoldTime is clamped ---
 
-// TestIntegration_OverlongHoldTimeIsClamped pins the clamping: a client following
-// the specification's own "a minute or two" guidance against a shorter
-// server ceiling gets a valid, clamped reply instead of a fault on every
-// single poll.
+// TestIntegration_OverlongHoldTimeIsClamped pins the clamping: a client asking
+// for more than a server's ceiling gets a valid, clamped reply instead of a
+// fault on every single poll.
 func TestIntegration_OverlongHoldTimeIsClamped(t *testing.T) {
 	url := newRawTestServer(t, server.Config{MaxPolledRefreshWait: 200 * time.Millisecond})
 

@@ -405,11 +405,9 @@ func (h *Handler) stateNow(ctx context.Context, atReceipt xmlda.ServerState) xml
 // A HoldTime beyond Config.MaxPolledRefreshWait is CLAMPED to that
 // ceiling by default, not rejected. Rejecting it reads as the stricter,
 // more honest answer, and it is what this used to do — but the
-// specification's own guidance is a range ("generally no more than a
-// minute or two", §3.1.6) while the ceiling is an exact number, so a
-// client that picks two minutes against a shorter ceiling faults on every
-// single poll and never receives its subscription's data at all. Clamping
-// gives it a shorter hold and a valid reply; the request's own context
+// specification names no longest HoldTime, so a client cannot know the
+// ceiling, and one that asks for more faults on every single poll and never
+// receives its subscription's data at all. Clamping gives it a shorter hold and a valid reply; the request's own context
 // deadline (MaxPolledRefreshWait + polledRefreshGrace) then cannot be
 // raced, because the clamped hold is by construction inside it.
 // Config.StrictHoldTime restores the rejecting behavior.

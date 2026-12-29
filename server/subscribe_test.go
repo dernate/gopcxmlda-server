@@ -563,11 +563,9 @@ func TestHandlePolledRefresh_OffsetlessHoldTime(t *testing.T) {
 // --- an over-long HoldTime is clamped, not rejected ---
 
 // TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault pins the clamping.
-// The specification's guidance for HoldTime is a range ("generally no more
-// than a minute or two", §3.1.6) while the ceiling is an exact number, so
-// a client that reads that sentence and picks two minutes against a
-// shorter ceiling used to fault on every single poll and never receive its
-// subscription's data at all.
+// The specification names no longest HoldTime, so a client cannot know the
+// ceiling: one that picks two minutes against a shorter ceiling used to fault
+// on every single poll and never receive its subscription's data at all.
 func TestHandlePolledRefresh_HoldTimeBeyondMaxWait_ClampsByDefault(t *testing.T) {
 	synctest.Test(t, testHandlePolledRefreshHoldTimeBeyondMaxWaitClampsByDefault)
 }
