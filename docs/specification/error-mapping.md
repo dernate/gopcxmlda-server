@@ -102,11 +102,14 @@ SOAP 1.1, in that of SOAP 1.2, or in none, which is taken for SOAP 1.1. In every
 version of the media type: `application/soap+xml` gives SOAP 1.2, anything else, or none, SOAP 1.1. A
 `VersionMismatch` therefore goes by the media type.
 
-The root element can be made out if nothing but the XML declaration, comments, processing instructions, `<!`
-declarations (a document type declaration, or one that may not stand there) and white space stands before its
-start tag (a CDATA section or a character reference there hides the root element, also an empty one or one
-that stands for white space), and the tag can be read in UTF-8, UTF-16 or an encoding that agrees with ASCII.
-The media type decides although an `Envelope` may be there:
+The root element can be made out if nothing stands before its start tag but a byte-order mark, the XML
+declaration, comments, processing instructions, a document type declaration (or another declaration `<!…>`,
+but not `<!>`, `<!-x>` or a section `<![…]]>`) and white space (space, tab, carriage return and line feed,
+written as such), and the tag can be read in UTF-8, UTF-16 or an encoding that agrees with ASCII. What hides
+the root element does so for refusals made while the document is read; a request that this scan accepts and
+that is refused later, for a missing `Body`, an unknown operation or content that cannot be decoded, is
+answered in the version of its `Envelope`, whatever stands before it. The media type decides although an
+`Envelope` may be there:
 
 - if there is no free request slot, since nothing of the request is read then;
 - if the request is too large, or there is no request memory for it, and the part that was read of it ends
