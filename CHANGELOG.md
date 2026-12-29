@@ -62,7 +62,7 @@ work towards the first beta. Code that uses the library: read
 - A request beyond `MaxConcurrentRequests` or `MaxConcurrentPolledRefresh` gets `E_OUTOFMEMORY` instead of `E_BUSY`, which now only refers to a concurrent polled refresh.
 - A `Read` or `Write` without items is an `E_FAIL` fault instead of an empty success.
 - Every fault and vendor code has a text: that of `Config.ErrorText` for the request's locale, else a built-in English one. Refusals for lack of capacity do not ask `Config.ErrorText`.
-- A request is answered in the SOAP version of its envelope, also if it is refused while being read. One refused before that, for lack of a free slot, and one whose envelope is in an unknown namespace are answered as the `Content-Type` says, as is one refused before its envelope can be read and in whose first bytes no SOAP namespace is found.
+- A request is answered in the SOAP version of its envelope, also if it is refused while being read. One refused before its envelope is processed is answered in the version of the namespace of its root element if that can be made out, and otherwise as the `Content-Type` says; one refused for lack of a free slot and one whose envelope is in an unknown namespace are answered as the `Content-Type` says.
 - A number that does not fit the requested or written type is `E_RANGE` instead of `E_BADTYPE`.
 - An empty `Body` is a malformed request, not `E_NOTSUPPORTED`.
 - The server says when a failed or late `Write` may have taken effect.
@@ -95,13 +95,13 @@ work towards the first beta. Code that uses the library: read
 - The `charset` of `Content-Type` now names the encoding, like a byte-order mark and the XML declaration; before, it was ignored. A request is processed only if every name is known and it is the same text in each encoding named. Names are those IANA registers, `utf8`, `ascii` and `cp1252`; other spellings that were read before, such as `iso88591`, `utf_8`, `usascii` and `windows1252`, are refused.
 - Also refused as a whole: bytes that are not legal in the encoding, that is invalid UTF-8 anywhere, in UTF-16 an unpaired or misordered surrogate or an odd number of bytes, and in US-ASCII a byte above 0x7F. Before, invalid UTF-8 in a comment or processing instruction was ignored, an unpaired surrogate became U+FFFD, an odd byte was dropped and US-ASCII was read as ISO-8859-1.
 - The XML declaration is read by the grammar of XML 1.0, at most 1024 bytes; one that does not match is refused. Before, an encoding written with white space around `=` could be overlooked.
-- Also refused: a `Content-Type` over 1024 bytes, header lines that differ, a `charset*` parameter, and a header that cannot be read and contains `charset`.
+- Also refused: a `Content-Type` over 1024 bytes, header lines that differ, a `charset*` parameter, and a header that cannot be read and contains `charset`. Empty parameters (`;;`) are allowed.
 - The bytes 0x80 to 0x9F of Windows-1252 are read as its characters, such as `€`; before, as those of ISO-8859-1.
 
 #### Subscriptions, Browse and HTTP
 
 - With `ReturnValuesOnReply="false"` the first polled refresh delivers every initial value.
-- With a `ChangeNotifier`, an event older than a value the server has read meanwhile is dropped, without `DataBufferOverflow`. `Read` and the events of an item have to take their timestamps from the same clock.
+- With a `ChangeNotifier`, an event older than a value the server has read meanwhile is dropped, without `DataBufferOverflow`. `Read` and the events of an item have to take their timestamps from the same clock; a dropped event is logged.
 - A `SubscribeResponse` lists only items with a condition unless values were asked for. An item whose value the server did not get to is not an error; the value follows with the next refresh (meanwhile `badWaitingForInitialData`, if values were asked for).
 - `Subscribe` rejects with `E_BADTYPE` an item whose value can never be converted to its `ReqType`; if all items are rejected, no subscription is created.
 - An item with a revised sampling rate has `S_UNSUPPORTEDRATE` and is not reported as bad. The list's `RevisedSamplingRate` is that of the fastest item, or the requested list rate if longer.
@@ -159,7 +159,7 @@ work towards the first beta. Code that uses the library: read
 - `xmlda`: `Value.ConvertTo` with `ConversionError`, `ErrNotConvertible` and `ErrValueOutOfRange`; `NoTimezone`; `CheckEncodable` on `Value` and `OPCQuality`; `ValidText`; `NewNullableStringArray` and `Array.NullableStrings`.
 - `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and `BrowseFilter`, push, cancellation and modified results. Among the checks of writes, `WriteBadQualityKeepsTheValue` and `WriteQualityAndTimestampAlike` check the two rules for a quality and a timestamp, and `WriteKeepsTheItemsType` also sees a type that changes with a write applied up to 2 s late. **It writes to `Fixture.WritableItem`**, also a quality that is not good and a value of the wrong type. It restores value, quality and timestamp only as far as the backend allows, with a `NOTE` where it cannot: run it against a test instance, never a live plant.
 - `backendtest` waits at most 30 s for a backend call (longer for large reads), with no setting to change it. With large fixtures or slow devices, give `go test` a longer `-timeout`.
-- The example backend keeps an item's type and range on `Write`, understands DA name filters, and falls back to polling when a watcher lags.
+- The example backend keeps an item's type and range on `Write`, understands DA name filters, answers a `VendorFilter` with `E_INVALIDFILTER`, and falls back to polling when a watcher lags.
 
 ### Performance
 
