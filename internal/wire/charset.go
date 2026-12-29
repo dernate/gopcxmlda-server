@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -21,7 +22,8 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 // normalizeDocument returns the document in raw as UTF-8 without
 // byte-order mark and without XML declaration. It is the only place in
 // this package that decides about the encoding, and it decodes raw at most
-// once for each encoding, never what it has decoded.
+// once for each encoding, never what it has decoded, and no further than to
+// the first refusal: at most three decodings, of which it holds two.
 //
 // Leaving that to encoding/xml's CharsetReader hook is not safe. The
 // decoder calls the hook for EVERY <?xml … encoding="…"?> it meets,
@@ -52,7 +54,16 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 // it. err is for what leaves none.
 func normalizeDocument(raw []byte, charsets []string, maxSize int64) (doc []byte, use charsetUse, err error) {
 	var named []namedEncoding
+	// UTF-16 without a byte order is in the one the first bytes show.
+	wide := looksLikeUTF16(raw)
+	shown := encUTF16LE
+	if wide && guessUTF16Endianness(raw) {
+		shown = encUTF16BE
+	}
 	name := func(e encoding, by string) {
+		if e == encUTF16 {
+			e = shown
+		}
 		if !slices.ContainsFunc(named, func(n namedEncoding) bool { return n.e == e }) {
 			named = append(named, namedEncoding{e, by})
 		}
@@ -60,16 +71,10 @@ func normalizeDocument(raw []byte, charsets []string, maxSize int64) (doc []byte
 	// scan is raw as far as its first bytes tell how to read it: what the
 	// declaration and, of a refused document, the Envelope are taken from.
 	scan, marked := raw, false
-	wide := looksLikeUTF16(raw)
 	switch {
 	case wide:
-		bigEndian := guessUTF16Endianness(raw)
-		e := encUTF16LE
-		if bigEndian {
-			e = encUTF16BE
-		}
-		name(e, "its first bytes")
-		scan = decodeUTF16(raw, bigEndian)
+		name(shown, "its first bytes")
+		scan = decodeUTF16(raw, shown == encUTF16BE)
 	case bytes.HasPrefix(raw, utf8BOM):
 		name(encUTF8, "its byte-order mark")
 		scan, marked = raw[len(utf8BOM):], true
@@ -108,7 +113,16 @@ func normalizeDocument(raw []byte, charsets []string, maxSize int64) (doc []byte
 
 	var text []byte
 	for i, n := range named {
-		decoded, valid := n.e.decode(raw)
+		if use.refusal != nil {
+			break
+		}
+		var decoded []byte
+		var valid bool
+		if wide && n.e == shown {
+			decoded, valid = scan, isUTF16(raw, shown == encUTF16BE)
+		} else {
+			decoded, valid = n.e.decode(raw)
+		}
 		switch {
 		case !valid:
 			refuse(fmt.Errorf("xmlda: the document is not valid %s", n.e.family()))
@@ -192,7 +206,8 @@ func (e encoding) family() encoding {
 
 // decode returns raw as UTF-8; valid is false if raw has bytes that are not
 // legal in e. A byte-order mark is left out where it is that of e, and is
-// text otherwise.
+// text otherwise. The text can be raw itself. e has a byte order if it is
+// UTF-16.
 func (e encoding) decode(raw []byte) (text []byte, valid bool) {
 	switch e {
 	case encUTF8:
@@ -205,7 +220,7 @@ func (e encoding) decode(raw []byte) (text []byte, valid bool) {
 	case encWindows1252:
 		return decodeSingleByte(raw, &windows1252), true
 	}
-	bigEndian := e == encUTF16BE || e == encUTF16 && guessUTF16Endianness(raw)
+	bigEndian := e == encUTF16BE
 	return decodeUTF16(raw, bigEndian), isUTF16(raw, bigEndian)
 }
 
@@ -448,20 +463,38 @@ func isUTF16(raw []byte, bigEndian bool) bool {
 
 // decodeUTF16 transcodes raw to UTF-8, dropping a leading BOM. An odd
 // trailing byte is ignored rather than fatal: it can only be a truncated
-// document, which the XML parser then reports in its own terms.
+// document, which the XML parser then reports in its own terms. A surrogate
+// that is not one of a pair becomes U+FFFD; isUTF16 tells that there is one.
 func decodeUTF16(raw []byte, bigEndian bool) []byte {
 	if len(raw) >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF)) {
 		raw = raw[2:]
 	}
-	units := make([]uint16, 0, len(raw)/2)
-	for i := 0; i+1 < len(raw); i += 2 {
-		if bigEndian {
-			units = append(units, uint16(raw[i])<<8|uint16(raw[i+1]))
-		} else {
-			units = append(units, uint16(raw[i+1])<<8|uint16(raw[i]))
+	var order binary.ByteOrder = binary.LittleEndian
+	if bigEndian {
+		order = binary.BigEndian
+	}
+	// Twice over the text: the size first, so that it is allocated once.
+	runes := func(yield func(rune)) {
+		for i := 0; i+1 < len(raw); i += 2 {
+			r := rune(order.Uint16(raw[i:]))
+			if utf16.IsSurrogate(r) {
+				pair := utf8.RuneError
+				if i+3 < len(raw) {
+					pair = utf16.DecodeRune(r, rune(order.Uint16(raw[i+2:])))
+				}
+				if pair != utf8.RuneError { // no pair stands for U+FFFD
+					i += 2
+				}
+				r = pair
+			}
+			yield(r)
 		}
 	}
-	return []byte(string(utf16.Decode(units)))
+	size := 0
+	runes(func(r rune) { size += utf8.RuneLen(r) })
+	out := make([]byte, 0, size)
+	runes(func(r rune) { out = utf8.AppendRune(out, r) })
+	return out
 }
 
 // windows1252 holds the characters of the bytes 0x80 to 0x9F in
@@ -475,15 +508,24 @@ var windows1252 = [32]rune{
 
 // decodeSingleByte transcodes raw to UTF-8 from ISO-8859-1, where every byte
 // is the code point of the same value. If c1 is set, it replaces those of
-// the bytes 0x80 to 0x9F.
+// the bytes 0x80 to 0x9F. A raw of ASCII alone is returned as it is.
 func decodeSingleByte(raw []byte, c1 *[32]rune) []byte {
-	out := make([]byte, 0, len(raw)+len(raw)/4)
-	for _, b := range raw {
-		r := rune(b)
+	char := func(b byte) rune {
 		if c1 != nil && 0x80 <= b && b <= 0x9F {
-			r = c1[b-0x80]
+			return c1[b-0x80]
 		}
-		out = utf8.AppendRune(out, r)
+		return rune(b)
+	}
+	size := 0
+	for _, b := range raw {
+		size += utf8.RuneLen(char(b))
+	}
+	if size == len(raw) {
+		return raw
+	}
+	out := make([]byte, 0, size)
+	for _, b := range raw {
+		out = utf8.AppendRune(out, char(b))
 	}
 	return out
 }

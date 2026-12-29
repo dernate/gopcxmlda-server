@@ -2,8 +2,10 @@ package wire
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // TestNewDocumentWithCharset pins the rule about the encoding: every name is
@@ -79,5 +81,62 @@ func TestDocumentCharset_Explained(t *testing.T) {
 	var tooMany *TooManyItemsError
 	if !errors.As(err, &refused) || !errors.As(err, &tooMany) || !strings.Contains(err.Error(), "read as ISO-8859-1") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// TestNormalizeDocument_Memory: however often an encoding is named, deciding
+// about it takes a small multiple of the request, not one decoding for each
+// name.
+func TestNormalizeDocument_Memory(t *testing.T) {
+	text := "<a>" + strings.Repeat("text with an ü and a € ", 40_000) + "</a>"
+	wide := []byte{0xff, 0xfe}
+	for _, u := range utf16.Encode([]rune(`<?xml version="1.0" encoding="UTF-16"?>` + text)) {
+		wide = append(wide, byte(u), byte(u>>8))
+	}
+	ascii := []byte("<a>" + strings.Repeat("a", 1<<20) + "</a>")
+	latin1 := []byte("<a>" + strings.Repeat("\xfc", 1<<20) + "</a>")
+	for name, c := range map[string]struct {
+		raw      []byte
+		charsets []string
+		most     float64 // times the request
+		refused  bool
+	}{
+		"UTF-16":            {wide, []string{"utf-16"}, 2, false},
+		"UTF-16, all names": {wide, []string{"utf-16", "utf-16le", "csutf16", "csutf16le"}, 2, false},
+		"ASCII, all names":  {ascii, []string{"utf-8", "us-ascii", "latin1", "cp1252"}, 0.1, false},
+		// ISO-8859-1 and Windows-1252 give the same text, each twice the request.
+		"two single bytes":             {latin1, []string{"latin1", "cp1252", "l1"}, 4.5, false},
+		"nothing after the first miss": {latin1, []string{"utf-8", "latin1", "cp1252"}, 0.1, true},
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, use, err := normalizeDocument(c.raw, c.charsets, 0)
+		runtime.ReadMemStats(&after)
+		if err != nil || (use.refusal != nil) != c.refused {
+			t.Fatalf("%s: %v, %v", name, err, use.refusal)
+		}
+		if got := float64(after.TotalAlloc-before.TotalAlloc) / float64(len(c.raw)); got > c.most {
+			t.Errorf("%s: %.2f times the request was allocated, at most %v", name, got, c.most)
+		}
+	}
+}
+
+// TestDecodeUTF16_AsTheStandardLibrary: surrogates in every order, paired and
+// not.
+func TestDecodeUTF16_AsTheStandardLibrary(t *testing.T) {
+	set := []uint16{'a', 0xfc, 0x20ac, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000, 0xfffd}
+	for _, a := range set {
+		for _, b := range set {
+			for _, c := range set {
+				units := []uint16{a, b, c}
+				var raw []byte
+				for _, u := range units {
+					raw = append(raw, byte(u), byte(u>>8))
+				}
+				if got, want := string(decodeUTF16(raw, false)), string(utf16.Decode(units)); got != want {
+					t.Errorf("%04x: %q, want %q", units, got, want)
+				}
+			}
+		}
 	}
 }
