@@ -94,7 +94,8 @@ Every fault has status 500 because of Microsoft's .NET SOAP stack, see
 - Elements are in the namespace of OPC XML-DA, and result codes, property names and types are QNames:
   compare the namespace URI, not the prefix.
 - Replies use the SOAP version of the request, which the server takes from the envelope. A `VersionMismatch`
-  fault, and a refusal for lack of capacity given before the request is read, follow the `Content-Type`.
+  fault follows the `Content-Type`; so does a refusal given before the envelope is read, unless the namespace
+  is seen in what was read.
 - Send UTF-8. UTF-16, ISO-8859-1, Windows-1252 and US-ASCII are read too. The byte-order mark, the `charset` of
   the `Content-Type` and the XML declaration must not contradict each other: the server refuses a request that
   is not the same text in every encoding named, and any name it does not know

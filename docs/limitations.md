@@ -100,8 +100,8 @@ already taken too much work, and if its `ClientItemHandle` is longer than `MaxId
 refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means a concurrent
 refresh of the same subscription (§3.1.9, p.37). Why: the code is in the fault list of every operation and is
 what the server answers at all its other limits. Such refusals for overload are in English (`ErrorText` is not
-asked); one given before the request is read has the SOAP version that the `Content-Type` names
-(`application/soap+xml` for 1.2, else 1.1). **What to do:** repeat later; raise the limit (see [server
+asked); one given before the request is read has the SOAP version of the namespace seen in what was read of it, and
+else the one that the `Content-Type` names (`application/soap+xml` for 1.2, else 1.1). **What to do:** repeat later; raise the limit (see [server
 configuration](server-configuration.md)).
 
 A value within a few hundred bytes of `MaxResponseBytes` (more with long error texts or other items in the

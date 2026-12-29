@@ -22,8 +22,8 @@ All eight operations are implemented.
 ## SOAP
 
 Requests in SOAP 1.1 and 1.2 are accepted, told apart by the namespace of the envelope. The reply uses the
-same version, except for a `VersionMismatch` fault and a refusal for lack of capacity given before the request
-is read, which follow the `Content-Type`.
+same version, except for a `VersionMismatch` fault, which follows the `Content-Type`, and a refusal given before the
+envelope is read, which follows the `Content-Type` unless the namespace is seen in what was read.
 
 - Envelope: the namespace of SOAP 1.1 or of SOAP 1.2, or none, which is read as SOAP 1.1. Any other namespace
   is a `VersionMismatch` fault, in the form that the `Content-Type` names and without an `Upgrade` header block
