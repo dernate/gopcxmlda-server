@@ -58,6 +58,16 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		err error
 	}
 	resCh := make(chan watchResult)
+	ticket := m.calls.Ticket()
+	// giveUpWatch ends the waiting for WatchItems. The order matters: first
+	// the call is kept from being made, if it has not been.
+	giveUpWatch := func() {
+		entered := !ticket.Abandon()
+		stopWatch()
+		if entered {
+			call.giveUp()
+		}
+	}
 	// A backend slower than the wait below leaves this goroutine running past
 	// it, and Manager.Wait must still know about it. call covers only the
 	// time inside WatchItems.
@@ -87,6 +97,12 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 				res.err = errWatchPanicked
 			}
 		}()
+		// The wait below bounds that for a slot, too, by abandoning ticket.
+		if err := ticket.Enter(watchCtx); err != nil {
+			res.err, call.notEntered = err, true
+			return
+		}
+		defer ticket.Release()
 		res.ch, res.err = cn.WatchItems(watchCtx, watchItems)
 	})
 	if !tracked { // shutting down
@@ -129,8 +145,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		// here for the whole wait with nobody left to answer; and a poll
 		// chain for an already-cancelled subscription only creates a timer
 		// for stopPolling to tear down again.
-		stopWatch()
-		call.giveUp()
+		giveUpWatch()
 		return
 	case <-ctx.Done():
 		// The Subscribe request itself was abandoned (client hung up, or
@@ -140,8 +155,7 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		m.log.Warn("subscription: Subscribe request ended while awaiting WatchItems, falling back to polling",
 			"handle", s.handle.Short())
 	}
-	stopWatch()
-	call.giveUp()
+	giveUpWatch()
 	m.startPolling(s)
 }
 

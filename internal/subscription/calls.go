@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 )
 
@@ -257,6 +258,9 @@ type pendingCall struct {
 	mu       sync.Mutex
 	finished bool
 	givenUp  bool
+	// notEntered says that the call got no slot of Config.MaxConcurrentBackendCalls
+	// and was not made. Set on the call's goroutine before finish.
+	notEntered bool
 }
 
 type admission struct {
@@ -315,7 +319,8 @@ func (c *pendingCall) finish(operation, panicked string) {
 	c.finished = true
 	late := c.givenUp
 	for _, a := range c.gates {
-		a.gate.leave(c.key, a.repeated, late)
+		// A call that was not made says nothing about whether stuck ones answer.
+		a.gate.leave(c.key, a.repeated && !c.notEntered, late)
 	}
 	c.mu.Unlock()
 	if late && panicked != "" {
@@ -361,6 +366,10 @@ var errGoexit = errors.New("the backend ended the goroutine it was called on (ru
 // done, whether or not the backend respects ctx. The call must have been
 // admitted (beginCall).
 //
+// It is made once it has a slot of Config.MaxConcurrentBackendCalls, which it
+// keeps until it has returned. Waiting for that counts against ctx; if ctx is
+// done first, call is not run and the error is a backendslots.ErrNotEntered.
+//
 // If the backend panics, so does callBackend, on the caller's goroutine. It
 // does so with a string that includes the stack of the panic itself, which
 // nobody could see otherwise, and which any logger can print. Ending the
@@ -374,10 +383,14 @@ func callBackend[T any](ctx context.Context, c *pendingCall, operation string, c
 	start := c.m.clock.Now()
 	defer func() { c.m.metrics.ObserveBackendLatency(operation, c.m.clock.Now().Sub(start)) }()
 	done := make(chan result, 1)
+	ticket := c.m.calls.Ticket()
 	go func() {
 		var r result
 		returned := false
-		defer func() { c.finish(operation, r.panicked) }()
+		defer func() {
+			c.notEntered = errors.Is(r.err, backendslots.ErrNotEntered)
+			c.finish(operation, r.panicked)
+		}()
 		defer func() {
 			if rec := recover(); rec != nil {
 				r = result{panicked: fmt.Sprintf("%v\n%s", rec, debug.Stack())}
@@ -387,7 +400,10 @@ func callBackend[T any](ctx context.Context, c *pendingCall, operation string, c
 			done <- r // before finish, so that giveUp's "false" means it is there
 		}()
 		if r.err = ctx.Err(); r.err == nil {
-			r.v, r.err = call()
+			if r.err = ticket.Enter(ctx); r.err == nil {
+				defer ticket.Release() // first of all, however call ends
+				r.v, r.err = call()
+			}
 		}
 		returned = true
 	}()
@@ -396,6 +412,11 @@ func callBackend[T any](ctx context.Context, c *pendingCall, operation string, c
 	select {
 	case r = <-done:
 	case <-ctx.Done():
+		if ticket.Abandon() {
+			// The goroutine finishes c by itself; there is no call to leave behind.
+			var zero T
+			return zero, backendslots.NotEntered(ctx.Err())
+		}
 		if c.giveUp() {
 			var zero T
 			return zero, ctx.Err()
@@ -477,7 +498,8 @@ func (m *Manager) readForPoll(s *subState, items []*itemState, repeat, repeatOfA
 	results, err = callBackend(ctx, c, opPoll, func() ([]backend.Result[backend.ItemSample], error) {
 		return m.backend.Reader.Read(ctx, readItems)
 	})
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	// A read that was not made says nothing about its items.
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, backendslots.ErrNotEntered) {
 		hung = c
 	}
 	return results, hung, err

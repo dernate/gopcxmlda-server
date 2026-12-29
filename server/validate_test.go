@@ -31,7 +31,7 @@ func TestConfig_NegativeValues(t *testing.T) {
 		"MaxIdentifierLength": true, "MaxResponseBytes": true, "MaxBufferedBytes": true, "MaxElementDepth": true,
 		"MaxConcurrentPolledRefresh": true, "BackendTimeout": true, "MaxBrowseElements": true,
 		"MaxTotalSubscribedItems": true, "MaxTotalBufferedSamples": true, "MaxConcurrentRequests": true,
-		"MinSamplingRate": true, "MaxSubscriptionPingRate": true,
+		"MinSamplingRate": true, "MaxSubscriptionPingRate": true, "MaxConcurrentBackendCalls": true,
 		"ContinuationPointTTL": true, "StatusCacheTTL": true, "BodyReadTimeout": true, "ResponseWriteTimeout": true,
 
 		"MaxRequestBodyBytes": false, "RequestTimeout": false, "MaxPolledRefreshWait": false,

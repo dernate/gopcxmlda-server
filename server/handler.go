@@ -24,6 +24,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/internal/subscription"
@@ -108,6 +109,10 @@ type Handler struct {
 	// otherwise the load balancer keeps sending requests until the last
 	// moment. See Stats/HealthHandler.
 	shuttingDown atomic.Bool
+
+	// calls is the bound of Config.MaxConcurrentBackendCalls, shared with subs;
+	// nil when there is none.
+	calls *backendslots.Limiter
 
 	// reqSem bounds in-flight requests (Config.MaxConcurrentRequests);
 	// nil when the limit is disabled.
@@ -480,7 +485,10 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		pollSem = make(chan struct{}, cfg.MaxConcurrentPolledRefresh)
 	}
 
-	subs := subscription.NewManager(deps.Backend, clk, log, metrics, cfg.subscriptionConfig())
+	calls := backendslots.New(cfg.MaxConcurrentBackendCalls)
+	subsCfg := cfg.subscriptionConfig()
+	subsCfg.Calls = calls // one bound for both
+	subs := subscription.NewManager(deps.Backend, clk, log, metrics, subsCfg)
 
 	h := &Handler{
 		cfg:        cfg,
@@ -491,6 +499,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		log:        log,
 		metrics:    metrics,
 		subs:       subs,
+		calls:      calls,
 		cpKey:      cpKey,
 		reqSem:     reqSem,
 		pollSem:    pollSem,
@@ -524,6 +533,7 @@ func (h *Handler) wait(ctx context.Context) error {
 func (h *Handler) BeginShutdown() {
 	h.shuttingDown.Store(true)
 	h.subs.BeginShutdown()
+	h.calls.Close() // nobody waits for the backend from here on
 	h.problems.Flush(h.clk.Now())
 }
 

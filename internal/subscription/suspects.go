@@ -79,9 +79,8 @@ import (
 //  5. MaxConcurrentPolls is about polls only: up to three times as many
 //     while something hangs, and at least 1. If the backend ignores its
 //     context, the calls that were given up at their timeout and have not
-//     returned come on top of these, up to the limits of 7 and 11. No
-//     setting limits all calls to a device. One that takes a single request
-//     at a time must be protected inside the backend.
+//     returned come on top of these, up to the limits of 7 and 11.
+//     server.Config.MaxConcurrentBackendCalls bounds all calls to a device.
 //  6. A read of healthy items that takes longer than T can alternate between
 //     good and E_TIMEDOUT.
 //

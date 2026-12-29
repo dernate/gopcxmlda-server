@@ -24,6 +24,7 @@ func TestConfig_Defaults(t *testing.T) {
 		"MaxConcurrentRequests":      1024,
 		"MaxConcurrentPolledRefresh": 768,
 		"MaxConcurrentPolls":         32,
+		"MaxConcurrentBackendCalls":  -1,
 		// Subscriptions.
 		"MaxConcurrentSubscriptions":  10000,
 		"MaxItemsPerSubscription":     1000,

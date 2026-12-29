@@ -705,7 +705,8 @@ func ErrorCodeFor(err error) xmlda.ErrorCode {
 // error condition callers must special-case beyond a nil check.
 //
 // Their methods are called from several goroutines at once, also the same
-// method. The package comment says who may change what is passed between them
+// method, unless server.Config.MaxConcurrentBackendCalls is 1: that field
+// bounds how many calls are inside them at once. The package comment says who may change what is passed between them
 // and the server.
 type Backend struct {
 	Status     StatusProvider

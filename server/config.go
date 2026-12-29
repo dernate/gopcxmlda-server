@@ -265,11 +265,38 @@ type Config struct {
 	// sampling rates and watches, and 128 for the engineering unit ranges that
 	// a Deadband needs; what the others leave has no limit.
 	//
-	// No setting limits all calls to a device together: a backend whose device
-	// needs that, above all one that does a single request at a time, must
-	// queue them itself, with a mutex or semaphore that stops waiting when the
-	// call's context ends.
+	// To limit all calls to a device together, set MaxConcurrentBackendCalls.
 	MaxConcurrentPolls int
+	// MaxConcurrentBackendCalls bounds how many calls of the backend are inside
+	// it at the same time, of all methods together: GetStatus, Read, Write,
+	// Browse, GetProperties, ReviseSamplingRates and WatchItems, whether a
+	// request makes them or a subscription. Of WatchItems it is the call that
+	// counts, not the watch or its events. 1 is the setting for a device that
+	// takes one request at a time.
+	//
+	// A call keeps its slot until the method has returned, also if the server
+	// has given it up by then: at a timeout, or with its request or
+	// subscription gone. A method that does not return therefore keeps its
+	// slot for ever, and with a bound of 1 nothing is called any more.
+	//
+	// A call that finds no slot free waits, in the order of coming. The wait
+	// counts against the time the call has: BackendTimeout, the request's
+	// deadline or PollTimeout, as they apply to it. One that gets no slot in
+	// time ends as if the backend had not answered in time, E_TIMEDOUT for
+	// the most, and the method is not called for it. What can be done without
+	// is then done without, as after a timeout: Subscribe keeps the requested
+	// sampling rates or ignores deadbands, and polls instead of watching. A
+	// poll that was not made does not make its items suspects of hanging.
+	// Shutdown and BeginShutdown end all waiting; from then on a call that
+	// finds no slot free fails at once.
+	//
+	// Zero, the default, sets no bound, and so does a negative value;
+	// WithDefaults makes a zero -1.
+	//
+	// The other limits hold as well, and the tighter one applies.
+	// MaxConcurrentRequests counts requests, those waiting here included, and
+	// MaxConcurrentPolls the reads of polling, those waiting here included.
+	MaxConcurrentBackendCalls int
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
 	// subscription may go without a poll before it counts as one
@@ -701,6 +728,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.MaxConcurrentRequests == 0 {
 		c.MaxConcurrentRequests = 1024
+	}
+	if c.MaxConcurrentBackendCalls == 0 {
+		c.MaxConcurrentBackendCalls = -1 // no bound
 	}
 	if c.ContinuationPointTTL == 0 {
 		c.ContinuationPointTTL = 10 * time.Minute
