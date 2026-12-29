@@ -118,9 +118,10 @@ refused.
 
 A request for `de-AT` to a server that lists `de-DE` is answered in `de-DE`, and `RevisedLocaleID` says so.
 Without a match the default locale is used, while §2.4 (p.11) asks for the default one already if the server
-does not support `de` itself. **What to do:** list `de` too, or name a supported locale exactly. If a client asks for another locale and gets the
-invariant one, the reply has `RevisedLocaleID=""`. A backend that returns no `SupportedLocaleIDs` is only
-logged, and the `GetStatus` reply then has no such element, although at least one is asked for (§3.2.2, p.45).
+does not support `de` itself. **What to do:** list `de` too, or name a supported locale exactly. If a client
+asks for another locale and gets the invariant one, the reply has `RevisedLocaleID=""`. A backend that returns
+no `SupportedLocaleIDs` is only logged, and the `GetStatus` reply then has no such element, although at least
+one is asked for (§3.2.2, p.45).
 
 ### Pushed values are neither sorted nor thinned
 
@@ -154,8 +155,8 @@ the requested list rate if that is longer. §2.5.3 (p.17) asks for "Minimum (Fas
 Rates)": "If RqtSR-List > Minimum (Fastest Supported Item Sampling Rates) Then RevisedSamplingRate-List =
 RqtSR-List Else RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling Rates)". The two differ
 when an item asks for a slower rate than it supports: for a list of 50 ms with items that ask for 5 s and 7 s
-the reply says 5 s, although the items could be sampled faster. **What to do:** take the rate as how often a refresh can have
-something new; for what an item supports, ask for it with a shorter rate.
+the reply says 5 s, although the items could be sampled faster. **What to do:** take the rate as how often a
+refresh can have something new; for what an item supports, ask for it with a shorter rate.
 
 ### A full shared buffer does not discard the oldest values
 
