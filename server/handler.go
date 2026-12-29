@@ -1064,11 +1064,11 @@ func acceptableContentType(ct string) bool {
 // one that finds no free slot, of which nothing is read. One that is too large,
 // or for which there is no memory, if the part that was read ends before the
 // start tag of the root element does. One that is not well-formed up to the end
-// of that tag, for text, a CDATA section or broken markup before it, a
-// declaration without "?>" or an attribute in it; a declaration "<!…>" that may
-// not stand there is passed over, as the scan of the document does, but "<!-x>"
-// and "<!>" are not. One in an encoding in which no "<" can be seen, such as
-// UTF-32. One whose tag does not end within the first 64 KiB, if the scan of the
+// of that tag, for text, a CDATA section, a character reference or broken
+// markup before it, a declaration without "?>" or an attribute in it; a
+// declaration "<!…>" that may not stand there is passed over, as the scan of the
+// document does, but "<!-x>" and "<!>" are not. One in an encoding in which no
+// "<" can be seen, such as UTF-32. One whose tag does not end within the first 64 KiB, if the scan of the
 // document does not get to it either. And one whose root has a prefix that it
 // does not declare: its namespace is undefined, not none.
 func faultVersion(r *http.Request, root xml.Name) soap.Version {
