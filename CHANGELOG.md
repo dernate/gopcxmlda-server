@@ -62,7 +62,10 @@ work towards the first beta. Code that uses the library: read
 - A request beyond `MaxConcurrentRequests` or `MaxConcurrentPolledRefresh` gets `E_OUTOFMEMORY` instead of `E_BUSY`, which now only refers to a concurrent polled refresh.
 - A `Read` or `Write` without items is an `E_FAIL` fault instead of an empty success.
 - Every fault and vendor code has a text: that of `Config.ErrorText` for the request's locale, else a built-in English one. Refusals for lack of capacity do not ask `Config.ErrorText`.
-- A request is answered in the SOAP version of its envelope, also if it is refused while being read. One refused before its envelope is processed is answered in the version of the namespace of its root element if that can be made out, and otherwise as the `Content-Type` says; one refused for lack of a free slot and one whose envelope is in an unknown namespace are answered as the `Content-Type` says.
+- A request that the server processes is answered in the SOAP version of its envelope. One that it refuses
+  without processing the envelope is answered in that version too if the envelope can be made out and is one
+  the server would process, and otherwise as the `Content-Type` says ([the
+  rule](docs/specification/error-mapping.md#faults-on-the-wire)).
 - A number that does not fit the requested or written type is `E_RANGE` instead of `E_BADTYPE`.
 - An empty `Body` is a malformed request, not `E_NOTSUPPORTED`.
 - The server says when a failed or late `Write` may have taken effect.
