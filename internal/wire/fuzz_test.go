@@ -380,6 +380,7 @@ var headerParameters = []struct {
 	{text: `action="a;charset=koi8-r"`},
 	{text: `action="a\";charset=koi8-r"`},
 	{text: `action="urn:charset*"`},
+	{text: `action="a;charset*=x"`},
 	{text: "charset*=utf-8''utf-8", extended: true},
 	{text: "charset*0=utf-8", extended: true},
 }

@@ -517,12 +517,17 @@ type WatchRequest struct {
 // Read and the events of an item must take their timestamps from the same
 // clock. The server reads a watched item itself, and an event stamped earlier
 // than what that read returned is taken for one that was still on its way: it
-// is dropped, and the client does not get it, so that the values of the item
-// stay in the order of time (§2.5.4, p.18). That is so until an event with the
-// timestamp of the read or a later one arrives; one with no timestamp is never
-// dropped. The server reads the item again a sampling period after a drop, so
-// with a clock that stays behind it goes on. It logs a warning for the first
-// drop of an item and, at most once an hour, how many followed.
+// is dropped, and the client does not get it, so that it does not replace the
+// newer value (§2.5.4, p.18). If the item has an E_ condition at that time, an
+// older event that reports no failure ends it instead, and the client gets the
+// value last read. All this is so until an event with the timestamp of the read
+// or a later one arrives, after which the order of the events is not looked at
+// until the next read; an event with no timestamp is never dropped. The server
+// reads the item again a sampling period after a drop, so with a clock that
+// stays behind it goes on. It logs a warning for the first drop of an item and,
+// at most once an hour, how many followed. Only ten items have such lines of
+// their own at a time: all further ones share one, which names the first of
+// them.
 //
 // A ChangeEvent is sent as a copy, so the backend may use its own again for the
 // next one. Only what Err points to must not change any more.
@@ -630,8 +635,10 @@ type ChangeNotifier interface {
 // Not every failed call is a fault. An error of Read when the server polls the
 // items of a subscription becomes their ResultID. A Read or Write that fails
 // after the RequestDeadline of the request has passed gives its items
-// E_TIMEDOUT instead. An error of WatchItems or ReviseSamplingRates does not
-// reach the client.
+// E_TIMEDOUT instead. If the Read after a Write with ReturnValuesOnReply fails,
+// the Write has succeeded and the reply lacks the values; if the GetProperties
+// for the engineering unit ranges of a Deadband fails, the Deadband is ignored.
+// An error of WatchItems or ReviseSamplingRates does not reach the client.
 //
 // The specification names these codes for the faults of the operations,
 // besides E_FAIL and E_OUTOFMEMORY, which fit all of them. E_SERVERSTATE and

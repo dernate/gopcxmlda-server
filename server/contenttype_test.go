@@ -114,8 +114,9 @@ func TestContentType_Statuses(t *testing.T) {
 		`text/xml; action="a\";charset=utf-8"; charset=iso-8859-1; x=y:z`: ok,
 		"text/xml; xcharset=iso-8859-1":                                   ok, "text/xml; xcharset=iso-8859-1; y=a:b": ok,
 		"text/xml; action=urn:a; charset=iso-8859-1": ok, "application/soap+xml; charset=iso-8859-1; action=urn:a": ok,
-		"text/xml; charset\u00a0=iso-8859-1": ok, // A parameter may be empty (RFC 9110 §5.6.6).
-		"text/xml;;":                         ok, "text/xml;; charset=iso-8859-1": ok, "application/soap+xml;;charset=utf-8": ok,
+		"text/xml; charset\u00a0=iso-8859-1": ok,
+		// A parameter may be empty (RFC 9110 §5.6.6).
+		"text/xml;;": ok, "text/xml;; charset=iso-8859-1": ok, "application/soap+xml;;charset=utf-8": ok,
 		"text/xml; charset=utf-8;;": ok, "text/xml; ;\t; charset=utf-8 ; ;": ok, "text/xml;; action=urn:a;;": ok,
 		// Only the names of parameters count, not what stands in a value.
 		`text/xml; action="urn:charset*"`: ok, `text/xml; action="charset*=x"`: ok, `text/xml; action="charset=x"`: ok,

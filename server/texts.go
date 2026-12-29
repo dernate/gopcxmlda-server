@@ -138,6 +138,9 @@ type faultWriter struct {
 	doc *wire.Document
 	// refused is what is known of a request that is no Document.
 	refused *wire.DocumentError
+	// unprocessed is the SOAP version of every fault while the request's
+	// Envelope is not processed (faultVersion), and nil once it is.
+	unprocessed *soap.Version
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

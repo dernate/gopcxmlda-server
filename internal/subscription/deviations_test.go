@@ -55,9 +55,9 @@ func TestPush_Deviation_EventsAreNotPutInOrderOfTime(t *testing.T) {
 // from REQ-SUBSCRIPTION-019: "the client should only expect values at the
 // negotiated SamplingRate" (p.16), servers are expected to "deliver values in
 // which the interval between timestamps is as close to the SamplingRate as
-// possible" (p.17), and a value of an exception based item is "not returned"
-// at a sampling rate that is too coarse for it (note on p.20). Pushed events are
-// not thinned: keeping to the rate is up to the backend (WatchRequest).
+// possible" (p.17), and of a value of an exception based item the note on p.20
+// says: "If Sampling Rate for B101=2, then this value would not be returned".
+// Pushed events are not thinned: keeping to the rate is up to the backend (WatchRequest).
 func TestPush_Deviation_EventsAreNotThinnedToTheSamplingRate(t *testing.T) {
 	for name, tc := range map[string]struct {
 		buffering bool

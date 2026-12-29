@@ -793,6 +793,8 @@ type DocumentError struct {
 	// EnvelopeNamespace is the namespace of the root element, as
 	// Document.EnvelopeNamespace returns it; "" if none was reached.
 	EnvelopeNamespace string
+	// RootLocal is the local name of the root element; "" if none was reached.
+	RootLocal string
 	// Operation is the operation the document asks for; the zero Operation
 	// if that was not reached or is not one of the eight.
 	Operation Operation
@@ -854,6 +856,7 @@ func NewDocumentWithCharset(raw []byte, charsets []string, limits DocumentLimits
 	if err != nil {
 		return nil, &DocumentError{
 			EnvelopeNamespace: head.envNS,
+			RootLocal:         head.rootLocal,
 			Operation:         operations[xmlda.QName{Space: head.op.Space, Local: head.op.Local}],
 			Err:               use.explain(err),
 			rootUnread:        use.refusal != nil && head.rootLocal == "",
