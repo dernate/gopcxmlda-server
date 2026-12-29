@@ -2,7 +2,6 @@ package wire
 
 import (
 	"bytes"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -143,32 +142,116 @@ func (e *DocumentTooLargeError) Error() string {
 // with, zero if there is none, and the encoding it names, "" if it names
 // none.
 //
-// The declaration alone is given to encoding/xml, so that what counts as
-// one, and the check of its version, stay exactly the decoder's own.
+// It reads the declaration by the grammar of XML 1.0 §2.8 and §4.3.3:
+//
+//	XMLDecl ::= '<?xml' VersionInfo EncodingDecl? SDDecl? S? '?>'
+//
+// What begins like a declaration and does not match is an error, never a
+// document without one: its encoding would be guessed against what the
+// sender wrote. encoding/xml cannot be asked — it looks for the literal
+// "encoding=" and overlooks the white space XML allows around the "=".
 func readXMLDeclaration(raw []byte) (length int, label string, err error) {
-	if !bytes.HasPrefix(raw, []byte("<?xml")) {
+	rest, ok := bytes.CutPrefix(raw, []byte("<?xml"))
+	// <?xml-stylesheet …?> and the like are other instructions.
+	if !ok || len(rest) == 0 || !isXMLSpace(rest[0]) && rest[0] != '?' {
 		return 0, "", nil
 	}
-	end := bytes.Index(raw, []byte("?>"))
+	d := declarationReader{rest: rest}
+	version, found := d.pseudoAttribute("version")
+	if !found {
+		d.fail("it does not begin with the version")
+	} else if !isVersionNum(version) {
+		d.fail("%q is no version number", version)
+	} else if version != "1.0" && d.err == nil {
+		// Worded as encoding/xml words it.
+		d.err = fmt.Errorf("xmlda: unsupported version %q; only version 1.0 is supported", version)
+	}
+	if name, found := d.pseudoAttribute("encoding"); found {
+		if !isEncName(name) {
+			d.fail("%q is no encoding name", name)
+		}
+		label = name
+	}
+	if standalone, found := d.pseudoAttribute("standalone"); found && standalone != "yes" && standalone != "no" {
+		d.fail("standalone is %q, neither yes nor no", standalone)
+	}
+	d.skipSpace()
+	after, closed := bytes.CutPrefix(d.rest, []byte("?>"))
+	if !closed {
+		d.fail(`expected encoding, standalone or "?>" at this place`)
+	}
+	if d.err != nil {
+		return 0, "", d.err
+	}
+	return len(raw) - len(after), label, nil
+}
+
+// declarationReader reads the pseudo-attributes of an XML declaration and
+// keeps the first error.
+type declarationReader struct {
+	rest []byte
+	err  error
+}
+
+func (d *declarationReader) fail(format string, args ...any) {
+	if d.err == nil {
+		d.err = fmt.Errorf("xmlda: XML declaration: "+format, args...)
+	}
+}
+
+func (d *declarationReader) skipSpace() (skipped bool) {
+	for len(d.rest) > 0 && isXMLSpace(d.rest[0]) {
+		d.rest, skipped = d.rest[1:], true
+	}
+	return skipped
+}
+
+// pseudoAttribute consumes S name Eq and a quoted value, if name comes next.
+func (d *declarationReader) pseudoAttribute(name string) (value string, found bool) {
+	before := d.rest
+	if d.err != nil || !d.skipSpace() || !bytes.HasPrefix(d.rest, []byte(name)) {
+		d.rest = before
+		return "", false
+	}
+	d.rest = d.rest[len(name):]
+	d.skipSpace()
+	if len(d.rest) == 0 || d.rest[0] != '=' {
+		d.fail(`%s is not followed by "="`, name)
+		return "", false
+	}
+	d.rest = d.rest[1:]
+	d.skipSpace()
+	if len(d.rest) == 0 || d.rest[0] != '"' && d.rest[0] != '\'' {
+		d.fail("the value of %s is not quoted", name)
+		return "", false
+	}
+	end := bytes.IndexByte(d.rest[1:], d.rest[0])
 	if end < 0 {
-		return 0, "", nil // the decoder reports the unterminated instruction
+		d.fail("the value of %s does not end", name)
+		return "", false
 	}
-	length = end + len("?>")
-	d := xml.NewDecoder(bytes.NewReader(raw[:length]))
-	d.CharsetReader = func(l string, _ io.Reader) (io.Reader, error) {
-		label = l
-		return strings.NewReader(""), nil
+	value, d.rest = string(d.rest[1:1+end]), d.rest[end+2:]
+	return value, true
+}
+
+// isXMLSpace reports whether c is white space, the S of XML 1.0 [3].
+func isXMLSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+// isVersionNum is VersionNum ::= '1.' [0-9]+.
+func isVersionNum(s string) bool {
+	digits, ok := strings.CutPrefix(s, "1.")
+	return ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+}
+
+// isEncName is EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')*.
+func isEncName(s string) bool {
+	for i, c := range []byte(s) {
+		letter := 'a' <= c|0x20 && c|0x20 <= 'z'
+		if !letter && (i == 0 || !('0' <= c && c <= '9' || c == '.' || c == '_' || c == '-')) {
+			return false
+		}
 	}
-	tok, err := d.RawToken()
-	if err != nil {
-		return 0, "", fmt.Errorf("xmlda: reading the XML declaration: %w", err)
-	}
-	if pi, ok := tok.(xml.ProcInst); !ok || pi.Target != "xml" {
-		return 0, "", nil // e.g. <?xml-stylesheet …?>
-	} else if label == "" && bytes.Contains(pi.Inst, []byte("encoding")) {
-		label = "utf-8" // the decoder asks for no reader for this one
-	}
-	return length, label, nil
+	return s != ""
 }
 
 // errMisplacedDeclaration reports an XML declaration anywhere but at the

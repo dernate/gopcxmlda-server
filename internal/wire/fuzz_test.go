@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -206,6 +207,17 @@ func FuzzCharset(f *testing.F) {
 		f.Add([]byte(`<?xml version="1.0" encoding="`+enc+`"?><a b="`+"\xe4\x80\x9f"+`">ü</a>`), "")
 		f.Add([]byte("<a>\xe4\x80</a>"), enc)
 	}
+	// The declaration in the forms XML allows, and in some it does not.
+	for _, decl := range []string{
+		`<?xml version = "1.0" encoding = "ISO-8859-1" ?>`, "<?xml\tversion\n=\r'1.0'\tencoding\t=\t'iso-8859-1'?>",
+		`<?xml version="1.0" encoding ="US-ASCII" standalone= 'yes'?>`, `<?xml version="1.0" encoding= "Windows-1252"?>`,
+		`<?xml version="1.0" encoding=ISO-8859-1?>`, `<?xml version="1.0" standalone="yes" encoding="ISO-8859-1"?>`,
+		`<?xml encoding="ISO-8859-1"?>`, `<?xml version="1.0" encoding="UTF-8" encoding="ISO-8859-1"?>`,
+		` <?xml version="1.0" encoding="ISO-8859-1"?>`, `<?xml-stylesheet encoding="ISO-8859-1"?>`,
+	} {
+		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), "")
+		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), "windows-1252")
+	}
 	f.Add([]byte("\xef\xbb\xbf<a/>"), "")
 	f.Add([]byte("\xff\xfe<\x00a\x00/\x00>\x00"), "")
 	f.Add([]byte("\xfe\xff\x00<\x00a\x00/\x00>"), "iso-8859-1")
@@ -238,7 +250,7 @@ func FuzzCharset(f *testing.F) {
 		if !utf8.Valid(d.raw) {
 			t.Fatalf("accepted, but not UTF-8: %q", d.raw)
 		}
-		checkExact(t, raw, d.raw)
+		checkExact(t, raw, charset, d.raw)
 		if length, label, err := readXMLDeclaration(d.raw); err == nil && (length > 0 || label != "") {
 			t.Fatalf("an XML declaration is left: %q", d.raw)
 		}
@@ -553,60 +565,76 @@ func FuzzQNameScope(f *testing.F) {
 	})
 }
 
-// checkExact fails unless doc is what raw says in its encoding, with nothing
-// replaced and nothing left out: written in that encoding again it is the end of
-// raw, and what stands before it is a byte-order mark and an XML declaration.
-func checkExact(t *testing.T, raw, doc []byte) {
+// declarationGrammar is XMLDecl of XML 1.0, for version 1.0, written a second
+// time: the oracle for readXMLDeclaration.
+var declarationGrammar = func() *regexp.Regexp {
+	const s, eq = `[ \t\r\n]`, `[ \t\r\n]*=[ \t\r\n]*`
+	quoted := func(v string) string { return `(?:"` + v + `"|'` + v + `')` }
+	return regexp.MustCompile(`^<\?xml` + s + `+version` + eq + quoted(`1\.0`) +
+		`(?:` + s + `+encoding` + eq + quoted(`([A-Za-z][A-Za-z0-9._-]*)`) + `)?` +
+		`(?:` + s + `+standalone` + eq + quoted(`(?:yes|no)`) + `)?` + s + `*\?>`)
+}()
+
+// checkExact fails unless doc is what raw says in the encoding that applies to
+// it: the one of its byte-order mark or of its being UTF-16, else the one its
+// XML declaration names, else the one the transport named if that is one of the
+// single-byte tables, else UTF-8. Nothing is replaced and nothing left out, and
+// what stands before doc is at most a byte-order mark and an XML declaration.
+func checkExact(t *testing.T, raw []byte, charset string, doc []byte) {
 	t.Helper()
-	declarationOnly := func(before []byte) bool {
-		s := string(before)
-		return s == "" || strings.HasPrefix(s, "<?xml") && strings.HasSuffix(s, "?>")
-	}
+	text, known := bytes.CutPrefix(raw, utf8BOM)
 	if looksLikeUTF16(raw) {
-		var order binary.AppendByteOrder = binary.LittleEndian
+		var order binary.ByteOrder = binary.LittleEndian
 		if guessUTF16Endianness(raw) {
 			order = binary.BigEndian
 		}
-		var wide []byte
-		for _, u := range utf16.Encode([]rune(string(doc))) {
-			wide = order.AppendUint16(wide, u)
+		if len(raw)%2 != 0 {
+			t.Fatalf("accepted an odd number of bytes of UTF-16: %q", raw)
 		}
-		before, ok := bytes.CutSuffix(raw, wide)
-		var narrow []byte
-		for i := 0; i+1 < len(before); i += 2 {
-			if u := order.(binary.ByteOrder).Uint16(before[i:]); u != 0xfeff {
-				narrow = utf8.AppendRune(narrow, rune(u))
-			}
+		var units []uint16
+		for i := 0; i < len(raw); i += 2 {
+			units = append(units, order.Uint16(raw[i:]))
 		}
-		if !ok || len(before)%2 != 0 || !declarationOnly(narrow) {
-			t.Fatalf("not what the UTF-16 document %q says: %q", raw, doc)
+		if len(units) > 0 && units[0] == 0xfeff {
+			units = units[1:]
 		}
-		return
-	}
-	bare := bytes.TrimPrefix(raw, utf8BOM)
-	if before, ok := bytes.CutSuffix(bare, doc); ok && declarationOnly(before) {
-		return
-	}
-	// The single-byte encodings, of which US-ASCII has no byte above 0x7F.
-	if _, label, err := readXMLDeclaration(bare); err == nil && normalizeCharsetLabel(label) == "usascii" &&
-		bytes.IndexFunc(bare, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
-		t.Fatalf("accepted, but not US-ASCII: %q", raw)
-	}
-	for _, table := range []*[32]rune{nil, &windows1252} {
-		bytesOf := map[rune]byte{}
-		for i := range 256 {
-			r, _ := utf8.DecodeRune(decodeSingleByte([]byte{byte(i)}, table))
-			bytesOf[r] = byte(i)
-		}
-		var single []byte
-		ok := true
-		for _, r := range string(doc) {
-			b, known := bytesOf[r]
-			single, ok = append(single, b), ok && known
-		}
-		if before, cut := bytes.CutSuffix(bare, single); ok && cut && declarationOnly(before) {
-			return
+		text, known = []byte(string(utf16.Decode(units))), true
+		if !slices.Equal(utf16.Encode([]rune(string(text))), units) {
+			t.Fatalf("accepted a surrogate without its pair: %q", raw)
 		}
 	}
-	t.Fatalf("not what the document %q says: %q", raw, doc)
+	encoding := ""
+	if rest, ok := bytes.CutPrefix(text, []byte("<?xml")); ok && len(rest) > 0 && strings.IndexByte(" \t\r\n?", rest[0]) >= 0 {
+		found := declarationGrammar.FindSubmatch(text)
+		if found == nil {
+			t.Fatalf("accepted with a malformed XML declaration: %q", raw)
+		}
+		text, encoding = text[len(found[0]):], normalizeCharsetLabel(string(found[1])+string(found[2]))
+	}
+	if known {
+		encoding = "utf8"
+	} else if encoding == "" {
+		if label := normalizeCharsetLabel(charset); label == "iso88591" || label == "windows1252" {
+			encoding = label
+		}
+	}
+	var want []byte
+	switch encoding {
+	case "", "utf8":
+		want = text
+	case "usascii":
+		if bytes.IndexFunc(text, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			t.Fatalf("accepted, but not US-ASCII: %q", raw)
+		}
+		want = text
+	case "iso88591":
+		want = decodeSingleByte(text, nil)
+	case "windows1252":
+		want = decodeSingleByte(text, &windows1252)
+	default:
+		t.Fatalf("accepted with the encoding %q: %q", encoding, raw)
+	}
+	if !bytes.Equal(doc, want) {
+		t.Fatalf("read as %q, but it says %q in %q (transport %q)", doc, want, encoding, charset)
+	}
 }
