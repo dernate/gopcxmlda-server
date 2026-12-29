@@ -395,7 +395,10 @@ func (h *Handler) refuseBusy(w http.ResponseWriter, version soap.Version, opName
 // "busy" for a lack of request slots, "memory_budget" for one of memory.
 //
 // The code is E_OUTOFMEMORY, which is in the "Faults" table of every
-// operation, and what this server answers at every other limit. E_BUSY is
+// operation, and what this server answers at most of its other limits: a
+// request nested beyond Config.MaxElementDepth gets a fault of the sender
+// without an OPC code, and an item name or path beyond
+// Config.MaxIdentifierLength E_INVALIDITEMNAME or E_INVALIDITEMPATH. E_BUSY is
 // not: it says that the server "is currently processing another polled
 // refresh for one or more of the subscriptions" (§3.1.9, p.37), which a
 // client answers by waiting for its own other request to end.

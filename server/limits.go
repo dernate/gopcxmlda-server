@@ -70,7 +70,7 @@ func (h *Handler) refuseOverlong(w http.ResponseWriter, version soap.Version, op
 // It is a SOAP fault rather than a bare 413, because that is what a SOAP
 // client can hand on to its application: SOAP 1.1 §6.2 has it look for a
 // fault in a 500, while a 413 is a failure of the transport, like a wrong
-// address. The code is that of the server's other limits (§3.1.9,
+// address. The code is that of most of the server's limits (§3.1.9,
 // "Ran out of memory"), and not Client: the request is well-formed, and
 // another server might serve it.
 func (h *Handler) refuseTooLarge(w http.ResponseWriter, version soap.Version) {
@@ -100,7 +100,7 @@ func (h *Handler) rejectOverlongOptions(w http.ResponseWriter, doc *wire.Documen
 // are listed as item-level results of every operation using this. There
 // is no such code for a ClientItemHandle; §2.6 names E_OUTOFMEMORY as its
 // example of an item-level error, and it is what this library reports for
-// every other limit.
+// most limits.
 // An over-long ReqType names no type this server can convert to, which is
 // E_BADTYPE like any other such name (§3.1.3).
 func (h *Handler) itemIdentifierError(itemName string, itemPath *string, clientItemHandle string, reqType *xmlda.QName) error {

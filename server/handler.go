@@ -1192,7 +1192,7 @@ func refuseResponse(h *Handler, w http.ResponseWriter, opName string, version so
 		return
 	}
 	if errors.Is(err, errResponseTooLarge) {
-		// E_OUTOFMEMORY, the code every other limit of this server uses
+		// E_OUTOFMEMORY, the code most limits of this server use
 		// and one that is in the "Faults" table of every operation: the
 		// request was understood, the server declines the resources its
 		// reply would take (§2.6: an operation that fails entirely is
