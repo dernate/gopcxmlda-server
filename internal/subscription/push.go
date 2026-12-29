@@ -306,21 +306,23 @@ func (it *itemState) expectRead(sample backend.ItemSample) bool {
 // one would hide the present value. Without a timestamp there is nothing to
 // go by.
 //
+// floor is the timestamp of the read, for the log, if ok is false.
+//
 // If the item has reported an error in the meantime, even an old event says
 // that this is over. The value then is the one read, which is newer.
-func (it *itemState) admitEvent(sent backend.ItemSample, fails bool) (sample backend.ItemSample, ok bool) {
+func (it *itemState) admitEvent(sent backend.ItemSample, fails bool) (sample backend.ItemSample, floor time.Time, ok bool) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	switch ts := sent.Timestamp; {
 	case it.readFloor.IsZero() || ts.IsZero():
-		return sent, true
+		return sent, floor, true
 	case !ts.Before(it.readFloor):
 		it.readFloor = time.Time{}
-		return sent, true
+		return sent, floor, true
 	case !fails && isFailure(it.lastResultID):
-		return it.cached, true
+		return it.cached, floor, true
 	}
-	return sent, false
+	return sent, it.readFloor, false
 }
 
 // handlePushEvent processes one backend-supplied ChangeEvent, recovering
@@ -359,9 +361,17 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	changed := false
 	cmp := comparisons{}
 	for _, it := range its {
-		sample, ok := it.admitEvent(ev.Sample, isFailure(resultID))
+		sample, floor, ok := it.admitEvent(ev.Sample, isFailure(resultID))
 		if !ok {
 			dropped = true
+			// The client does not get what the event says, so the operator
+			// has to be able to find out. A backend whose events are stamped
+			// by a clock that is behind that of its Read loses them for as
+			// long as that is so.
+			m.problems.Log(m.clock.Now(), m.log.Warn, "late event", ev.Ref.ItemPath+" "+ev.Ref.ItemName,
+				"subscription: a pushed event was dropped, it is older than a read of the item",
+				"handle", s.handle.Short(), "itemPath", ev.Ref.ItemPath, "itemName", ev.Ref.ItemName,
+				"eventTimestamp", ev.Sample.Timestamp, "readTimestamp", floor, "behind", floor.Sub(ev.Sample.Timestamp))
 			continue
 		}
 		if applyUpdateMetered(it, sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp) {

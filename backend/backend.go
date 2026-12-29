@@ -484,9 +484,11 @@ type WatchRequest struct {
 	// nothing that changes neither the result code, the quality nor, beyond
 	// the Deadband, the value; of an item without EnableBuffering the client
 	// gets the latest change at its next refresh, of one with it every
-	// change that the server's buffer limits leave room for. An event whose
-	// sample is older than a read the server has made of the item is dropped
-	// until the events have caught up.
+	// change that the server's buffer limits leave room for.
+	//
+	// Read and the events of an item must take their timestamps from the same
+	// clock. An event stamped earlier than the server's own last Read of the item
+	// is dropped, and logged, until the events have caught up; see ChangeEvent.
 	RequestedSamplingRate time.Duration
 	// Deadband is 0-100, in percent of the item's engineering unit range,
 	// and meaningful only for numbers and arrays of them. The server applies
@@ -511,6 +513,16 @@ type WatchRequest struct {
 // If the backend's watch is broken more broadly rather than for just one
 // item, close the whole channel instead (see ChangeNotifier.WatchItems)
 // to trigger the subscription-wide poll-mode fallback.
+//
+// Read and the events of an item must take their timestamps from the same
+// clock. The server reads a watched item itself, and an event stamped earlier
+// than what that read returned is taken for one that was still on its way: it
+// is dropped, and the client does not get it, so that the values of the item
+// stay in the order of time (§2.5.4, p.18). That is so until an event with the
+// timestamp of the read or a later one arrives; one with no timestamp is never
+// dropped. The server reads the item again a sampling period after a drop, so
+// with a clock that stays behind it goes on. It logs a warning for the first
+// drop of an item and, at most once an hour, how many followed.
 //
 // A ChangeEvent is sent as a copy, so the backend may use its own again for the
 // next one. Only what Err points to must not change any more.
@@ -609,11 +621,24 @@ type ChangeNotifier interface {
 //
 //	return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
 //
-// The client gets a SOAP fault with Code and the text for it, never Err,
-// which goes to the server's log alone. Any other error becomes E_TIMEDOUT
-// if it is context.DeadlineExceeded, and otherwise E_FAIL. The
-// specification names these codes, besides E_FAIL, E_OUTOFMEMORY,
-// E_SERVERSTATE and E_TIMEDOUT, which fit every operation:
+// The client gets a SOAP fault with Code and a text of the server's, never
+// Err, which goes to the server's log alone. Any other error becomes
+// E_TIMEDOUT if it is context.DeadlineExceeded, and otherwise E_FAIL. The
+// server sends the code of whichever method returned it, without asking
+// whether it fits the operation.
+//
+// Not every failed call is a fault. An error of Read when the server polls the
+// items of a subscription becomes their ResultID. A Read or Write that fails
+// after the RequestDeadline of the request has passed gives its items
+// E_TIMEDOUT instead. An error of WatchItems or ReviseSamplingRates does not
+// reach the client.
+//
+// The specification names these codes for the faults of the operations,
+// besides E_FAIL and E_OUTOFMEMORY, which fit all of them. E_SERVERSTATE and
+// E_TIMEDOUT fit every method but GetStatus, for which it names no other
+// (§3.2.2). The server asks for the status before any operation, so an error
+// of GetStatus is the fault of whatever the client asked for. To say that the
+// server cannot work, return ServerStatus.State instead of an error. And:
 //
 //   - Browse (§3.8.2, p.74): E_INVALIDCONTINUATIONPOINT, E_INVALIDFILTER,
 //     E_INVALIDITEMNAME, E_INVALIDITEMPATH, E_UNKNOWNITEMNAME,

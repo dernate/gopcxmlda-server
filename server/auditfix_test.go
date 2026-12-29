@@ -450,6 +450,9 @@ func TestReviseLocale_LanguageFallback(t *testing.T) {
 		{"DE-de", []string{"en-US", "de-DE"}, "de-DE"}, // case-insensitive
 		{"de-AT", []string{"en-US", "de"}, "de"},       // bare language
 		{"de-AT", []string{"en-US", "de-DE"}, "de-DE"}, // another region, same language
+		// The language without a country is preferred to another country
+		// (§2.4, p.11), wherever the backend lists it.
+		{"de-AT", []string{"en-US", "de-DE", "de"}, "de"},
 		{"fr-FR", []string{"en-US", "de-DE"}, "en-US"}, // nothing close: default
 		{"", []string{"en-US", "de-DE"}, "en-US"},      // unspecified: default
 		{"de", []string{"en-US", "de-DE"}, "de-DE"},    // language asked, region offered

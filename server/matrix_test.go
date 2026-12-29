@@ -16,7 +16,7 @@ import (
 
 // TestHandlePolledRefresh_AChangeOfTheQualityAlone: "The server responds
 // immediately returning all value and/or quality changes since the previous
-// poll" (§2.2, p.12), whether the change is polled or pushed.
+// poll" (§2.5.1, p.12), whether the change is polled or pushed.
 func TestHandlePolledRefresh_AChangeOfTheQualityAlone(t *testing.T) {
 	ref, one := backend.ItemRef{ItemName: "A"}, xmlda.NewInt32(1)
 	uncertain := backend.ItemSample{Value: one, Quality: xmlda.NewQuality(xmlda.QualityUncertain, xmlda.LimitNone, 0), Timestamp: testEpoch}
@@ -52,7 +52,7 @@ func TestHandlePolledRefresh_AChangeOfTheQualityAlone(t *testing.T) {
 
 // TestHandleWrite_ReturnsTheQualityWithTheValue: "If a Value is returned, then
 // the associated QualityField will also be returned, and as appropriate the
-// LimitField, and VendorField" (§3.4.2, p.52), whether the writer gives the
+// LimitField, and VendorField" (§3.4.1, p.52), whether the writer gives the
 // value or the server reads it back.
 func TestHandleWrite_ReturnsTheQualityWithTheValue(t *testing.T) {
 	value, quality := xmlda.NewInt32(1), xmlda.NewQuality(xmlda.QualityUncertain, xmlda.LimitHigh, 7)

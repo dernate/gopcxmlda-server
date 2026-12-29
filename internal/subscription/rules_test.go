@@ -23,7 +23,11 @@ import (
 // belongs to a manager it creates then. Other tests of the package, and what
 // they left behind, do not count, whenever they start or end: a goroutine
 // inherits the profile labels of the one that started it, and this label is
-// given to no other.
+// given to no other. One that a time.AfterFunc of package time begins has no
+// label and is not counted; one of those that stays blocked makes a test that
+// runs in a synctest bubble panic when it ends, and one that ends with
+// Shutdown nothing catches. The timers of the Clock are counted: the fake one
+// calls on the goroutine of the test.
 type ownGoroutines struct{ label string }
 
 var ownGoroutineSets atomic.Int64

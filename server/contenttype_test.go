@@ -66,6 +66,11 @@ func TestContentType_UnreadableIsRefused(t *testing.T) {
 		"charset*\u00a0=utf-8''utf-8",
 		`a="x\"y"; charset*=utf-8''utf-8`,
 		`a=b:c; charset*=utf-8''utf-8`,
+		// Empty parameters change nothing about these.
+		`; charset*=utf-8''utf-8`,
+		`charset=utf-8;; charset*=utf-8''utf-8`,
+		`charset*=utf-8''utf-8;;`,
+		`;; charset="utf-8`,
 	} {
 		for ns, mediaType := range map[string]string{soap.NS11: "text/xml", soap.NS12: "application/soap+xml"} {
 			checkRefused(t, ns, mediaType+"; "+parameters, "malformed request: the Content-Type")
@@ -109,8 +114,11 @@ func TestContentType_Statuses(t *testing.T) {
 		`text/xml; action="a\";charset=utf-8"; charset=iso-8859-1; x=y:z`: ok,
 		"text/xml; xcharset=iso-8859-1":                                   ok, "text/xml; xcharset=iso-8859-1; y=a:b": ok,
 		"text/xml; action=urn:a; charset=iso-8859-1": ok, "application/soap+xml; charset=iso-8859-1; action=urn:a": ok,
-		"text/xml; charset\u00a0=iso-8859-1": ok, // Only the names of parameters count, not what stands in a value.
-		`text/xml; action="urn:charset*"`:    ok, `text/xml; action="charset*=x"`: ok, `text/xml; action="charset=x"`: ok,
+		"text/xml; charset\u00a0=iso-8859-1": ok, // A parameter may be empty (RFC 9110 §5.6.6).
+		"text/xml;;":                         ok, "text/xml;; charset=iso-8859-1": ok, "application/soap+xml;;charset=utf-8": ok,
+		"text/xml; charset=utf-8;;": ok, "text/xml; ;\t; charset=utf-8 ; ;": ok, "text/xml;; action=urn:a;;": ok,
+		// Only the names of parameters count, not what stands in a value.
+		`text/xml; action="urn:charset*"`: ok, `text/xml; action="charset*=x"`: ok, `text/xml; action="charset=x"`: ok,
 		`text/xml; action="a; charset*=x"; charset=utf-8`: ok, `text/xml; action="a\"; charset*=x"`: ok,
 		`text/xml; action="urn:charset*"; x=y:z`: ok, "text/xml; action=urn:charset*": ok,
 		"text/xml; foo": ok, "text/xml; =x": ok, "text/xml; a=1; a=2": ok,
@@ -127,8 +135,7 @@ func TestContentType_Statuses(t *testing.T) {
 		"text/xml; charset*=koi8-r''iso-8859-1": refused, "text/xml; charset*=utf-8''iso-8859-1; x=a:b": refused,
 		"text/xml; charset*=utf-8''iso-8859-1": refused, "text/xml; charset*0=iso-8859; charset*1=-1": refused,
 		// Headers that could name one the server cannot read.
-		"text/xml; charset": refused, "text/xml;; charset=iso-8859-1": refused, "application/soap+xml;;charset=utf-8": refused,
-		"text/xml; action=urn:a charset=iso-8859-1": refused, "text/xml; action=urn:a, charset=iso-8859-1": refused,
+		"text/xml; charset": refused, "text/xml; action=urn:a charset=iso-8859-1": refused, "text/xml; action=urn:a, charset=iso-8859-1": refused,
 		`text/xml; action="urn:a" charset=iso-8859-1`: refused, `text/xml; action="urn:a", charset=iso-8859-1`: refused,
 		`text/xml; action="urn:a"charset=iso-8859-1`: refused, "text/xml; charset=iso-8859-1 (Latin)": refused,
 		"text/xml; (c) charset=iso-8859-1": refused, "text/xml; charset=(c) iso-8859-1": refused,

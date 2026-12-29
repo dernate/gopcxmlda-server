@@ -475,9 +475,9 @@ func propertiesFor(itm *item, all bool, names []xmlda.QName, includeValues bool)
 // uses), and MaxElementsReturned/ContinuationPoint pagination — the
 // continuation point is this backend's own private cursor (a stringified
 // offset into the filtered, sorted result set), opaque to the framework
-// per docs/backend-implementation.md. VendorFilter is accepted but has no
-// effect: this demo backend defines no vendor-specific filtering criteria for
-// it to act on.
+// per docs/backend-implementation.md. VendorFilter is E_INVALIDFILTER: this
+// demo backend has no filter of its own, and one that it cannot use must not
+// be left out silently (backend.BrowseRequest).
 func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
 	parent := req.Ref.ItemName
 	b.mu.RLock()
@@ -492,6 +492,9 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemPath}
 	case !isBranch && !isItem:
 		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
+	}
+	if req.VendorFilter != "" {
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrInvalidFilter}
 	}
 	sort.Strings(children) // deterministic order, required for stable pagination across calls
 	pattern, err := elementNamePattern(req.ElementNameFilter)

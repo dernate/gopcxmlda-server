@@ -231,10 +231,16 @@ type Config struct {
 	// the time most clients wait themselves); it cannot be switched off.
 	RequestTimeout time.Duration
 	// MaxPolledRefreshWait caps the client-requested Hold+Wait duration
-	// for SubscriptionPolledRefresh — deliberately somewhat above the
-	// specification's own loose guidance ("generally no more than a
-	// minute or two", §3.1.6) to give headroom. Zero applies the built-in
-	// default (120s, the longer of those two); it cannot be switched off.
+	// for SubscriptionPolledRefresh. Zero applies the built-in default
+	// (120s); it cannot be switched off.
+	//
+	// The cap departs from the specification: without a change, "the server
+	// will not respond to the client refresh request until the sum of
+	// Holdtime and Waittime has elapsed" (§2.5.2, p.14). That page also warns
+	// the client that values that are too large may result in transport
+	// errors, and E_INVALIDHOLDTIME, "the hold time is too long (determined by
+	// server)" (§3.1.9, p.37), lets a server have a limit of its own for
+	// HoldTime, see StrictHoldTime. The specification names none.
 	//
 	// It needs no relation to the timeouts below: none of them runs while a
 	// poll waits.
@@ -382,13 +388,11 @@ type Config struct {
 	// fault, instead of the default behavior of clamping the hold to that
 	// ceiling and answering normally.
 	//
-	// Clamping is the default because the specification's own guidance for
-	// HoldTime is loose ("generally no more than a minute or two", §3.1.6)
-	// while this ceiling is an exact number: a client that reads that
-	// sentence and picks 120s against a lower ceiling would otherwise
-	// fault on every single poll and never receive its subscription's data
-	// at all. Set this only when a client silently getting a shorter hold
-	// than it asked for is the worse failure.
+	// Clamping is the default because the specification names no longest
+	// HoldTime, so that a client cannot know this ceiling: one that asks for
+	// more would fault on every single poll and never receive its
+	// subscription's data at all. The client is not told that its hold was
+	// shortened. Set this only when that is the worse failure.
 	StrictHoldTime bool
 
 	// RequiresFault decides whether an operation must be rejected with a
@@ -733,11 +737,10 @@ func (c Config) WithDefaults() Config {
 		c.BackendTimeout = c.RequestTimeout + backendTimeoutGrace
 	}
 	if c.MaxPolledRefreshWait == 0 {
-		// 120s, not 90s: the specification's own guidance is "generally no
-		// more than a minute or two" (§3.1.6), and a client that reads it
-		// literally picks two minutes. A ceiling below the number clients
-		// actually choose turns every poll into a clamp (or, with
-		// StrictHoldTime, a fault).
+		// 120s, not 90s: two minutes are a likely choice of a client, and a
+		// ceiling below what clients choose turns every poll into a clamp
+		// (or, with StrictHoldTime, a fault). The specification names no
+		// number for HoldTime.
 		c.MaxPolledRefreshWait = 120 * time.Second
 	}
 	if c.BodyReadTimeout == 0 {

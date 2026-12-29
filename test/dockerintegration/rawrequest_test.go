@@ -395,9 +395,8 @@ func TestDockerServer_DefaultLimitsAreUsable(t *testing.T) {
 			// asked for, the same way the soak test is.
 			t.Skip("-short: this subtest holds for the full 120s default ceiling")
 		}
-		// The specification's own guidance is "generally no more than a
-		// minute or two" (§3.1.6). Two minutes must therefore work against
-		// the shipped default — which is exactly what the old 90s ceiling
+		// Two minutes are a likely HoldTime of a client, and must work
+		// against the shipped default — which is what the old 90s ceiling
 		// turned into a fault on every poll.
 		subBody := rawEnvelopeOpen + `<Subscribe xmlns="` + xmlda.Namespace + `" SubscriptionPingRate="30000">` +
 			`<Options/><ItemList><Items ItemName="` + dockerItem + `" ClientItemHandle="C1"/></ItemList>` +

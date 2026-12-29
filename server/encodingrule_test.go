@@ -71,9 +71,10 @@ func TestEncodingRule(t *testing.T) {
 		"unknown charset beside a known one": {charset: "shift_jis", declared: "UTF-8", value: "a", refused: unknown},
 		"charset UTF-16 of a UTF-8 document": {charset: "utf-16", value: "a", refused: not16},
 		// Every one of several charsets counts, wherever it stands.
-		"a second charset that differs": {charset: "utf-8; charset=iso-8859-1", value: ue, refused: differ},
-		"a first charset that differs":  {charset: "iso-8859-1; charset=utf-8", value: ue, refused: differ},
-		"a second charset unknown":      {charset: "utf-8; charset=koi8-r", value: "a", refused: unknown},
+		"a second charset that differs":                  {charset: "utf-8; charset=iso-8859-1", value: ue, refused: differ},
+		"charsets that differ around an empty parameter": {charset: "utf-8;; charset=iso-8859-1", value: ue, refused: differ},
+		"a first charset that differs":                   {charset: "iso-8859-1; charset=utf-8", value: ue, refused: differ},
+		"a second charset unknown":                       {charset: "utf-8; charset=koi8-r", value: "a", refused: unknown},
 
 		"UTF-16LE":                {encode: le, value: "ü€", want: "ü€"},
 		"UTF-16BE":                {encode: be, value: "ü€", want: "ü€"},

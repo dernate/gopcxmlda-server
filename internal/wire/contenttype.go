@@ -26,9 +26,10 @@ var errContentTypeCharset = errors.New("xmlda: the Content-Type has a charset th
 //
 // A value is read by mime.ParseMediaType. One that it rejects, for an unquoted
 // action=urn:a for example, which SOAP 1.2 clients send, is read by
-// splitContentType. A header that neither reads is refused if it contains
-// "charset", which could be a parameter that cannot be read, as in
-// "text/xml;; charset=iso-8859-1". Without that word no charset is named, and
+// splitContentType, which also passes over empty parameters, as in
+// "text/xml;; charset=utf-8" (RFC 9110 §5.6.6). A header that neither reads is
+// refused if it contains "charset", which could be a parameter that cannot be
+// read, as in "text/xml; charset: utf-8". Without that word no charset is named, and
 // the request is judged by its media type as any other: "text/xml; foo"
 // passes.
 func CharsetsOfContentType(values []string) ([]string, error) {
@@ -72,7 +73,7 @@ func CharsetsOfContentType(values []string) ([]string, error) {
 // splitContentType returns the parameters, as name and value, of a ct that is
 // as a whole
 //
-//	type "/" subtype *( OWS ";" OWS name "=" ( quoted-string | run ) ) OWS [ ";" ]
+//	type "/" subtype *( OWS ";" OWS [ name "=" ( quoted-string | run ) ] ) OWS
 //
 // where type, subtype and name are tokens, OWS is spaces and tabs, and run is
 // any number of characters other than ";", '"' and white space. ok is false
@@ -109,6 +110,9 @@ func splitContentType(ct string) (params [][2]string, ok bool) {
 		s = strings.TrimLeft(s, " \t")
 		if s == "" {
 			return params, true
+		}
+		if s[0] == ';' {
+			continue // an empty parameter (RFC 9110 §5.6.6)
 		}
 		name := token()
 		if name == "" || !take('=') {

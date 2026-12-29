@@ -98,6 +98,7 @@ func TestLocale_ReachesTheBackend(t *testing.T) {
 	}{
 		"requested":                     {[]string{"en-US", "de-DE", ""}, `LocaleID="de-DE"`, `"de-DE" true`},
 		"best match":                    {[]string{"en-US", "de-DE", ""}, `LocaleID="de-AT"`, `"de-DE" true`},
+		"neutral preferred":             {[]string{"en-US", "de-DE", "de"}, `LocaleID="de-AT"`, `"de" true`},
 		"not requested":                 {[]string{"en-US", "de-DE", ""}, ``, `"en-US" true`},
 		"invariant":                     {[]string{"en-US", "de-DE", ""}, `LocaleID=""`, `"" true`},
 		"invariant, but not supported":  {[]string{"en-US", "de-DE"}, `LocaleID=""`, `"en-US" true`},

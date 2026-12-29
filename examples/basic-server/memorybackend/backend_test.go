@@ -2,6 +2,7 @@ package memorybackend
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -116,23 +117,19 @@ func TestBrowse_ElementNameFilter_Wildcard(t *testing.T) {
 	}
 }
 
-func TestBrowse_VendorFilter_HasNoEffect(t *testing.T) {
+// TestBrowse_VendorFilter_IsNotSupported: this backend has no filter of its
+// own, and a filter it cannot use is E_INVALIDFILTER (backend.BrowseRequest).
+func TestBrowse_VendorFilter_IsNotSupported(t *testing.T) {
 	b := New()
 	defer b.Close()
 
-	withoutFilter, err := b.Browse(context.Background(), backend.BrowseRequest{Ref: backend.ItemRef{ItemName: "Demo"}})
-	if err != nil {
-		t.Fatalf("Browse: %v", err)
-	}
-	withFilter, err := b.Browse(context.Background(), backend.BrowseRequest{
+	_, err := b.Browse(context.Background(), backend.BrowseRequest{
 		Ref:          backend.ItemRef{ItemName: "Demo"},
 		VendorFilter: "whatever-a-real-vendor-filter-would-be",
 	})
-	if err != nil {
-		t.Fatalf("Browse: %v", err)
-	}
-	if len(withoutFilter.Elements) != len(withFilter.Elements) {
-		t.Fatalf("VendorFilter changed the result set: got %d elements, want %d (no effect, documented)", len(withFilter.Elements), len(withoutFilter.Elements))
+	var be *backend.Error
+	if !errors.As(err, &be) || be.Code != xmlda.ErrInvalidFilter {
+		t.Fatalf("Browse with a VendorFilter: %v, want E_INVALIDFILTER", err)
 	}
 }
 
