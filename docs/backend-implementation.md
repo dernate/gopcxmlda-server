@@ -73,8 +73,8 @@ this call only. The server neither reads nor changes them again, so the backend 
 `server.Config.BackendTimeout`, `PollTimeout` or a shorter limit, or when the request or the subscription ends.
 Go cannot stop a call, so return then: a method that ignores its context keeps running after the server has answered. Do not
 rely on whether `ctx.Err()` is `context.Canceled` or `context.DeadlineExceeded`. See
-[server configuration](server-configuration.md#calls-into-the-backend). Besides being given up, the contexts
-differ:
+[server configuration](server-configuration.md#calls-into-the-backend), and `go doc ./backend`, section
+"Contexts". Besides being given up, the contexts differ:
 
 | Call | Its context ends |
 | --- | --- |
@@ -169,6 +169,8 @@ an `S_` code is left out while value and quality stay. Both are logged.
   (`server.Config.RequiresFault` changes this). An empty state counts as `running`, an unknown one as
   `failed`.
 - `StartTime` stays the same while the process runs.
+- `ProductVersion` holds the major, minor and build number of the product (§3.2.2, p.45), for example
+  `1.4.217`. The server does not check its form; an empty one is not sent, and logged once.
 - `SupportedLocaleIDs` has at least one entry; the first is the default. `""` is the invariant locale
   (§2.4, p.11).
 
@@ -213,6 +215,9 @@ The [type mapping](specification/type-mapping.md) lists the XSD types.
 What a client receives depends on the quality (§3.1.5, p.32):
 
 - With a **good or uncertain** quality, give a value and set `Timestamp`. A zero `Timestamp` is not sent.
+- **The timestamp** is the time the device obtained value and quality, if that is available, and else the time
+  the backend took or validated them (§2.5.5, p.19). A value read again unchanged gets the later time. An
+  array has one timestamp for all its elements.
 - With a **bad** quality no value is sent, except for `xmlda.QualityBadLastKnownValue`, the way to show a
   stale last value.
 - Where there is **no value**, use `xmlda.NewNil(typeName)` with the item's data type, or
@@ -233,7 +238,7 @@ caught: the client gets a good quality and no `Value`.
 ## Reading
 
 `ReadRequestItem.MaxAge` is the oldest cached value the client accepts; zero asks for the most accurate one,
-that is from the device. The server also calls `Read` with a `MaxAge` of zero for polls, for the values of a
+that is from the device. The conformance kit checks nothing of this. The server also calls `Read` with a `MaxAge` of zero for polls, for the values of a
 `Subscribe` and to read back the values after a `Write`. A client's `ReqType` is not the backend's concern: the server converts what `Read`
 returns. An item whose name a client left out arrives with an empty `ItemName`; answer it as unknown.
 
@@ -252,6 +257,12 @@ Two rules of §3.4.1 (p.52) are the backend's to keep; `go doc ./backend WriteRe
   the client sent it.
 
 A write that is refused changes nothing, and a write does not change the item's type.
+
+**Order.** Write the items in the order of the slice, as far as the device and its performance allow. The
+specification says "should" (§3.4.1, p.53): "The Server should maintain the order of the write request as much
+as possible in performing the actual writes, but the client should not count on any expectation of that order."
+The server hands the items over and answers in the order of the request; in which order the device gets them is
+the backend's part.
 
 In every other write `Value` is what the item is to get. It is always a value, but can be nil (`Value.IsNil`):
 the client wants the item to have none. A backend that has no such state answers `E_BADTYPE`. The server converts nothing on the way in; a backend that
@@ -280,6 +291,9 @@ calls `Read` for the written items (§3.4.1, p.52).
 
 `Browse` returns the children of `Ref`, one level. A blank `ItemName` is the root. Apply `Filter`,
 `ElementNameFilter` and `VendorFilter`, and return at most `MaxElementsReturned` elements (zero: no limit).
+`ElementNameFilter` is an expression in the format of OPC Data Access 2.0 and 3.0 for the `Name` of the
+elements, `VendorFilter` one of the vendor's own (§3.8.1, p.70); for a filter that the backend cannot use,
+return an `Error` with `xmlda.ErrInvalidFilter`. The conformance kit sends neither of the two.
 `ReturnAllProperties`, `PropertyNames` and `ReturnPropertyValues` say which properties each element is to
 have, as for `GetProperties`.
 
@@ -306,7 +320,9 @@ A `Property` has either a standard `ID`, such as `xmlda.PropDataType`, or a `Nam
 your own. A vendor's property without a namespace is left out and logged (§3.1.10, p.39). `Result.ResultID`
 is about the item as a whole, `Property.ResultID` about one property.
 
-A backend that offers `highEU` and `lowEU` for an analog item enables deadbands for it, see below.
+A backend that offers `highEU` and `lowEU` for an analog item enables deadbands for it, see below. Give
+`highEU`, `lowEU`, `highIR` and `lowIR` for items with analog data only, and `closeLabel` and `openLabel` for
+items with discrete data only (§3.1.10, p.41). Neither the server nor the conformance kit checks that.
 
 ## Subscriptions
 
