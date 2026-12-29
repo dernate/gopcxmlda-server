@@ -13,7 +13,9 @@ sender meant, and in a `Write` it is a value or an item name that reaches the de
 bytes that are not legal in a document's encoding a fatal error.
 
 ## Decision
-- Every name has to be in one table, the same for all sources. An unknown name is refused.
+- Every name has to be in one table, the same for all sources. An unknown name is refused. Two names of the
+  table, `ISO_646.irv:1991` and `ISO_8859-1:1987`, can be used in the `Content-Type` only: XML 1.0 allows no
+  colon in the encoding name of a declaration.
 - The request is decoded under each encoding named. All must succeed and give the same text; otherwise it is
   refused. No source goes before another. Without any name the encoding is UTF-8.
 - The XML declaration is read by the grammar of XML 1.0; one that does not match is refused.
@@ -30,7 +32,9 @@ bytes that are not legal in a document's encoding a fatal error.
 - **Ignore a `charset` that cannot be read**: rejected for the same reason.
 
 ## Consequences
-- A request whose names contradict each other is processed only if it does not matter, as for ASCII text.
+- A request whose names contradict each other is processed only if it is the same text in each, as ASCII text
+  is in UTF-8 and ISO-8859-1. A byte-order mark is part of that: with a UTF-8 byte-order mark,
+  `encoding="ISO-8859-1"` is refused also for ASCII text.
 - Spellings outside the table are refused, although a lenient reader could guess them.
 - An empty parameter in a `Content-Type` that names a `charset` is refused, although HTTP allows it.
 - [ADR-022](022-envelope-and-markup.md) says what a request is once it is text. The full rule, with the table of

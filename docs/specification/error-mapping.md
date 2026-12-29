@@ -95,7 +95,10 @@ Both are logged.
 
 Every fault has HTTP status 500
 ([limitations](../limitations.md#every-soap-fault-has-http-status-500)). The reply is in the SOAP version
-of the request, except for `VersionMismatch`.
+of the request's envelope. Where the server refuses a request before it has read the envelope (a lack of
+capacity, a body that is too large, a `Content-Type` or an encoding that is refused), it takes the namespace of
+SOAP 1.1 or 1.2 that it finds as ASCII text in the first 4096 bytes of what it has read, and otherwise the
+media type (`application/soap+xml` for 1.2, else 1.1). A `VersionMismatch` goes by the media type.
 
 | | SOAP 1.1 | SOAP 1.2 |
 |---|---|---|
@@ -137,7 +140,7 @@ server knows that the request is at fault, such as an empty item list or a reque
 Otherwise it is `Receiver`.
 
 Some requests get a plain HTTP error and no fault: a method other than POST (405), another media type than
-`text/xml` or `application/soap+xml` (415), a body that does not arrive (408, 400) and a refused origin or
+`text/xml`, `application/soap+xml` or `application/xml` (415; no `Content-Type` at all is accepted), a body that does not arrive (408, 400) and a refused origin or
 host (403).
 
 ## Texts and locales

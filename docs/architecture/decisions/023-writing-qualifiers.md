@@ -28,7 +28,7 @@ item takes a quality, and what its value is, only the backend knows.
   `LimitField` (`E_BADTYPE`), a `VendorField` above 255 (`E_RANGE`), a `Timestamp` it cannot read (`E_FAIL`),
   an item without a `Value` (`E_BADTYPE`), a quality or a timestamp without a value (`E_NOTSUPPORTED`), an
   identifier longer than `Config.MaxIdentifierLength`, and every item of a read-only server
-  (`E_ACCESS_DENIED`). The codes are described in [error mapping](../../specification/error-mapping.md).
+  (`E_ACCESS_DENIED`; a malformed item keeps its own code there). The codes are described in [error mapping](../../specification/error-mapping.md).
 - The conformance kit checks both: `WriteQualityAndTimestampAlike` and `WriteBadQualityKeepsTheValue`.
 
 ## Alternatives considered

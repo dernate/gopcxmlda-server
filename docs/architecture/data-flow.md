@@ -14,6 +14,7 @@
 | `Content-Type`, if there is one, must be `text/xml`, `application/soap+xml` or `application/xml`. | HTTP 415 |
 | Read the body, bounded by `Config.MaxRequestBodyBytes` and accounted against `Config.MaxBufferedBytes` (`server/budget.go`). | `E_OUTOFMEMORY` fault; HTTP 408 or 400 |
 | Reserve what decoding takes. | `E_OUTOFMEMORY` fault |
+| The `Content-Type` as a name of the encoding (`internal/wire/contenttype.go`): several header lines are identical, at most 1024 bytes, no `charset*` parameter, and a header that cannot be read does not contain "charset". | client fault |
 | First pass over the document (`internal/wire/namespace.go`, `charset.go`): character set, bytes legal in the encoding, well-formedness, no document type or other markup declaration, namespace prefixes by position, nesting depth, items per list, length of namespace names. | SOAP fault |
 | The namespace of the `Envelope` is that of SOAP 1.1, of SOAP 1.2, or none ([ADR-022](decisions/022-envelope-and-markup.md)). | `VersionMismatch` fault, in the form the `Content-Type` names |
 | The `Envelope` has a `Body` in its namespace, and nothing else it may not hold (`envelopeStructureError`). | client fault |
