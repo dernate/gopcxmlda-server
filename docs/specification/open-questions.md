@@ -56,18 +56,19 @@ with the first refresh.
 
 ### OQ-18: `E_BUSY` or `E_OUTOFMEMORY` for overload
 
-`E_BUSY` is defined for a second polled refresh of a subscription (p. 37); no code is named for an
-overloaded server. **Reading:** overload and every configured limit are `E_OUTOFMEMORY`; `E_BUSY` keeps its
-one meaning.
+`E_BUSY` is defined for a second polled refresh of a subscription (p. 37); no code is named for an overloaded
+server. **Reading:** overload and most configured limits are `E_OUTOFMEMORY` (exceptions in
+[limitations](../limitations.md#e_outofmemory-also-for-one-item-and-for-overload)); `E_BUSY` keeps its one
+meaning.
 
 ### OQ-19: An unsupported locale
 
 §2.4 (p. 11) says that the server should "select the best matching locale by ignoring the country component of
 the locale. If the server does not support the country neutral locale for a specific language then the server
-should select its default locale". §3.1.6 (p. 36) has a simpler rule: "the server will return its default
-locale id in this attribute". **Decision:** the requested locale if supported, else one with the same language,
-another country's included (`de-AT` gives `de-DE`), else the default. This departs from both sentences where
-another country of the language is chosen, and is in
+should select its default locale". §3.1.8 (p. 36) has a simpler rule: "the server will return its default
+locale id in this attribute". **Decision:** the requested locale if supported, else one with the same
+language, another country's included (`de-AT` gives `de-DE`), else the default. This departs from both
+sentences where another country of the language is chosen, and is in
 [limitations](../limitations.md#locale-fallback-within-a-language).
 
 ### OQ-20: HTTP status of a SOAP 1.2 fault
@@ -84,7 +85,9 @@ say what applies to an item without one. **Reading:** every change is reported.
 ### OQ-22: A `HoldTime` that is too far ahead
 
 `E_INVALIDHOLDTIME` means the time is too long, as the server determines (p. 37). **Reading:** by default the
-server shortens the time to `MaxPolledRefreshWait`; with `StrictHoldTime` it refuses it.
+server shortens the time to `MaxPolledRefreshWait`; with `StrictHoldTime` it refuses it. Shortening departs
+from p. 14, which has the server wait until the sum of `HoldTime` and `WaitTime` has elapsed
+([limitations](../limitations.md#a-far-holdtime-is-shortened)).
 
 ### OQ-23: `E_OUTOFMEMORY` for one item
 

@@ -14,14 +14,16 @@ Tests are named with their file. Three sources of evidence work across many rows
 
 | Status | Rows |
 |---|---|
-| implemented | 142 |
-| deviation | 26 |
+| implemented | 141 |
+| deviation | 27 |
 | not applicable | 17 |
 | optional, not implemented | 1 |
 | NOT COVERED | 0 |
 | total | 186 |
 
-Five rows have no test although none is NOT COVERED, since they are delegated to the backend or concern a process: REQ-TIMESTAMP-002, REQ-PROPERTIES-013, REQ-PROPERTIES-014, REQ-ERROR-014 and REQ-COMPLIANCE-001.
+Besides the optional one, five rows have no test although none is NOT COVERED, since they are delegated to the
+backend or concern a process: REQ-TIMESTAMP-002, REQ-PROPERTIES-013, REQ-PROPERTIES-014, REQ-ERROR-014 and
+REQ-COMPLIANCE-001.
 
 ## Messages, namespaces, transport (§2.1, §2.2, §4)
 
@@ -88,7 +90,7 @@ Five rows have no test although none is NOT COVERED, since they are delegated to
 | REQ-ERROR-010 | `server/itemvalue.go` | `server/read_test.go`: `TestHandleRead_FailedItemReportsBadQuality`, `TestHandleRead_SuccessCodeKeepsValue` | implemented |  |
 | REQ-ERROR-003 | `internal/wire/opcerrors.go`, `server/itemvalue.go` | `internal/wire/opcerrors_test.go`: `TestDedupeErrors`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry`<br>`server/results_test.go`: `TestHandleGetProperties_PropertyConditionsAppearInErrors`<br>`server/matrix_test.go`: `TestErrors_OnlyWithResultCodes`<br>`server/subscription_wire_test.go`: `TestHandlePolledRefresh_InvalidHandleHasAnErrorsEntry` | implemented |  |
 | REQ-ERROR-011 | `server/texts.go` | `server/faulttext_test.go`: `TestVendorCode_AlwaysHasAText`<br>`server/errorslist_test.go`: `TestEveryResultIDHasItsErrorsEntry` | implemented |  |
-| REQ-ERROR-015 | `server/texts.go` | `server/errors_test.go`: `TestErrorText_HookIsUsed` | implemented | Texts other than English come from `Config.ErrorText`. |
+| REQ-ERROR-015 | `server/texts.go` | `server/errors_test.go`: `TestErrorText_HookIsUsed` | deviation: Without `Config.ErrorText` the error texts are English, whatever locale `RevisedLocaleID` names. ([limitations](../limitations.md#error-texts-are-english-unless-the-application-translates-them)) | p.11: "localized strings will be returned in the language specified by the value of the RevisedLocaleID". The test covers the texts that `Config.ErrorText` supplies. |
 | REQ-ERROR-004 | `server/itemvalue.go` | `server/options_test.go`: `TestHandleRead_ReturnErrorTextGating`<br>`internal/wire/requestoptions_test.go`: `TestRequestOptions_DefaultsWhenUnset` | implemented |  |
 | REQ-ERROR-012 | `internal/wire/browse.go`, `internal/wire/getproperties.go` | `server/wireformat_test.go`: `TestGoldenResponses`<br>`server/getproperties_test.go`: `TestHandleGetProperties_ReturnErrorText_DefaultsFalse`<br>`server/browse_test.go`: `TestHandleBrowse_ReturnErrorTextFalseSuppressesText` | implemented | For `Browse` the case of that test without the attribute, and the golden reply `testdata/golden/browse.response.xml`, are what fail. |
 | REQ-ERROR-005 | `xmlda/errors.go` | `xmlda/errors_test.go`: `TestStandardCodes_AllInOPCNamespace`, `TestErrorCode_IsErrorIsSuccess`<br>`backend/backendtest/backendtest_test.go`: `TestSuite_ChecksTheFormOfResultCodes` | implemented | The form of a vendor code is the backend's; the conformance kit `backend/backendtest` checks it. |
