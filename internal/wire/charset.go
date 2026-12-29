@@ -23,7 +23,10 @@ var utf8BOM = []byte("\xEF\xBB\xBF")
 // byte-order mark and without XML declaration. It is the only place in
 // this package that decides about the encoding, and it decodes raw at most
 // once for each encoding, never what it has decoded, and no further than to
-// the first refusal: at most three decodings, of which it holds two.
+// the first refusal. It holds two decodings at once at most. A document in
+// ASCII can be gone through four times, once for each of UTF-8, US-ASCII,
+// ISO-8859-1 and Windows-1252, without a copy of it; any other three times at
+// most.
 //
 // Leaving that to encoding/xml's CharsetReader hook is not safe. The
 // decoder calls the hook for EVERY <?xml … encoding="…"?> it meets,
