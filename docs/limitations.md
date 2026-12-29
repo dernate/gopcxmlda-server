@@ -47,7 +47,9 @@ plain HTTP errors without a SOAP fault.
 An `Envelope` whose namespace is neither that of SOAP 1.1 nor that of SOAP 1.2 is answered with a
 `VersionMismatch` fault, and nothing of it is processed. Such an envelope does not say which form the fault is
 to have: it is that of SOAP 1.2 for `Content-Type: application/soap+xml`, and that of SOAP 1.1 otherwise. The
-fault has no `Upgrade` header block.
+fault has no `Upgrade` header block. Why: SOAP 1.2 recommends the block and SOAP 1.1 does not know it; a peer
+whose `Envelope` is of neither namespace is not helped by a header of SOAP 1.2, so the fault keeps to what
+both versions define.
 
 This departs from both versions of SOAP. SOAP 1.1 §4.1.2 says: "the application MUST respond with a SOAP
 VersionMismatch faultcode message (see section 4.4) using the SOAP
@@ -80,9 +82,11 @@ counts as `false`, because clients leave it out. This departs from §2.6 (p.21),
 "This would occur, for instance, in response to a badly formatted request (e.g., missing required
 attributes).". For a `Subscribe`, the first values then come with the first `SubscriptionPolledRefresh`.
 
-A missing `ItemName`, which §3.1.4 (p.30) calls a required attribute, is not refused either, in departure
-from the same sentence: the backend gets an empty name and answers for it. An `ItemPath`
-or `ReqType` that is present but blank on an item overrides the list's.
+A missing `ItemName`, which §3.1.4 (p.30) calls a required attribute, is not refused either, in departure from
+the same sentence: the backend gets an empty name and answers for it. Why: the schema of Appendix B does not
+require the attribute (`ReadRequestItem` p.85, `SubscribeRequestItem` p.90), and only the backend knows
+whether an `ItemPath` alone names an item; if not, it answers with a result code of its own. An `ItemPath` or
+`ReqType` that is present but blank on an item overrides the list's.
 
 ### `E_OUTOFMEMORY` also for one item, and for overload
 
@@ -151,7 +155,10 @@ lasts.
 
 The server does not thin events out to the sampling rate either: with `EnableBuffering`, four changes within
 milliseconds are all delivered for an item whose rate is 60 s. §2.5.3 (p.16) says: "the client should only
-expect values at the negotiated SamplingRate."
+expect values at the negotiated SamplingRate." Why: the sampling rate says how often the server looks at an
+item that it polls; of a backend that reports changes itself the server has no samples to space, and dropping
+reported changes would lose values that a client asked to have buffered. A backend that wants fewer values
+reports fewer: `WatchRequest` carries the rate.
 
 **What to do:** a backend takes the timestamps of `Read` and of the events from the same clock, or sends events
 without a timestamp (a change is then delivered without one); it sends the events of an item in
@@ -226,8 +233,9 @@ its namespace.
 
 `RevisedLocaleID` names the locale chosen from the backend's `SupportedLocaleIDs`, but the server's own error
 texts exist in English only: a `Read` with `LocaleID="de-AT"` can be answered with `RevisedLocaleID="de-DE"`
-and an English text. §2.4 (p.11) says that "localized strings will be returned in the language specified by the
-value of the RevisedLocaleID". **What to do:** set `Config.ErrorText`.
+and an English text. Why: the server does not translate the texts of result codes and faults that it produces
+itself. §2.4 (p.11) says that "localized strings will be returned in the language specified by the value of
+the RevisedLocaleID". **What to do:** set `Config.ErrorText`.
 
 ### An item is not always told its sampling rate
 
