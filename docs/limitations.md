@@ -357,9 +357,9 @@ longer. **What to do:** ask for a rate, or subscribe with `ReturnValuesOnReply="
 - **Not every breach of XML namespace well-formedness is refused**, for example an unused `xmlns:p=""`. Why:
   Go's `encoding/xml`, which reads the requests, does not report them. The server checks some itself, such as
   a redefined prefix `xml` and two attributes of one expanded name; the rest is planned for after the first
-  public beta. Nor is an empty or blank CDATA section, or a character reference to white space, outside the
-  root element refused: the request is processed, because `encoding/xml` reports each as blank character data,
-  as it does white space.
+  public beta. Outside the root element, an empty or blank CDATA section, a character reference to white
+  space, and white space that XML does not know as such (U+0085, U+00A0, U+3000 and others) are not refused
+  either: the request is processed, because `encoding/xml` reports each as blank character data.
 - A `RequestDeadline` that passes while a request is processed gives the remaining items `E_TIMEDOUT` for
   `Read`, `Write` and `Subscribe` (§3.1.6, p.34); a `SubscriptionPolledRefresh` only checks it on arrival
   (§3.6.1, p.62).
