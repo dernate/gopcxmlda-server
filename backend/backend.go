@@ -76,7 +76,11 @@ type ItemRef struct {
 // no Value element then.
 //
 // With a quality that is good or uncertain, set Timestamp as well. A zero
-// Timestamp is not sent.
+// Timestamp is not sent. Set it to the time the device obtained the value and
+// quality, if that is available, and else to the time the backend took or
+// validated them (§2.5.5, p.19). A value that is read again unchanged gets the
+// later time: the time stamp says when the value was known to be accurate. An
+// array has one for all its elements.
 //
 // An ItemSample has nothing in it that could change, so a copy of one is
 // independent of it.
@@ -128,7 +132,10 @@ type ServerStatus struct {
 	State xmlda.ServerState
 	// StartTime must be constant across the server process's lifetime
 	// (REQ-STATUS-003).
-	StartTime      time.Time
+	StartTime time.Time
+	// ProductVersion holds the "Major", "Minor" and "Build" number of the
+	// product (§3.2.2, p.45), for example "1.4.217". The server does not check
+	// its form; an empty one is not sent, and logged once.
 	ProductVersion string
 	// VendorInfo and StatusInfo are locale-specific, see LocaleFromContext.
 	VendorInfo string
@@ -296,6 +303,14 @@ type Writer interface {
 	// (len(result) == len(items) always), and an error only if the whole
 	// operation failed.
 	//
+	// Write the items in the order of items, as far as the device and its
+	// performance allow. The specification says "should" (§3.4.1, p.53): "The
+	// Server should maintain the order of the write request as much as possible
+	// in performing the actual writes, but the client should not count on any
+	// expectation of that order." The server hands the items over in the order
+	// of the request and answers in that order; in which order the device gets
+	// them is the backend's part.
+	//
 	// The backend must not change the slice it has returned, nor what a
 	// WriteOutcome in it points to. items is the backend's to keep or change.
 	Write(ctx context.Context, items []WriteRequestItem) ([]Result[WriteOutcome], error)
@@ -325,8 +340,15 @@ type BrowseRequest struct {
 	ContinuationPoint   string
 	MaxElementsReturned int
 	Filter              xmlda.BrowseFilter
-	ElementNameFilter   string
-	VendorFilter        string
+	// ElementNameFilter, if not "", is an expression in the format of OPC Data
+	// Access 2.0 and 3.0 for the Name of the elements, the one users read
+	// (§3.8.1, p.70). Return only the elements it matches.
+	ElementNameFilter string
+	// VendorFilter, if not "", is an expression of the vendor's own that filters
+	// vendor specific information (§3.8.1, p.70). What it does to the result of
+	// ElementNameFilter is not defined. For either filter that the backend
+	// cannot use, return an Error with xmlda.ErrInvalidFilter.
+	VendorFilter string
 
 	// ReturnAllProperties, PropertyNames and ReturnPropertyValues say which
 	// properties BrowseElement.Properties is to have, with the rules of All,
@@ -398,6 +420,10 @@ type PropertyRequest struct {
 // Property is one property of an item. It needs a name: either ID, for a
 // standard property, or Name together with Namespace, for one of the
 // vendor's own.
+//
+// Give highEU, lowEU, highIR and lowIR for items with analog data only, and
+// closeLabel and openLabel for items with discrete data only (§3.1.10, p.41).
+// The server does not check that.
 //
 // The backend must not change a slice of Property after it has returned it, nor
 // what a Ref in it points to. Several items may have the same slice.

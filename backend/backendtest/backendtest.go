@@ -95,6 +95,10 @@
 //     a quality, or if it stores another value than the one written without
 //     saying Clamped;
 //   - a missing Timestamp: a NOTE, for ReadableItem only;
+//   - whether Read honours MaxAge: nothing about how old a value is, is
+//     checked;
+//   - the ElementNameFilter and VendorFilter of Browse, which the suite never
+//     sends;
 //   - anything about other items than those of the fixture, such as a bad
 //     quality for a missing value;
 //   - the order of results beyond two items, ReadableItem and WritableItem, and
