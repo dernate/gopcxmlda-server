@@ -107,8 +107,9 @@ document type declaration and white space stands before its start tag, and the t
 UTF-16 or an encoding that agrees with ASCII. The media type decides although an `Envelope` may be there:
 
 - if there is no free request slot, since nothing of the request is read then;
-- if the request is refused before the server has read as far as the root element, and that element does not
-  lie within the first 64 KiB;
+- if the request is too large and the part that was read of it ends before the end of that start tag;
+- if something before that tag, or in it, is not well-formed;
+- if the server refuses the request at or before that tag and the tag does not end within the first 64 KiB;
 - if the prefix of the root element is not declared, which counts as another namespace (`VersionMismatch`).
 
 | | SOAP 1.1 | SOAP 1.2 |

@@ -5,6 +5,8 @@ Accepted. Supersedes ADR-004.
 
 Note, 2026-12-28: the exception to "the reply uses the SOAP version of the request" for an envelope of an
 unknown namespace is in [ADR-022](022-envelope-and-markup.md).
+Note, 2026-12-29: that sentence holds for a request that the server processes. For any other, see [the rule for
+faults](../../specification/error-mapping.md#faults-on-the-wire).
 
 Date: 2026-12-28
 
