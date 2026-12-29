@@ -30,7 +30,8 @@ specification whenever possible, but none of them says that a request cannot be 
 
 The code is `Client` in SOAP 1.1 and `Sender` in SOAP 1.2, without a `Subcode`. The text begins with
 `malformed request:` or `invalid <Operation> request:` and says what is wrong. The HTTP status is 500. The
-reply has the SOAP version of the envelope, and SOAP 1.1 if there is none to see. An envelope of an unknown
+reply has the SOAP version of the envelope, and SOAP 1.1 if there is none to see (for a refused encoding see
+[the encoding of a request](#the-encoding-of-a-request)). An envelope of an unknown
 namespace is a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault) fault. A header block with
 `mustUnderstand` that the server does not know is a `MustUnderstand` fault, also without an OPC code. **What
 to do:** do not expect an OPC code in every fault; correct the request before sending it again.
@@ -180,12 +181,7 @@ logged, and the `GetStatus` reply then has no such element, although at least on
 - A request with a character reference to a code point XML forbids, or that redefines the reserved prefixes
   or namespaces `xml` and `xmlns`, is refused as a whole.
 - A written value that declares a namespace prefix which is no XML name is `E_BADTYPE`.
-- **A request with bytes that are not legal in its encoding is refused as a whole** (XML 1.0 §4.3.3), wherever
-  they stand, comments and processing instructions included: invalid UTF-8; in UTF-16 an unpaired or
-  misordered surrogate or an odd number of bytes; a byte above 0x7F in a declared US-ASCII. It is a `Client`
-  (SOAP 1.2: `Sender`) fault and the backend is not called. Every byte is accepted in ISO-8859-1, and in
-  Windows-1252 too: the five bytes it does not assign (0x81, 0x8D, 0x8F, 0x90, 0x9D) are read as the control
-  characters of the same value.
+- **A request whose encoding is in any doubt is refused**, see [the encoding of a request](#the-encoding-of-a-request).
 - **A document type declaration (DOCTYPE) is refused**, as is any other `<!` construct that is no comment and
   no CDATA section, wherever it stands, inside a value too. The whole request is a fault and the backend is not
   called (SOAP 1.1 §3; SOAP 1.2 Part 1 §5).
@@ -204,6 +200,59 @@ logged, and the `GetStatus` reply then has no such element, although at least on
   is planned for after the first public beta.
 - A `RequestDeadline` that passes while a request is processed gives the remaining items `E_TIMEDOUT` for
   `Read`, `Write` and `Subscribe`; a `SubscriptionPolledRefresh` only checks it on arrival (§3.1.6, p.34).
+
+### The encoding of a request
+
+A request may be in UTF-8, UTF-16, ISO-8859-1, Windows-1252 or US-ASCII. Three things can name the encoding:
+
+- a byte-order mark, and for UTF-16 also the first bytes;
+- the `charset` of the `Content-Type`;
+- the XML declaration.
+
+The server processes a request only if every name is in the table below and the request, read in each encoding
+named, is the same text. It does not choose between them. If nothing names an encoding, it is UTF-8. So a
+request with `charset=utf-8` and `encoding="ISO-8859-1"` passes while it is ASCII and is refused otherwise.
+
+| Encoding | Names, compared without regard to case |
+| --- | --- |
+| UTF-8 | `utf-8`, `utf8`, `csUTF8` |
+| US-ASCII | `us-ascii`, `ascii`, `ANSI_X3.4-1968`, `ANSI_X3.4-1986`, `ISO_646.irv:1991`, `ISO646-US`, `iso-ir-6`, `us`, `IBM367`, `cp367`, `csASCII` |
+| ISO-8859-1 | `ISO-8859-1`, `ISO_8859-1`, `ISO_8859-1:1987`, `latin1`, `l1`, `iso-ir-100`, `IBM819`, `CP819`, `csISOLatin1` |
+| Windows-1252 | `windows-1252`, `cp1252`, `csWindows1252` |
+| UTF-16 | `UTF-16`, `csUTF16`; with the byte order: `UTF-16BE`, `csUTF16BE`, `UTF-16LE`, `csUTF16LE` |
+
+Any other name is refused, also a near one such as `iso88591` or `utf_8`, and so is an empty `charset`. A
+UTF-16 name needs a request that is UTF-16 by its first bytes.
+
+Bytes that are not legal in a named encoding are refused (XML 1.0 §4.3.3), wherever they stand, comments and
+processing instructions included: invalid UTF-8; in UTF-16 an unpaired or misordered surrogate or an odd
+number of bytes; in US-ASCII a byte above 0x7F. Every byte is accepted in ISO-8859-1, and in Windows-1252 too:
+the five bytes it does not assign (0x81, 0x8D, 0x8F, 0x90, 0x9D) are read as the control characters of the
+same value.
+
+The XML declaration is read by the grammar of XML 1.0: white space around `=`, either kind of quote, version
+1.0 only, at most 1024 bytes. What begins as a declaration and does not match is refused.
+
+Of the `Content-Type`:
+
+- It is at most 1024 bytes, and several `Content-Type` header lines must be identical.
+- A parameter in the extended form of RFC 2231 (`charset*`, `charset*0`, ...) is refused.
+- A header that is not valid MIME, such as one with an unquoted `action=urn:a`, is read if it is
+  `type/subtype` followed by `;name=value` parameters. One that cannot be read either way is refused if it
+  contains the word "charset", and is otherwise judged by its media type.
+- An empty parameter, as in `text/xml; charset=utf-8;;`, is refused if the header names a `charset`, although
+  RFC 9110 §5.6.6 allows it.
+
+Every such refusal is a `Client` (SOAP 1.2: `Sender`) fault with HTTP status 500 and a text beginning with
+`malformed request:` ([texts](specification/error-mapping.md#faults-on-the-wire)); the backend is not called.
+The fault has the SOAP version of the request's envelope. Where the request is refused before the envelope can
+be read (a refused `Content-Type`, a declaration that does not match the grammar), the server looks for the
+namespace of SOAP 1.1 or 1.2 as ASCII text in the first 4096 bytes and otherwise takes the media type
+(`application/soap+xml` for 1.2, else 1.1). It can then answer in the other version than the envelope's: a
+UTF-16 request does not show the namespace, and neither does one with more than 4096 bytes in front of it; a
+comment before the envelope that names the other namespace misleads it.
+
+**What to do:** send UTF-8, say so or say nothing, and quote parameter values that contain `:`.
 
 ## Transport and operation
 

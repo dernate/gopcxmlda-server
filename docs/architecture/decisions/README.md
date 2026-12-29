@@ -27,3 +27,4 @@ A record that is superseded is kept as it was; its status links to the record th
 | 021 | [Other types](021-types-outside-the-table.md) | Accepted | Values of other types are passed through, if they can be sent. |
 | 022 | [Envelope and markup](022-envelope-and-markup.md) | Accepted | Header and Body are those of the envelope's namespace; markup declarations are refused. |
 | 023 | [Writing qualifiers](023-writing-qualifiers.md) | Accepted | Quality and timestamp rules are the backend's contract, checked by the conformance kit. |
+| 024 | [Request encodings](024-request-encodings.md) | Accepted | Every name of the encoding must give the same text; none goes before another. |

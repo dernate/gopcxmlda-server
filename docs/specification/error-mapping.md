@@ -112,9 +112,22 @@ A request that cannot be read has a text that begins with `malformed request:` o
 - `a markup declaration (<!…>) is not allowed in a SOAP message`
 - `the Envelope has no Body in its namespace`
 - `the Envelope holds an element that is neither its Header nor its Body`
-- `the document is not valid UTF-8`
-- `the document is not valid UTF-16`
-- `the document is not valid US-ASCII`
+
+For the [encoding of a request](../limitations.md#the-encoding-of-a-request), where `<…>` stands for a value:
+
+- `the document is not valid <UTF-8, UTF-16 or US-ASCII>`
+- `the document is not the same text in <encoding> (<what named it>) and in <encoding> (<what named it>)`; what
+  named it is `its byte-order mark`, `its first bytes`, `its XML declaration`, `the Content-Type` or
+  `nothing else`
+- `unsupported character encoding "<name>" in <its XML declaration or the Content-Type> (supported: UTF-8,
+  UTF-16, ISO-8859-1, Windows-1252, US-ASCII)`
+- `<its XML declaration or the Content-Type> names UTF-16, but the document is not encoded in UTF-16` (also
+  `UTF-16BE`, `UTF-16LE`)
+- `the Content-Type has a charset that cannot be read`
+- `the request has Content-Type headers that differ`
+- `the Content-Type is longer than 1024 bytes`
+- `XML declaration: <what is wrong>`, `unsupported version "<version>"; only version 1.0 is supported` and
+  `XML declaration not at the start of the document`
 
 In SOAP 1.2 the code is the sender's (`Sender`) for `E_ACCESS_DENIED`, `E_BADTYPE`,
 `E_INVALIDCONTINUATIONPOINT`, `E_INVALIDFILTER`, `E_INVALIDHOLDTIME`, `E_INVALIDITEMID`,

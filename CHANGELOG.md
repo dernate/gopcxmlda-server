@@ -93,8 +93,10 @@ work towards the first beta. Code that uses the library: read
 - In the `Body`, elements of a foreign namespace are skipped, never taken for the protocol's elements of the same name. So a foreign operation is `E_NOTSUPPORTED`, a foreign `ItemList` leaves no items, and a foreign `Value` is `E_BADTYPE`.
 - A written value that declares a namespace prefix which is no XML name is refused.
 - A SOAP 1.2 `MustUnderstand` fault names the header blocks in `NotUnderstood`.
-- The charset of `Content-Type` (ISO-8859-1, Windows-1252) now counts if the document declares no encoding.
-- Also refused as a whole: bytes that are not legal in the document's encoding, that is invalid UTF-8 anywhere, in UTF-16 an unpaired or misordered surrogate or an odd number of bytes, and a byte above 0x7F in a declared US-ASCII. Before, invalid UTF-8 in a comment or processing instruction was ignored, an unpaired surrogate became U+FFFD, an odd byte was dropped and US-ASCII was read as ISO-8859-1.
+- The `charset` of `Content-Type` now names the encoding, like a byte-order mark and the XML declaration; before, it was ignored. A request is processed only if every name is known and it is the same text in each encoding named. Names are those IANA registers, `utf8`, `ascii` and `cp1252`; other spellings that were read before, such as `iso88591`, `utf_8`, `usascii` and `windows1252`, are refused.
+- Also refused as a whole: bytes that are not legal in the encoding, that is invalid UTF-8 anywhere, in UTF-16 an unpaired or misordered surrogate or an odd number of bytes, and in US-ASCII a byte above 0x7F. Before, invalid UTF-8 in a comment or processing instruction was ignored, an unpaired surrogate became U+FFFD, an odd byte was dropped and US-ASCII was read as ISO-8859-1.
+- The XML declaration is read by the grammar of XML 1.0, at most 1024 bytes; one that does not match is refused. Before, an encoding written with white space around `=` could be overlooked.
+- Also refused: a `Content-Type` over 1024 bytes, header lines that differ, a `charset*` parameter, and a header that cannot be read and contains `charset`.
 - The bytes 0x80 to 0x9F of Windows-1252 are read as its characters, such as `€`; before, as those of ISO-8859-1.
 
 #### Subscriptions, Browse and HTTP
