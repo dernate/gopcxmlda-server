@@ -285,7 +285,12 @@ func observeBackend[T any](ctx context.Context, h *Handler, operation string, ti
 	callCtx, cancel := callContext(ctx)
 	var returned atomic.Bool
 	defer func() {
-		if !returned.Load() { // given up, or it did not return at all
+		// A context that ended cancels those derived from it itself, with its
+		// error. It is done before it has: cancelling here could get there first,
+		// and the call would see Canceled where the deadline of the request passed.
+		// So: only for a call given up while ctx lives, or one that did not
+		// return at all.
+		if !returned.Load() && ctx.Err() == nil {
 			cancel()
 		}
 	}()
