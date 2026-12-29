@@ -122,8 +122,9 @@ There are two channels, and they are not interchangeable.
 
 - A method's **`error`** says that the call failed. For `GetStatus`, `Read`, `Write`, `Browse` and
   `GetProperties` made for a request, including the first `Read` of a `Subscribe`, the client gets a SOAP
-  fault. An error of `WatchItems`, `ReviseSamplingRates`, a poll or the `GetProperties` for deadbands is not
-  a fault; see [subscriptions](#subscriptions).
+  fault. An error of `WatchItems`, `ReviseSamplingRates`, a poll or the `GetProperties` for deadbands is not a
+  fault; see [subscriptions](#subscriptions). A `Read` or `Write` that fails after the request's
+  `RequestDeadline` has passed gives its items `E_TIMEDOUT` instead.
 - **`Result.ResultID`** is the condition of one item. The other items are answered as usual.
 
 An unknown item, a refused value or a device point that cannot be reached is a `ResultID`. Return an `error`

@@ -31,15 +31,14 @@ and p.74). It is so for:
   `dateTime`.
 
 The code is `Client` in SOAP 1.1 and `Sender` in SOAP 1.2, without a `Subcode`. The text begins with
-`malformed request:` or `invalid <Operation> request:` and says what is wrong. The HTTP status is 500. The
-reply has the SOAP version of the envelope, and SOAP 1.1 if there is none to see (for a refused encoding see
-[the encoding of a request](#the-encoding-of-a-request)). An envelope of an unknown
-namespace is a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault) fault. A header block with
+`malformed request:` or `invalid <Operation> request:` and says what is wrong. The HTTP status is 500. For the
+SOAP version of the reply see [the encoding of a request](#the-encoding-of-a-request). An envelope of an
+unknown namespace is a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault) fault. A header block with
 `mustUnderstand` that the server does not know is a `MustUnderstand` fault, also without an OPC code. **What
 to do:** do not expect an OPC code in every fault; correct the request before sending it again.
 
-Other refusals are different: an operation that does not exist is `E_NOTSUPPORTED`, a request over another
-limit is `E_OUTOFMEMORY`, and 400 (the body of the request cannot be received), 403, 405, 408 and 415 are
+Other refusals are different: an operation that does not exist is `E_NOTSUPPORTED`, a request over most other
+limits is `E_OUTOFMEMORY`, and 400 (the body of the request cannot be received), 403, 405, 408 and 415 are
 plain HTTP errors without a SOAP fault.
 
 ### The form of a `VersionMismatch` fault
@@ -103,9 +102,11 @@ An item also gets the code if the server did not look at its value because value
 already taken too much work, and if its `ClientItemHandle` is longer than `MaxIdentifierLength`. A request
 refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means a concurrent
 refresh of the same subscription (§3.1.9, p.37). Why: the code is in the fault list of every operation and is
-what the server answers at all its other limits. Such refusals for overload are in English (`ErrorText` is not
-asked); for the SOAP version of one given before the request is read see [the encoding of a
-request](#the-encoding-of-a-request). **What to do:** repeat later; raise the limit (see [server
+what the server answers at most of its other limits (the exceptions: nesting deeper than `MaxElementDepth` is
+a fault without an OPC code, and an item name or path longer than `MaxIdentifierLength` is `E_INVALIDITEMNAME`
+or `E_INVALIDITEMPATH`, and a longer `ReqType` is `E_BADTYPE`). Such refusals for overload are in English
+(`ErrorText` is not asked); for the SOAP version of one given before the request is read see [the encoding of
+a request](#the-encoding-of-a-request). **What to do:** repeat later; raise the limit (see [server
 configuration](server-configuration.md)).
 
 A value within a few hundred bytes of `MaxResponseBytes` (more with long error texts or other items in the
@@ -147,15 +148,17 @@ may lag behind a read, and the client would then get an older value after a newe
 The one comparison is with what the server has read itself with `Read`: for the `Subscribe`, and once more
 after the watch has started. Until an event arrives that is not older than the value read, an older event is
 dropped, without `DataBufferOverflow`; this also holds for one that reports an error. (If the item has an
-error at that moment and the older event reports none, the value read takes its place.) An event with the same
-timestamp, or with none, is not dropped. After dropping an event the server reads the items again, a sampling
-period later (the shortest of the subscription). The server logs the warning `subscription: a pushed event was
-dropped, it is older than a read of the item`, with the item, both timestamps and how far the event is
-`behind`: for the first drop of an item at once, further ones are only counted and reported at most once an
-hour (with the next such warning after the hour, or at shutdown); ten items at a time have lines of their own,
-all others share one. The read after a drop gives the present value only. So if a backend stamps its events
-behind the clock of its `Read` by more than the time between two changes, changes are lost for as long as that
-lasts.
+error at that moment and the older event reports none, the value that the server holds for the item takes its
+place: the one read, unless an event without a timestamp has come since.) An event with the same timestamp, or
+with none, is not dropped. After dropping an event the server reads the items again, a sampling period later
+(the shortest of the subscription). The server logs the warning `subscription: a pushed event was dropped, it
+is older than a read of the item`, with the item, both timestamps and how far the event is `behind`: for the
+first drop of an item at once, further ones are only counted and reported at most once an hour (with the next
+such warning after the hour, or at shutdown); ten items at a time have lines of their own, all others share
+one. The read after a drop gives the present value only. So if a backend stamps its events behind the clock of
+its `Read`, a change whose timestamp falls before that of the last read is dropped, and is lost if another
+follows before the item is read again. Each drop leads to a new read, which sets the bar anew, so this can go
+on for as long as the clocks differ.
 
 The server does not thin events out to the sampling rate either: with `EnableBuffering`, four changes within
 milliseconds are all delivered for an item whose rate is 60 s. §2.5.3 (p.16) says: "the client should only
@@ -189,12 +192,12 @@ an item that changes keeps only its latest changed value: its own older values a
 other items stay, even if they are older. In the example of §2.5.4 (p.18), where one buffer of six values
 serves all items, "The Server would flush (1), (2), and (4)", that is the oldest ones; the rule there is: "If
 the server determines that its maximum buffer capacity has been reached, then it will push out the older data,
-keeping the newest data in the buffer." Why: the limit bounds the memory of all subscriptions together, which
-the specification does not provide for; an item that changes while it is used up gives up its own history, so
-that its changes keep being delivered and the latest value of every item is kept. The loss is reported with
-`DataBufferOverflow` and `S_DATAQUEUEOVERFLOW`. The limit of one item, `MaxBufferedSamplesPerItem`, does
-discard the oldest. **What to do:** refresh often enough, or raise the limit (see [server
-configuration](server-configuration.md)).
+keeping the newest data in the buffer." Why: the limit bounds the memory of all subscriptions together, a
+limit of which the specification does not speak; an item that changes while it is used up gives up its own
+history, so that its changes keep being delivered and the latest value of every item is kept. The loss is
+reported with `DataBufferOverflow` and `S_DATAQUEUEOVERFLOW`. The limit of one item,
+`MaxBufferedSamplesPerItem`, does discard the oldest. **What to do:** refresh often enough, or raise the limit
+(see [server configuration](server-configuration.md)).
 
 ### A `ServerSubHandle` is not bound to a client
 
@@ -207,12 +210,13 @@ the handler who uses which handle.
 ### A ping rate above the maximum is shortened
 
 A `SubscriptionPingRate` longer than `MaxSubscriptionPingRate` (24 h) is shortened to it, and the reply does
-not say so. The subscription can then be removed earlier than the client expects. §2.5 (p.14) lets a server end
-it only "after the period specified by SubscriptionPingRate has elapsed since the last response"; p.57 says
-that the server "may reevaluate the existence of the client at a rate faster than the SubscriptionPingRate
-based on its own implementation, and resource constraints", and the server relies on that
-([OQ-38](specification/open-questions.md#oq-38-may-a-server-shorten-a-subscriptionpingrate)). Why: the client
-chooses the rate, and until the time has passed a client that is gone for good holds its share of
+not say so. The subscription can then be removed earlier than the client expects. §2.5 (p.14) lets a server
+end it only "after the period specified by SubscriptionPingRate has elapsed since the last response"; p.57
+says that the server "may reevaluate the existence of the client at a rate faster than the
+SubscriptionPingRate based on its own implementation, and resource constraints", and the server relies on that
+([OQ-38](specification/open-questions.md#oq-38-may-a-server-shorten-a-subscriptionpingrate)). On the strength
+of p.57 the [traceability matrix](specification/traceability-matrix.md) counts this as implemented. Why: the
+client chooses the rate, and until the time has passed a client that is gone for good holds its share of
 `MaxConcurrentSubscriptions` and has its items polled. **What to do:** refresh at least once within the
 maximum, or raise it.
 
@@ -237,25 +241,31 @@ its namespace.
 
 `RevisedLocaleID` names the locale chosen from the backend's `SupportedLocaleIDs`, but the server's own error
 texts exist in English only: a `Read` with `LocaleID="de-AT"` can be answered with `RevisedLocaleID="de-DE"`
-and an English text. Why: the server does not translate the texts of result codes and faults that it produces
-itself. §2.4 (p.11) says that "localized strings will be returned in the language specified by the value of
-the RevisedLocaleID". **What to do:** set `Config.ErrorText`.
+and an English text. Why: the library cannot know which languages an application needs. An application
+supplies the text of a result code, in the reply's `Errors` and in faults, with `Config.ErrorText`; not
+replaced are the fixed texts of refusals for overload, faults without an OPC code, and the English detail that
+some faults carry behind the text of their code. §2.4 (p.11) says that "localized strings will be returned in
+the language specified by the value of the RevisedLocaleID". **What to do:** set `Config.ErrorText` for every
+locale that the backend lists.
 
 ### An item is not always told its sampling rate
 
 With `ReturnValuesOnReply="false"` an item without a result code is not listed in the `SubscribeResponse`,
 because §3.5.2 (p.60) says: "If ReturnValuesOnReply is “false” and no errors are found, RItemList will be
 empty." If neither it nor the list asked for a rate, or it asked for 0, the reply does not say which rate it
-got: the list's `RevisedSamplingRate` is the shortest of all items. **What to do:** ask for a rate, or
-subscribe with `ReturnValuesOnReply="true"`.
+got: the list's `RevisedSamplingRate` is the shortest of all items, or the requested list rate if that is
+longer. **What to do:** ask for a rate, or subscribe with `ReturnValuesOnReply="true"`.
 
 ## Values and types
 
 - **Conversions for `ReqType`** (§3.1.3, p.29) exist among numbers, booleans and strings, and between strings
-  and `dateTime`, `time`, `date` and `duration`; `go doc ./xmlda Value.ConvertTo` lists them. Arrays, qualities, binary data and
-  vendor types are not converted. Strings are the same for every locale, with a point as decimal separator
-  (§3.4.1, p.53, makes localized conversion optional). A number becomes its shortest decimal form, and
-  rounding to an integer goes to the nearest, ties to even. A time or date without a timezone stays without.
+  and `dateTime`, `time`, `date` and `duration`; `go doc ./xmlda Value.ConvertTo` lists them. Arrays,
+  qualities, binary data and vendor types are not converted. Why: the specification does not define the
+  conversions itself, it refers to the OPC DA Custom Specification for them (p.29), which was not available
+  for this implementation, so the library converts only between scalar types where the result is unambiguous.
+  Strings are the same for every locale, with a point as decimal separator (§3.4.1, p.53, makes localized
+  conversion optional). A number becomes its shortest decimal form, and rounding to an integer goes to the
+  nearest, ties to even. A time or date without a timezone stays without.
 - **A `dateTime` value is sent in UTC with milliseconds.** The offset it was written with, and finer
   fractions, are not kept. A `date` or `time` value, which is sent as a `dateTime`, keeps its own timezone.
 - **Years** of a `dateTime` or `date` are read with four digits only: a negative year or one above 9999 is
@@ -264,11 +274,14 @@ subscribe with `ReturnValuesOnReply="true"`.
 - **A `Write` with `ReturnValuesOnReply`** returns the value in the type that was written, if the server can
   convert it. Otherwise it is sent in the type the backend has, although §3.4.2 (p.54) says: "The data type of
   the returned value(s) shall match the data type of the value(s) being supplied in the Write request."
-  **Arrays are never converted to the written type**, also where their elements could be: for a written
-  `ArrayOfInt` an `ArrayOfDouble` of the backend is returned as it is. **What to do:** return the item's value
-  in the written type from the `Writer` (`WriteOutcome`), or let the client accept the item's type.
-- **Enumerations have one representation.** The server does not map between the strings and the integers of
-  an enumeration by the requested type (§2.7.2, p.24); the backend returns one of them.
+  **Arrays are never converted to the written type**, also where their elements could be, for the reason given
+  for `ReqType` (p.54 asks for the written type and p.53 for an attempt to convert, neither says which
+  conversions there are): for a written `ArrayOfInt` an `ArrayOfDouble` of the backend is returned as it is.
+  **What to do:** return the item's value in the written type from the `Writer` (`WriteOutcome`), or let the
+  client accept the item's type.
+- **Enumerations have one representation.** The server does not map between the strings and the integers of an
+  enumeration by the requested type (§2.7.2, p.24); the backend returns one of them. Why: which number stands
+  for which name is application data that the backend has.
 - **A `time` or `date` without a timezone** is sent as a `dateTime` without one (§2.7.1, p.24). **What to
   do:** give such values a timezone if a client needs one.
 - **Built-in XML Schema types** that are not part of OPC XML-DA are passed through if their content is a valid
@@ -279,7 +292,8 @@ subscribe with `ReturnValuesOnReply="true"`.
   invalid content to an item that stores it can make later replies invalid against the schema.
 - **Vendor types cannot be constructed by a backend.** A value of a vendor type that a client wrote can be
   kept and returned, but a backend cannot make one with content, change it, or restore it after a restart.
-  This is planned for after the first public beta.
+  Why: a constructor would have to check the content that the backend supplies, so that no reply can become
+  ill-formed XML; that check is planned for after the first public beta.
 - **`xml.Unmarshal` into an `xmlda.Value` does not work**: it yields no value and no error, and `xml.Marshal`
   writes an empty element. Only the server reads and writes the message form.
 - **Writing a quality or a timestamp without a value** is `E_NOTSUPPORTED` (§3.4.1, p.52).
@@ -305,9 +319,12 @@ subscribe with `ReturnValuesOnReply="true"`.
 - **The `ServerSubHandle` is a secret**: whoever knows it can refresh and cancel the subscription, see
   [above](#a-serversubhandle-is-not-bound-to-a-client).
 - **A deadband needs `highEU` and `lowEU`** from the backend. For an item without both, every change is
-  reported (§3.5.1, p.57).
-- **The revised sampling rate is as good as the backend's answer.** Without a `SamplingRateReviser` the
-  server promises what the client asked for, within its limits, even if the device is slower.
+  reported (§3.5.1, p.57). Why: a deadband "Specifies the percentage of full engineering unit range of an
+  item’s value that must change prior to being returned in a SubscriptionPolledRefresh response"; without the
+  range there is nothing to take a percentage of, and a guessed range would hide changes.
+- **The revised sampling rate is as good as the backend's answer.** Without a `SamplingRateReviser` the server
+  promises what the client asked for, within its limits, even if the device is slower. Why: only the backend
+  knows which rates a device supports.
 - In a `SubscribeResponse`, an item whose value the server did not look at, because values that cannot be
   sent had taken too much work, has no error. With `ReturnValuesOnReply="true"` it is listed with the quality
   `badWaitingForInitialData`; the value comes with the first refresh.
@@ -325,9 +342,10 @@ subscribe with `ReturnValuesOnReply="true"`.
 - **A document type declaration (DOCTYPE) is refused**, as is any other `<!` construct that is no comment and
   no CDATA section, wherever it stands, inside a value too. The whole request is a fault and the backend is not
   called (SOAP 1.1 §3; SOAP 1.2 Part 1 §5).
-- **Processing instructions are accepted and ignored.** SOAP 1.1 §3 and SOAP 1.2 Part 1 §5 say that a message
-  must not contain them; SOAP 1.2 says in addition that a receiver should answer one with a fault, which the
-  server does not do. An XML declaration anywhere but at the start is refused.
+- **Processing instructions are accepted and ignored**, since the server takes nothing from them and a
+  conforming client sends none. SOAP 1.1 §3 and SOAP 1.2 Part 1 §5 say that a message must not contain them;
+  SOAP 1.2 says in addition that a receiver should answer one with a fault, which the server does not do. An
+  XML declaration anywhere but at the start is refused.
 - **`Header` and `Body` are those in the namespace of the `Envelope`.** A request without such a `Body` is
   refused. Another element beside them is refused anywhere in SOAP 1.2; in SOAP 1.1 it is refused before the
   `Body`, and after it, where SOAP 1.1 allows further elements, it is not read, its `mustUnderstand` included.
@@ -336,8 +354,10 @@ subscribe with `ReturnValuesOnReply="true"`.
   `Header` and `Body` have none either, and for elements beside them the rule of SOAP 1.1 holds.
 - Not enforced: that elements after the `Body` of a SOAP 1.1 envelope are namespace-qualified, and the order
   of `Header` and `Body`.
-- **Not every breach of XML namespace well-formedness is refused**, for example an unused `xmlns:p=""`. This
-  is planned for after the first public beta.
+- **Not every breach of XML namespace well-formedness is refused**, for example an unused `xmlns:p=""`. Why:
+  Go's `encoding/xml`, which reads the requests, does not report them. The server checks some itself, such as
+  a redefined prefix `xml` and two attributes of one expanded name; the rest is planned for after the first
+  public beta.
 - A `RequestDeadline` that passes while a request is processed gives the remaining items `E_TIMEDOUT` for
   `Read`, `Write` and `Subscribe` (§3.1.6, p.34); a `SubscriptionPolledRefresh` only checks it on arrival
   (§3.6.1, p.62).
@@ -417,10 +437,14 @@ is read, and a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault).
   ([server configuration](server-configuration.md#device-load)). **What to do:**
   honour the context, and bound access to the device in the backend.
 - **`Browse` and `GetProperties` are optional**: without the interface the operation is a fault,
-  `E_NOTSUPPORTED`. Without a `Writer` every write is `E_ACCESS_DENIED`.
+  `E_NOTSUPPORTED`. Without a `Writer` every write is `E_ACCESS_DENIED`. Why: a data source need not have an
+  address space to browse or properties to report, and the code lets a client tell.
 - **Continuation points** do not survive a restart and are not valid at another instance. A client starts the
   browse again on `E_INVALIDCONTINUATIONPOINT`. They can be replayed within their lifetime.
-- **No authentication of its own.** See [server configuration](server-configuration.md#tls-and-authentication).
+- **No authentication of its own.** Why: the specification leaves security to the transport: "The assumption
+  that OPC XML-DA makes is that the transport will handle security, e.g., HTTPS" (§2.8, p.25). The handler is
+  an `http.Handler`, which an application wraps with its own TLS and authentication, see [server
+  configuration](server-configuration.md#tls-and-authentication).
 - OPC Alarms and Events is not part of this library.
 
 ## Testing and tools
