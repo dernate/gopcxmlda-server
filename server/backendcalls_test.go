@@ -1,0 +1,462 @@
+package server
+
+// Tests of Config.MaxConcurrentBackendCalls.
+
+import (
+	"context"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// slotBackend implements every method there is, and counts who is inside.
+type slotBackend struct {
+	mu          sync.Mutex
+	inside, max int
+	calls       map[string]int
+	// hook, if set, runs inside the method.
+	hook func(method string)
+}
+
+func (b *slotBackend) enter(method string) (leave func()) {
+	b.mu.Lock()
+	b.inside++
+	b.max = max(b.max, b.inside)
+	if b.calls == nil {
+		b.calls = map[string]int{}
+	}
+	b.calls[method]++
+	hook := b.hook
+	b.mu.Unlock()
+	if hook != nil {
+		hook(method)
+	}
+	return func() {
+		b.mu.Lock()
+		b.inside--
+		b.mu.Unlock()
+	}
+}
+
+func (b *slotBackend) count(method string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls[method]
+}
+
+func (b *slotBackend) setHook(hook func(method string)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.hook = hook
+}
+
+func (b *slotBackend) GetStatus(context.Context) (backend.ServerStatus, error) {
+	defer b.enter("GetStatus")()
+	return backend.ServerStatus{State: xmlda.ServerStateRunning, StartTime: testEpoch, SupportedLocaleIDs: []string{"en-US"}}, nil
+}
+
+func (b *slotBackend) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	defer b.enter("Read")()
+	out := make([]backend.Result[backend.ItemSample], len(items))
+	for i := range out {
+		out[i].Value = backend.ItemSample{Value: xmlda.NewInt32(1), Quality: xmlda.NewGoodQuality(), Timestamp: testEpoch}
+	}
+	return out, nil
+}
+
+func (b *slotBackend) Write(_ context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	defer b.enter("Write")()
+	return make([]backend.Result[backend.WriteOutcome], len(items)), nil
+}
+
+func (b *slotBackend) Browse(context.Context, backend.BrowseRequest) (backend.BrowseResult, error) {
+	defer b.enter("Browse")()
+	return backend.BrowseResult{}, nil
+}
+
+func (b *slotBackend) GetProperties(_ context.Context, reqs []backend.PropertyRequest) ([]backend.Result[[]backend.Property], error) {
+	defer b.enter("GetProperties")()
+	out := make([]backend.Result[[]backend.Property], len(reqs))
+	for i := range out {
+		out[i].Value = []backend.Property{
+			{ID: xmlda.PropHighEU, Value: xmlda.NewFloat64(100)},
+			{ID: xmlda.PropLowEU, Value: xmlda.NewFloat64(0)},
+		}
+	}
+	return out, nil
+}
+
+func (b *slotBackend) ReviseSamplingRates(_ context.Context, reqs []backend.RateRequest) ([]time.Duration, error) {
+	defer b.enter("ReviseSamplingRates")()
+	out := make([]time.Duration, len(reqs))
+	for i := range out {
+		out[i] = 2 * time.Second
+	}
+	return out, nil
+}
+
+// WatchItems has no watch for items whose name starts with "polled".
+func (b *slotBackend) WatchItems(ctx context.Context, items []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	defer b.enter("WatchItems")()
+	if strings.HasPrefix(items[0].Ref.ItemName, "polled") {
+		return nil, &backend.Error{Code: xmlda.ErrNotSupported}
+	}
+	ch := make(chan backend.ChangeEvent)
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch, nil
+}
+
+func (b *slotBackend) all() backend.Backend {
+	return backend.Backend{Status: b, Reader: b, Writer: b, Browser: b, Properties: b}
+}
+
+var backendMethods = []string{"Browse", "GetProperties", "GetStatus", "Read", "ReviseSamplingRates", "WatchItems", "Write"}
+
+func localizedStatusRequestBody() string {
+	return soapEnvelopeOpen + `<GetStatus xmlns="` + xmlda.Namespace + `" LocaleID="en-US"/>` + soapEnvelopeClose
+}
+
+func deadbandSubscribeBody(itemName string) string {
+	return strings.Replace(subscribeRequestBody(itemName, "c", true), `ClientItemHandle="c"`, `ClientItemHandle="c" Deadband="10"`, 1)
+}
+
+// reply posts body and returns status and body of the reply, without the
+// subscription's handle, which is random.
+func reply(h *Handler, body string) string {
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+	req.Header.Set("Content-Type", "text/xml; charset=utf-8")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	raw, _ := io.ReadAll(rec.Result().Body)
+	return regexp.MustCompile(`ServerSubHandle="[^"]*"`).ReplaceAllString(rec.Result().Status+" "+string(raw), "ServerSubHandle")
+}
+
+// TestBackendCalls_Bound drives every operation and subscriptions, pushed and
+// polled, at once: no more than the configured number of calls are inside the
+// backend, over all methods.
+func TestBackendCalls_Bound(t *testing.T) {
+	for name, tc := range map[string]struct {
+		bound int
+		ttl   time.Duration
+	}{
+		"1":                  {bound: 1},
+		"1, status uncached": {bound: 1, ttl: -1},
+		"3":                  {bound: 3},
+		"3, status uncached": {bound: 3, ttl: -1},
+		"none":               {bound: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := &slotBackend{hook: func(string) { time.Sleep(10 * time.Millisecond) }}
+				h := newTestHandler(t, b.all(), Config{MaxConcurrentBackendCalls: tc.bound, StatusCacheTTL: tc.ttl}, bubbleClock{})
+				bodies := []string{
+					getStatusRequestBody("a"), localizedStatusRequestBody(), readRequestBody([]string{"a"}),
+					writeRequestBody("a", "int", "1", true), browseRequestBody(), getPropertiesRequestBody("a"),
+					deadbandSubscribeBody("pushed"), deadbandSubscribeBody("polled"),
+				}
+				var wg sync.WaitGroup
+				for range 5 {
+					for _, body := range bodies {
+						wg.Go(func() {
+							if got := reply(h, body); !strings.HasPrefix(got, "200 ") || strings.Contains(got, "E_TIMEDOUT") {
+								t.Errorf("%s", got)
+							}
+						})
+					}
+				}
+				wg.Wait()
+				time.Sleep(5 * time.Second) // polls
+				before := b.count("Read")
+				time.Sleep(5 * time.Second)
+				if b.count("Read") == before {
+					t.Error("nothing is polled")
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				if err := h.Shutdown(ctx); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				if called := slices.Sorted(maps.Keys(b.calls)); !slices.Equal(called, backendMethods) {
+					t.Errorf("called %v, want all of %v", called, backendMethods)
+				}
+				switch {
+				case tc.bound == 0 && b.max <= 3:
+					t.Errorf("at most %d inside without a bound: the test does not load enough", b.max)
+				case tc.bound > 0 && b.max != tc.bound:
+					t.Errorf("%d inside the backend at once, want %d", b.max, tc.bound)
+				}
+			})
+		})
+	}
+}
+
+// occupy takes the next slot that h has to give, and keeps it until release
+// is called. Call it from within a bubble.
+func occupy(h *Handler) (release func()) {
+	ticket := h.calls.Ticket()
+	done := make(chan struct{})
+	go func() {
+		if ticket.Enter(context.Background()) == nil {
+			<-done
+			ticket.Release()
+		}
+	}()
+	synctest.Wait()
+	return sync.OnceFunc(func() { close(done) })
+}
+
+// TestBackendCalls_WaitingEndsLikeATimeout: for every place the server calls
+// the backend from, a call that gets no slot in time is answered as one that
+// the backend did not answer in time, after the same time, and the backend is
+// not called for it, then or later.
+func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
+	bounds := map[string]Config{
+		"BackendTimeout": {BackendTimeout: time.Second},
+		"RequestTimeout": {BackendTimeout: -1, RequestTimeout: time.Second},
+	}
+	sites := map[string]struct {
+		method string
+		// after names the method from within which the slot is taken, so that
+		// the call of method after it finds none; "" if it is taken before.
+		after string
+		body  string
+		ttl   time.Duration
+		// unbounded says that a negative BackendTimeout leaves this call to
+		// the backend's goodwill, so that there is nothing to compare with.
+		unbounded bool
+		// optional says that a Subscribe does without the call, so that the
+		// slot is freed again after its wait, for what comes next.
+		optional bool
+	}{
+		"status, cached":    {method: "GetStatus", body: readRequestBody([]string{"a"}), unbounded: true},
+		"status, uncached":  {method: "GetStatus", body: readRequestBody([]string{"a"}), ttl: -1, unbounded: true},
+		"status, localized": {method: "GetStatus", after: "GetStatus", body: localizedStatusRequestBody(), unbounded: true},
+		"read":              {method: "Read", body: readRequestBody([]string{"a"}), ttl: time.Hour, unbounded: true},
+		"write":             {method: "Write", body: writeRequestBody("a", "int", "1", false), ttl: time.Hour, unbounded: true},
+		"read after write":  {method: "Read", after: "Write", body: writeRequestBody("a", "int", "1", true), ttl: time.Hour, unbounded: true},
+		"browse":            {method: "Browse", body: browseRequestBody(), ttl: time.Hour, unbounded: true},
+		"properties":        {method: "GetProperties", body: getPropertiesRequestBody("a"), ttl: time.Hour, unbounded: true},
+		"subscribe, read":   {method: "Read", body: subscribeRequestBody("a", "c", true), ttl: time.Hour},
+		"subscribe, rates":  {method: "ReviseSamplingRates", after: "Read", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true},
+		"subscribe, deadband": {
+			method: "GetProperties", after: "ReviseSamplingRates", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true,
+		},
+		"subscribe, watch": {method: "WatchItems", after: "GetProperties", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true},
+	}
+	for boundName, cfg := range bounds {
+		for name, site := range sites {
+			// The cached state is fetched apart from any request, within
+			// BackendTimeout alone: without one the fetch waits for its slot,
+			// and the request gives it up, not the server.
+			if boundName == "RequestTimeout" && name == "status, cached" {
+				continue
+			}
+			t.Run(boundName+", "+name, func(t *testing.T) {
+				run := func(t *testing.T, limit int, freeAfter time.Duration) (got string, took time.Duration, entered int) {
+					synctest.Test(t, func(t *testing.T) {
+						b := &slotBackend{}
+						cfg := cfg
+						cfg.StatusCacheTTL, cfg.MaxConcurrentBackendCalls = site.ttl, limit
+						h := newTestHandler(t, b.all(), cfg, bubbleClock{})
+						if site.ttl > 0 {
+							reply(h, getStatusRequestBody("prime"))
+						}
+						hang := make(chan struct{})
+						release := func() {}
+						switch {
+						case limit == 0:
+							// The backend itself does not answer.
+							reached := site.after == ""
+							b.setHook(func(method string) {
+								switch {
+								case method == site.method && reached:
+									<-hang
+								case method == site.after:
+									reached = true
+								}
+							})
+						case site.after == "":
+							release = occupy(h)
+						default:
+							var once sync.Once
+							b.setHook(func(method string) {
+								if method == site.after {
+									once.Do(func() {
+										release = occupy(h)
+										if site.optional {
+											time.AfterFunc(freeAfter, release)
+										}
+									})
+								}
+							})
+						}
+						before := b.count(site.method)
+						if site.after == site.method {
+							before++
+						}
+						start := time.Now()
+						got = reply(h, site.body)
+						took = time.Since(start)
+						b.setHook(nil)
+						release()
+						close(hang)
+						time.Sleep(time.Hour)
+						synctest.Wait()
+						entered = b.count(site.method) - before
+					})
+					return got, took, entered
+				}
+				// First as it is for a backend that does not answer. Without a
+				// BackendTimeout some calls are waited for until they return:
+				// there is no such answer then.
+				compare := boundName == "BackendTimeout" || !site.unbounded
+				var want string
+				wantTook := time.Second
+				if compare {
+					want, wantTook, _ = run(t, 0, 0)
+				}
+				got, took, entered := run(t, 1, wantTook+time.Millisecond)
+				if entered != 0 {
+					t.Errorf("%s was called %d times although there was no slot in time", site.method, entered)
+				}
+				if !site.optional && took != time.Second {
+					t.Errorf("answered after %v, want 1s", took)
+				}
+				if site.optional {
+					// What comes next waits for the slot until it is freed.
+					later := regexp.MustCompile(`ReplyTime="[^"]*"`)
+					got, want = later.ReplaceAllString(got, ""), later.ReplaceAllString(want, "")
+					if took == wantTook+time.Millisecond {
+						took = wantTook
+					}
+				}
+				switch {
+				case compare && (got != want || took != wantTook):
+					t.Errorf("after %v: %s\nas for a backend that does not answer, after %v: %s", took, got, wantTook, want)
+				case !compare && !strings.Contains(got, "E_TIMEDOUT") && !strings.HasPrefix(got, "200 "):
+					t.Errorf("%s", got)
+				}
+			})
+		}
+	}
+}
+
+// TestBackendCalls_Optional: what a Subscribe can do without, it does without
+// if there is no slot in time, and none of it is called later.
+func TestBackendCalls_Optional(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h := newTestHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour}, bubbleClock{})
+		release := func() {}
+		var once sync.Once
+		b.setHook(func(method string) {
+			if method == "Read" {
+				once.Do(func() { release = occupy(h) })
+			}
+		})
+		got := reply(h, deadbandSubscribeBody("pushed"))
+		if !strings.HasPrefix(got, "200 ") || !strings.Contains(got, "ServerSubHandle") {
+			t.Errorf("%s", got)
+		}
+		time.Sleep(10 * time.Second) // polls instead of watching; none gets through
+		release()
+		synctest.Wait()
+		for _, method := range []string{"ReviseSamplingRates", "GetProperties", "WatchItems"} {
+			if n := b.count(method); n != 0 {
+				t.Errorf("%s was called %d times", method, n)
+			}
+		}
+		before := b.count("Read")
+		time.Sleep(5 * time.Second)
+		if b.count("Read") == before {
+			t.Error("not polled once there is a slot again")
+		}
+	})
+}
+
+// TestBackendCalls_GivenUpCallKeepsItsSlot: a call that the server has given up
+// is still inside the backend.
+func TestBackendCalls_GivenUpCallKeepsItsSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h := newTestHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour}, bubbleClock{})
+		reply(h, getStatusRequestBody("prime"))
+		device := make(chan struct{})
+		var once sync.Once
+		b.setHook(func(method string) {
+			if method == "Read" {
+				once.Do(func() { <-device }) // ignores its context
+			}
+		})
+		for i := range 3 {
+			if got := reply(h, readRequestBody([]string{"a"})); !strings.Contains(got, "E_TIMEDOUT") {
+				t.Errorf("Read %d: %s", i, got)
+			}
+		}
+		if got := reply(h, writeRequestBody("a", "int", "1", false)); !strings.Contains(got, "E_TIMEDOUT") {
+			t.Errorf("Write: %s", got)
+		}
+		if reads, writes := b.count("Read"), b.count("Write"); reads != 1 || writes != 0 {
+			t.Errorf("%d reads and %d writes entered the backend, want the first Read only", reads, writes)
+		}
+		close(device)
+		synctest.Wait()
+		if got := reply(h, readRequestBody([]string{"a"})); !strings.HasPrefix(got, "200 ") || b.count("Read") != 2 {
+			t.Errorf("after the first call returned: %d reads, %s", b.count("Read"), got)
+		}
+	})
+}
+
+// TestBackendCalls_ShutdownEndsWaiting: nobody waits for a slot once the server
+// shuts down, and nothing is left behind (which the bubble would report).
+func TestBackendCalls_ShutdownEndsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h := newTestHandler(t, b.all(), Config{
+			MaxConcurrentBackendCalls: 1, BackendTimeout: -1, RequestTimeout: time.Hour, PollTimeout: time.Hour, StatusCacheTTL: time.Hour,
+		}, bubbleClock{})
+		reply(h, deadbandSubscribeBody("polled"))
+		release := occupy(h)
+		reads := b.count("Read")
+		var wg sync.WaitGroup
+		for _, body := range []string{readRequestBody([]string{"a"}), subscribeRequestBody("a", "c", true), browseRequestBody()} {
+			wg.Go(func() {
+				if got := reply(h, body); !strings.Contains(got, "E_TIMEDOUT") {
+					t.Errorf("%s", got)
+				}
+			})
+		}
+		time.Sleep(3 * time.Second) // a poll waits, too
+		start := time.Now()
+		h.BeginShutdown()
+		wg.Wait()
+		if err := h.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if took := time.Since(start); took != 0 {
+			t.Errorf("shutting down took %v", took)
+		}
+		release()
+		synctest.Wait()
+		if n := b.count("Read") - reads; n != 0 || b.count("Browse") != 0 {
+			t.Errorf("%d reads and %d browses entered the backend after all", n, b.count("Browse"))
+		}
+	})
+}
