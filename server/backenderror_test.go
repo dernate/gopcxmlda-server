@@ -14,8 +14,8 @@ import (
 type faultingBackend struct {
 	*testStatus
 	*testReader
-	err                               error
-	status, read, write, browse, prop bool
+	err          error
+	status, read bool
 }
 
 func (b faultingBackend) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
