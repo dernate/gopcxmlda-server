@@ -206,14 +206,14 @@ func FuzzRequest(f *testing.F) {
 // XML declaration, means the same when read again, and means the same when it
 // is sent in UTF-16.
 func FuzzCharset(f *testing.F) {
-	addDocuments(f, func(raw []byte) { f.Add(raw, "") })
+	addDocuments(f, func(raw []byte) { f.Add(raw, "", []byte(nil)) })
 	const xml = "text/xml; charset="
 	for _, enc := range []string{"UTF-8", "utf-16", "UTF-16LE", "ISO-8859-1", "windows-1252", "US-ASCII", "latin1", "ebcdic"} {
-		f.Add([]byte(`<?xml version="1.0" encoding="`+enc+`"?><a b="`+"\xe4\x80\x9f"+`">ü</a>`), "")
-		f.Add([]byte("<a>\xe4\x80</a>"), xml+enc)
-		f.Add([]byte("<a>\x81\x8d</a>"), xml+enc)
-		f.Add([]byte("\xef\xbb\xbf<a>b</a>"), xml+enc)
-		f.Add([]byte("<a>b</a>"), "application/soap+xml; action=urn:a; charset="+enc+"; charset=utf-8")
+		f.Add([]byte(`<?xml version="1.0" encoding="`+enc+`"?><a b="`+"\xe4\x80\x9f"+`">ü</a>`), "", []byte(nil))
+		f.Add([]byte("<a>\xe4\x80</a>"), xml+enc, []byte(nil))
+		f.Add([]byte("<a>\x81\x8d</a>"), xml+enc, []byte(nil))
+		f.Add([]byte("\xef\xbb\xbf<a>b</a>"), xml+enc, []byte(nil))
+		f.Add([]byte("<a>b</a>"), "application/soap+xml; action=urn:a; charset="+enc+"; charset=utf-8", []byte(nil))
 	}
 	// The declaration in the forms XML allows, and in some it does not.
 	for _, decl := range []string{
@@ -223,13 +223,13 @@ func FuzzCharset(f *testing.F) {
 		`<?xml encoding="ISO-8859-1"?>`, `<?xml version="1.0" encoding="UTF-8" encoding="ISO-8859-1"?>`,
 		` <?xml version="1.0" encoding="ISO-8859-1"?>`, `<?xml-stylesheet encoding="ISO-8859-1"?>`,
 	} {
-		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), "")
-		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), xml+"windows-1252")
+		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), "", []byte(nil))
+		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), xml+"windows-1252", []byte(nil))
 	}
-	f.Add([]byte("\xef\xbb\xbf<a/>"), "")
-	f.Add([]byte("\xff\xfe<\x00a\x00/\x00>\x00"), "")
-	f.Add([]byte("\xfe\xff\x00<\x00a\x00/\x00>"), xml+"iso-8859-1")
-	f.Add([]byte("<\x00a\x00>\x00\x00\xd8<\x00/\x00a\x00>\x00"), "")
+	f.Add([]byte("\xef\xbb\xbf<a/>"), "", []byte(nil))
+	f.Add([]byte("\xff\xfe<\x00a\x00/\x00>\x00"), "", []byte(nil))
+	f.Add([]byte("\xfe\xff\x00<\x00a\x00/\x00>"), xml+"iso-8859-1", []byte(nil))
+	f.Add([]byte("<\x00a\x00>\x00\x00\xd8<\x00/\x00a\x00>\x00"), "", []byte(nil))
 	// UTF-16 with surrogates that are not paired, an odd byte, a pair and
 	// U+FFFD; US-ASCII with a byte that it does not have.
 	for _, units := range [][]uint16{{0xd800}, {0xdc00}, {0xd800, 'x'}, {0xdc00, 0xd800}, {0xd83d, 0xde00, 0xfffd}} {
@@ -239,38 +239,63 @@ func FuzzCharset(f *testing.F) {
 			le, be = binary.LittleEndian.AppendUint16(le, u), binary.BigEndian.AppendUint16(be, u)
 		}
 		for _, b := range [][]byte{le, be, le[2:], be[2:], append(slices.Clone(le), 'x')} {
-			f.Add(b, "")
+			f.Add(b, "", []byte(nil))
 		}
 	}
-	f.Add([]byte(`<?xml version="1.0" encoding="US-ASCII"?><a>`+"\x80</a>"), "")
+	f.Add([]byte(`<?xml version="1.0" encoding="US-ASCII"?><a>`+"\x80</a>"), "", []byte(nil))
 	// A quoted value that ends in a backslash.
-	f.Add([]byte("<a/>"), `text/xml; a=b:c; x="\`)
-	f.Add([]byte("<a/>"), `text/xml; charset="l1\`)
+	f.Add([]byte("<a/>"), `text/xml; a=b:c; x="\`, []byte(nil))
+	f.Add([]byte("<a/>"), `text/xml; charset="l1\`, []byte(nil))
 	// Several charsets that are not the same text; a byte-order mark and
 	// UTF-16 with a declaration that says something else; a name of one byte
 	// order; the extended forms of a charset.
-	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"utf-8; charset=iso-8859-1")
-	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"iso-8859-1; charset=utf-8")
-	f.Add([]byte("\xef\xbb\xbf"+`<?xml version="1.0" encoding="ISO-8859-1"?><a>`+"\xc3\xbc</a>"), "")
+	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"utf-8; charset=iso-8859-1", []byte(nil))
+	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"iso-8859-1; charset=utf-8", []byte(nil))
+	f.Add([]byte("\xef\xbb\xbf"+`<?xml version="1.0" encoding="ISO-8859-1"?><a>`+"\xc3\xbc</a>"), "", []byte(nil))
 	for _, order := range []binary.AppendByteOrder{binary.LittleEndian, binary.BigEndian} {
 		for _, doc := range []string{`<?xml version="1.0" encoding="UTF-8"?><a/>`, `<?xml version="1.0" encoding="UTF-16BE"?><a/>`} {
 			var wide []byte
 			for _, u := range utf16Units("\ufeff" + doc) {
 				wide = order.AppendUint16(wide, u)
 			}
-			f.Add(wide, "")
-			f.Add(wide, xml+"UTF-16BE")
+			f.Add(wide, "", []byte(nil))
+			f.Add(wide, xml+"UTF-16BE", []byte(nil))
 		}
 	}
 	for _, p := range []string{
 		"charset*=utf-8''utf-8", "charset=iso-8859-1; charset*=utf-8''utf-8", "charset=iso-8859-1; charset*0=utf-8",
 		"a=b:c; charset*=utf-8''utf-8", `action="urn:charset*"`,
 	} {
-		f.Add([]byte("<a>\xc3\xbc</a>"), "text/xml; "+p)
+		f.Add([]byte("<a>\xc3\xbc</a>"), "text/xml; "+p, []byte(nil))
 	}
-	f.Fuzz(func(t *testing.T, raw []byte, contentType string) {
+	// Headers built from headerParameters: each parameter alone and each pair,
+	// before texts that the encodings read differently and one that none does.
+	for i := range headerParameters {
+		for _, value := range []string{"v", "\xc3\xbc", "\xfc", "\x80"} {
+			f.Add([]byte("<a>"+value+"</a>"), "", []byte{0, byte(i)})
+		}
+		for j := range headerParameters {
+			f.Add([]byte("<a>\xc3\xbc</a>"), "", []byte{1, byte(i), byte(j)})
+		}
+	}
+	// A header of bytes that are mutated at random is rarely one that can be
+	// read, or that the oracle below can judge. So shape, if it is not empty,
+	// stands for the header: it chooses parameters whose meaning is known.
+	//
+	// One mistake this target cannot see: a check of the UTF-8 bytes that is
+	// left out of the decision about the encoding. errNotUTF8 refuses such a
+	// document all the same (NewDocumentWithCharset); TestEncodingRule tells
+	// the two apart by the text.
+	f.Fuzz(func(t *testing.T, raw []byte, contentType string, shape []byte) {
+		var named []string
+		var extended, certain bool
+		if len(shape) > 0 {
+			contentType, named, extended = buildContentType(shape)
+			certain = true
+		} else {
+			named, extended, certain = readPlainContentType(contentType)
+		}
 		charsets, err := CharsetsOfContentType([]string{contentType})
-		named, extended, certain := readPlainContentType(contentType)
 		switch {
 		case !certain:
 			named = charsets
@@ -333,6 +358,47 @@ func FuzzCharset(f *testing.F) {
 			t.Fatalf("in UTF-16 the document is %q, was %q", w.raw, d.raw)
 		}
 	})
+}
+
+// headerParameters are parameters of a Content-Type, each with the charset it
+// names; extended is one in a form of RFC 2231.
+var headerParameters = []struct {
+	text     string
+	charsets []string
+	extended bool
+}{
+	{text: "charset=utf-8", charsets: []string{"utf-8"}},
+	{text: `charset="iso-8859-1"`, charsets: []string{"iso-8859-1"}},
+	{text: "CHARSET=latin1", charsets: []string{"latin1"}},
+	{text: "charset=cp1252", charsets: []string{"cp1252"}},
+	{text: "charset=us-ascii", charsets: []string{"us-ascii"}},
+	{text: "charset=utf-16le", charsets: []string{"utf-16le"}},
+	{text: "charset=koi8-r", charsets: []string{"koi8-r"}},
+	{text: `charset=""`, charsets: []string{""}},
+	{text: ""},
+	{text: "action=urn:a"},
+	{text: `action="a;charset=koi8-r"`},
+	{text: `action="a\";charset=koi8-r"`},
+	{text: `action="urn:charset*"`},
+	{text: "charset*=utf-8''utf-8", extended: true},
+	{text: "charset*0=utf-8", extended: true},
+}
+
+// buildContentType makes a header of up to six of headerParameters, chosen by
+// shape, and says what it names. The first byte chooses the media type.
+func buildContentType(shape []byte) (header string, charsets []string, extended bool) {
+	header = []string{"text/xml", "application/soap+xml"}[shape[0]%2]
+	for _, c := range shape[1:min(len(shape), 7)] {
+		p := headerParameters[int(c&0x7f)%len(headerParameters)]
+		separator := ";"
+		if c >= 0x80 {
+			separator = " ; "
+		}
+		header += separator + p.text
+		charsets = append(charsets, p.charsets...)
+		extended = extended || p.extended
+	}
+	return header, charsets, extended
 }
 
 // plainContentType and plainParameter are the headers that can be read without

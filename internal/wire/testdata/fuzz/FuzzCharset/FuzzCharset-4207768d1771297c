@@ -1,3 +1,4 @@
 go test fuzz v1
 []byte("<?A \x80?><a></a>")
 string("0")
+[]byte("")
