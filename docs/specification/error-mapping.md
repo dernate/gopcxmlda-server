@@ -62,8 +62,7 @@ The server state rule is `server.DefaultRequiresFault`: in `failed` every operat
 
 The server answers overload and most limits of its configuration
 ([exceptions](../limitations.md#e_outofmemory-also-for-one-item-and-for-overload)) with `E_OUTOFMEMORY`, not
-`E_BUSY` ([limitations](../limitations.md#e_outofmemory-also-for-one-item-and-for-overload)). As an item code,
-which the specification does not list (§2.6, p. 21; §3.6.2, p. 65), it means:
+`E_BUSY`. As an item code, which the specification does not list (§2.6, p. 21; §3.6.2, p. 65), it means:
 
 - the value of this item does not fit into the reply within `Config.MaxResponseBytes`, or is larger than
   the server is configured to check; the other items are delivered
