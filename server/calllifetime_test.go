@@ -51,14 +51,18 @@ func TestPoll_TheContextOfAReadEndsAfterPollTimeout(t *testing.T) {
 // watchKeeper pushes nothing and keeps the context of its watch.
 type watchKeeper struct {
 	calledBackend
-	got *atomic.Pointer[context.Context]
+	got  *atomic.Pointer[context.Context]
+	done chan struct{} // closing it ends the watch from the backend's side
 }
 
 func (w watchKeeper) WatchItems(ctx context.Context, _ []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
 	w.got.Store(&ctx)
 	ch := make(chan backend.ChangeEvent)
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-w.done:
+		}
 		close(ch)
 	}()
 	return ch, nil
@@ -66,7 +70,7 @@ func (w watchKeeper) WatchItems(ctx context.Context, _ []backend.WatchRequest) (
 
 func TestWatch_ItsContextLivesAsLongAsTheWatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		be := watchKeeper{calledBackend{&atomic.Int64{}}, &atomic.Pointer[context.Context]{}}
+		be := watchKeeper{calledBackend{&atomic.Int64{}}, &atomic.Pointer[context.Context]{}, nil}
 		h := newTestHandler(t, backend.Backend{Status: be, Reader: be},
 			Config{PollTimeout: 5 * time.Second, ReapInterval: 24 * time.Hour}, bubbleClock{})
 		resp := doPostSOAP(h, subscribeRequestBody("A", "h", true))
@@ -84,6 +88,31 @@ func TestWatch_ItsContextLivesAsLongAsTheWatch(t *testing.T) {
 		synctest.Wait()
 		if (*ctx).Err() == nil {
 			t.Error("the subscription is cancelled; the context of its watch lives on")
+		}
+		_ = h.Shutdown(context.Background())
+	})
+}
+
+// TestWatch_ItsContextEndsWithAClosedChannel: the subscription goes on, polled;
+// the watch is over.
+func TestWatch_ItsContextEndsWithAClosedChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		be := watchKeeper{calledBackend{&atomic.Int64{}}, &atomic.Pointer[context.Context]{}, make(chan struct{})}
+		h := newTestHandler(t, backend.Backend{Status: be, Reader: be},
+			Config{ReapInterval: 24 * time.Hour}, bubbleClock{})
+		_ = doPostSOAP(h, subscribeRequestBody("A", "h", true)).Body.Close()
+		synctest.Wait()
+		ctx := be.got.Load()
+		if ctx == nil || (*ctx).Err() != nil {
+			t.Fatal("there is no watch that goes on")
+		}
+		close(be.done)
+		synctest.Wait()
+		if (*ctx).Err() == nil {
+			t.Error("the backend closed the channel; the context of its watch lives on")
+		}
+		if n := h.subs.Count(); n != 1 {
+			t.Errorf("%d subscriptions, want 1", n)
 		}
 		_ = h.Shutdown(context.Background())
 	})
