@@ -801,7 +801,14 @@ type DocumentError struct {
 
 	localeID    string
 	localeIDSet bool
+	// The encoding is refused and the root element could not be read.
+	rootUnread bool
 }
+
+// RootRead is false for a document that is refused for its encoding, or its
+// XML declaration, before its root element could be read. EnvelopeNamespace
+// says nothing about the SOAP version of the request then.
+func (e *DocumentError) RootRead() bool { return !e.rootUnread }
 
 // RequestedLocaleID returns the LocaleID of the request and whether it has
 // one, as RequestOptions.RequestedLocaleID does, for the text that explains
@@ -830,7 +837,7 @@ func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error)
 func NewDocumentWithCharset(raw []byte, charsets []string, limits DocumentLimits) (*Document, error) {
 	raw, use, err := normalizeDocument(raw, charsets, limits.MaxSize)
 	if err != nil {
-		return nil, &DocumentError{Err: use.explain(err)}
+		return nil, &DocumentError{Err: use.explain(err), rootUnread: true}
 	}
 	table, head, err := buildPrefixTable(raw, limits)
 	// A document that is refused for its encoding was scanned for the SOAP
@@ -849,6 +856,7 @@ func NewDocumentWithCharset(raw []byte, charsets []string, limits DocumentLimits
 			EnvelopeNamespace: head.envNS,
 			Operation:         operations[xmlda.QName{Space: head.op.Space, Local: head.op.Local}],
 			Err:               use.explain(err),
+			rootUnread:        use.refusal != nil && head.rootLocal == "",
 			localeID:          head.localeID,
 			localeIDSet:       head.localeIDSet,
 		}

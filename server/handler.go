@@ -709,6 +709,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Known as soon as the root element was read, whatever is wrong
 			// behind it.
 			version = soap.VersionOf(refused.EnvelopeNamespace)
+			if !refused.RootRead() {
+				// Nothing of the document can say, as with a request that is
+				// refused before it is read.
+				version = apparentVersion(r, body)
+			}
 			fw.refused = refused
 		}
 		var tooMany *wire.TooManyItemsError

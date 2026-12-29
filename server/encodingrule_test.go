@@ -179,3 +179,40 @@ func TestEncodingRule_Bounds(t *testing.T) {
 		t.Errorf("a header of 1024 bytes: status %d\n%s", status, reply)
 	}
 }
+
+// TestEncodingRefusals_SOAPVersion: a refusal is answered in the SOAP version
+// of the Envelope. Where that cannot be read, the media type decides, as it
+// does for what is refused before the request is read.
+func TestEncodingRefusals_SOAPVersion(t *testing.T) {
+	const badDeclaration = `<?xml version="1.0" encoding=x?>`
+	for name, c := range map[string]struct {
+		doc       func(ns string) string
+		parameter string
+		readable  bool // the Envelope's namespace can be seen
+	}{
+		"malformed declaration, nothing more":      {func(string) string { return badDeclaration + "<a/>" }, "", false},
+		"EBCDIC":                                   {func(string) string { return "\x4c\x6f\xa7\x94\x93\x6e" }, "", false},
+		"malformed declaration before an Envelope": {func(ns string) string { return badDeclaration + utf8Request(ns, "", "", "v", "") }, "", true},
+		"unknown declared name": {func(ns string) string {
+			return `<?xml version="1.0" encoding="koi8-r"?>` + utf8Request(ns, "", "", "v", "")
+		}, "", true},
+		"unknown charset":    {func(ns string) string { return utf8Request(ns, "", "", "v", "") }, "; charset=koi8-r", true},
+		"two that differ":    {func(ns string) string { return utf8Request(ns, "", "", "\xc3\xbc", "") }, "; charset=utf-8; charset=latin1", true},
+		"illegal bytes":      {func(ns string) string { return utf8Request(ns, "", "", "\xfc", "") }, "", true},
+		"unreadable header":  {func(ns string) string { return utf8Request(ns, "", "", "v", "") }, `; charset="utf-8`, true},
+		"extended parameter": {func(ns string) string { return utf8Request(ns, "", "", "v", "") }, "; charset*=utf-8''utf-8", true},
+	} {
+		for _, envelope := range []string{soap.NS11, soap.NS12} {
+			for mediaType, named := range map[string]string{"text/xml": soap.NS11, "application/soap+xml": soap.NS12} {
+				want := named
+				if c.readable {
+					want = envelope
+				}
+				status, reply, written := postWritten(t, c.doc(envelope), mediaType+c.parameter)
+				if status != http.StatusInternalServerError || written != nil || !strings.Contains(reply, `="`+want+`"`) {
+					t.Errorf("%s, Envelope of %s as %s: status %d, want a fault in %s\n%s", name, envelope, mediaType, status, want, reply)
+				}
+			}
+		}
+	}
+}
