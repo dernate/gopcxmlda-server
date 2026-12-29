@@ -213,6 +213,55 @@ func (c ctxBackend) GetProperties(ctx context.Context, items []backend.PropertyR
 	return make([]backend.Result[[]backend.Property], len(items)), nil
 }
 
+// localizedStatus answers the first GetStatus, the fetch of the server state
+// that has no locale, and hands those after it to the ctxBackend.
+type localizedStatus struct {
+	stuck ctxBackend
+	calls *atomic.Int64
+}
+
+func (l localizedStatus) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
+	if l.calls.Add(1) > 1 {
+		return l.stuck.GetStatus(ctx)
+	}
+	st, err := l.stuck.calledBackend.GetStatus(ctx)
+	st.SupportedLocaleIDs = []string{"de"}
+	return st, err
+}
+
+// keptContext keeps the context GetStatus was called with.
+type keptContext struct {
+	calledBackend
+	got *context.Context
+}
+
+func (k keptContext) GetStatus(ctx context.Context) (backend.ServerStatus, error) {
+	*k.got = ctx
+	return k.calledBackend.GetStatus(ctx)
+}
+
+// TestStatusFetch_ItsContextEndsWithIt: the fetch of the server state is
+// detached from the request, so nothing else would end the context of an
+// answered one.
+func TestStatusFetch_ItsContextEndsWithIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got context.Context
+		be := keptContext{calledBackend{&atomic.Int64{}}, &got}
+		h := newTestHandler(t, backend.Backend{Status: be, Reader: be},
+			Config{ReapInterval: time.Hour}, bubbleClock{})
+		resp := doPostSOAP(h, opElement("Read", "", `<ItemList><Items ItemName="A"/></ItemList>`))
+		_ = resp.Body.Close()
+		synctest.Wait()
+		switch {
+		case got == nil:
+			t.Error("the server state was not fetched")
+		case got.Err() == nil:
+			t.Error("the context of the answered fetch lives on")
+		}
+		_ = h.Shutdown(context.Background())
+	})
+}
+
 // heldWriter takes the reply only once release is closed: a request that is
 // still under way after its backend call was given up.
 type heldWriter struct {
@@ -238,7 +287,13 @@ func TestBackendTimeout_CancelsTheContextOfTheCall(t *testing.T) {
 	for name, tc := range map[string]struct {
 		method, body string
 		noCache      bool
+		backend      func(ctxBackend) backend.StatusProvider
 	}{
+		"GetStatus in the locale asked for": {method: "GetStatus",
+			body: opElement("GetStatus", `LocaleID="de"`, ""),
+			backend: func(c ctxBackend) backend.StatusProvider {
+				return localizedStatus{c, &atomic.Int64{}}
+			}},
 		"Read":                         {method: "Read", body: read},
 		"Write":                        {method: "Write", body: write},
 		"the read of what was written": {method: "Read", body: write},
@@ -255,7 +310,11 @@ func TestBackendTimeout_CancelsTheContextOfTheCall(t *testing.T) {
 				if tc.noCache {
 					cfg.StatusCacheTTL = -1
 				}
-				h := newTestHandler(t, backend.Backend{Status: be, Reader: be, Writer: be, Browser: be, Properties: be}, cfg, bubbleClock{})
+				all := backend.Backend{Status: be, Reader: be, Writer: be, Browser: be, Properties: be}
+				if tc.backend != nil {
+					all.Status = tc.backend(be)
+				}
+				h := newTestHandler(t, all, cfg, bubbleClock{})
 				w := heldWriter{httptest.NewRecorder(), make(chan struct{})}
 				done := make(chan struct{})
 				go func() {
