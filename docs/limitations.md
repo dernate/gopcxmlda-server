@@ -102,12 +102,12 @@ An item also gets the code if the server did not look at its value because value
 already taken too much work, and if its `ClientItemHandle` is longer than `MaxIdentifierLength`. A request
 refused because too many are in flight also gets `E_OUTOFMEMORY`, not `E_BUSY`, which means a concurrent
 refresh of the same subscription (§3.1.9, p.37). Why: the code is in the fault list of every operation and is
-what the server answers at most of its other limits (the exceptions: nesting deeper than `MaxElementDepth` is
-a fault without an OPC code, and an item name or path longer than `MaxIdentifierLength` is `E_INVALIDITEMNAME`
-or `E_INVALIDITEMPATH`, and a longer `ReqType` is `E_BADTYPE`). Such refusals for overload are in English
-(`ErrorText` is not asked); one given for lack of a request slot is in the SOAP version of the media type, see
-[the rule](specification/error-mapping.md#faults-on-the-wire). **What to do:** repeat later; raise the limit
-(see [server configuration](server-configuration.md)).
+what the server answers at most of its other limits (among the exceptions: nesting deeper than
+`MaxElementDepth` is a fault without an OPC code, and an item name or path longer than `MaxIdentifierLength`
+is `E_INVALIDITEMNAME` or `E_INVALIDITEMPATH`, and a longer `ReqType` is `E_BADTYPE`). Such refusals for
+overload are in English (`ErrorText` is not asked); one given for lack of a request slot is in the SOAP
+version of the media type, see [the rule](specification/error-mapping.md#faults-on-the-wire). **What to do:**
+repeat later; raise the limit (see [server configuration](server-configuration.md)).
 
 A value within a few hundred bytes of `MaxResponseBytes` (more with long error texts or other items in the
 reply) can get the code although it would just have fitted. Very long result codes that together approach the
