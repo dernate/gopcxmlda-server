@@ -801,7 +801,14 @@ type DocumentError struct {
 
 	localeID    string
 	localeIDSet bool
+	// The encoding is refused and the root element could not be read.
+	rootUnread bool
 }
+
+// RootRead is false for a document that is refused for its encoding, or its
+// XML declaration, before its root element could be read. EnvelopeNamespace
+// says nothing about the SOAP version of the request then.
+func (e *DocumentError) RootRead() bool { return !e.rootUnread }
 
 // RequestedLocaleID returns the LocaleID of the request and whether it has
 // one, as RequestOptions.RequestedLocaleID does, for the text that explains
@@ -819,28 +826,28 @@ func (e *DocumentError) Unwrap() error { return e.Err }
 // NewDocumentWithLimits is NewDocument with explicit resource limits. Its
 // error is always a *DocumentError.
 func NewDocumentWithLimits(raw []byte, limits DocumentLimits) (*Document, error) {
-	return NewDocumentWithCharset(raw, "", limits)
+	return NewDocumentWithCharset(raw, nil, limits)
 }
 
 // NewDocumentWithCharset is NewDocumentWithLimits for a document that came
-// with a statement about its encoding: charset is the parameter of that name
-// in the Content-Type header, "" if there was none. It applies if the
-// document has neither a byte-order mark nor an encoding declaration, and
-// names ISO-8859-1 or Windows-1252; otherwise it is ignored.
-func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (*Document, error) {
-	raw, use, err := normalizeDocument(raw, charset, limits.MaxSize)
+// with statements about its encoding: charsets are the charset parameters of
+// its Content-Type header, as CharsetsOfContentType returns them. A document
+// that is not the same text in every encoding that is named for it, by them
+// or by itself, or a name the server does not know, is refused.
+func NewDocumentWithCharset(raw []byte, charsets []string, limits DocumentLimits) (*Document, error) {
+	raw, use, err := normalizeDocument(raw, charsets, limits.MaxSize)
 	if err != nil {
-		return nil, &DocumentError{Err: use.explain(err)}
+		return nil, &DocumentError{Err: use.explain(err), rootUnread: true}
 	}
 	table, head, err := buildPrefixTable(raw, limits)
-	// encoding/xml looks at the encoding of character data and names only, not
-	// at that of comments and processing instructions. After the scan, which
-	// says in which SOAP version to answer.
-	// A conversion that was not exact is refused here too.
+	// A document that is refused for its encoding was scanned for the SOAP
+	// version to answer in, and what the scan says about it does not matter.
+	// Else: encoding/xml looks at the encoding of character data and names
+	// only, not at that of comments and processing instructions.
 	switch {
+	case use.refusal != nil:
+		err = use.refusal
 	case err != nil:
-	case use.invalid != "":
-		err = fmt.Errorf("xmlda: the document is not valid %s", use.invalid)
 	case !utf8.Valid(raw):
 		err = errNotUTF8
 	}
@@ -849,6 +856,7 @@ func NewDocumentWithCharset(raw []byte, charset string, limits DocumentLimits) (
 			EnvelopeNamespace: head.envNS,
 			Operation:         operations[xmlda.QName{Space: head.op.Space, Local: head.op.Local}],
 			Err:               use.explain(err),
+			rootUnread:        use.refusal != nil && head.rootLocal == "",
 			localeID:          head.localeID,
 			localeIDSet:       head.localeIDSet,
 		}

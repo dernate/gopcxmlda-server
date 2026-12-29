@@ -97,10 +97,24 @@ func TestPolledRefresh_HoldTime_NoChanges_WaitsFullDuration(t *testing.T) {
 	hold := fake.Now().Add(2 * time.Second)
 	ch := callRefreshAsync(m, RefreshRequest{Handles: []Handle{handle}, HoldTime: &hold, WaitTime: time.Second})
 
+	// Each of the two is waited for to its end: just before it there is no
+	// answer yet.
+	stillWaiting := func(when string) {
+		t.Helper()
+		select {
+		case c := <-ch:
+			t.Fatalf("returned %s: %+v", when, c)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
 	waitForPending(t, fake, before+1) // Phase 1 (hold) timer registered
-	fake.Advance(2 * time.Second)
+	fake.Advance(2*time.Second - time.Millisecond)
+	stillWaiting("before HoldTime was reached")
+	fake.Advance(time.Millisecond)
 	waitForPending(t, fake, before+1) // Phase 2 (wait) timer registered
-	fake.Advance(time.Second)
+	fake.Advance(time.Second - time.Millisecond)
+	stillWaiting("before WaitTime was over")
+	fake.Advance(time.Millisecond)
 
 	call := awaitRefresh(t, ch)
 	if call.err != nil {

@@ -3,6 +3,7 @@ package memorybackend
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/backend/backendtest"
@@ -12,6 +13,18 @@ import (
 // TestConformance_LeavesTheItemAsItWas: the suite writes to the item of
 // Fixture.WritableItem, and puts back its value, its quality and its time.
 func TestConformance_LeavesTheItemAsItWas(t *testing.T) {
+	t.Run("good", func(t *testing.T) {
+		t.Parallel()
+		leavesTheItem(t, nil)
+	})
+	t.Run("uncertain", func(t *testing.T) {
+		t.Parallel()
+		q := xmlda.NewQuality(xmlda.QualityUncertain, xmlda.LimitNone, 0)
+		leavesTheItem(t, &q)
+	})
+}
+
+func leavesTheItem(t *testing.T, quality *xmlda.OPCQuality) {
 	be := New()
 	t.Cleanup(be.Close)
 	item := backend.ItemRef{ItemName: "Demo/Switch"}
@@ -21,6 +34,17 @@ func TestConformance_LeavesTheItemAsItWas(t *testing.T) {
 			t.Fatal(err)
 		}
 		return got[0].Value
+	}
+	if quality != nil {
+		when := time.Unix(5000, 0)
+		got, err := be.Write(context.Background(), []backend.WriteRequestItem{
+			{Ref: item, Value: read().Value, Quality: quality, Timestamp: &when}})
+		if err != nil || got[0].ResultID.IsError() {
+			t.Fatal(err, got)
+		}
+		if s := read(); s.Quality.QualityField() != quality.QualityField() || !s.Timestamp.Equal(when) {
+			t.Fatalf("the item did not take its quality and time: %+v", s)
+		}
 	}
 	before := read()
 	t.Run("suite", func(t *testing.T) {

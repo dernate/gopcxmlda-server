@@ -39,7 +39,7 @@ func TestRequestFaults(t *testing.T) {
 		"empty HTTP body":              {body: "", code: client, noVersion: true},
 		"no element":                   {body: "<!-- -->", code: client, noVersion: true},
 		"not XML":                      {body: "hello", code: client, noVersion: true},
-		"unknown encoding":             {body: `<?xml version="1.0" encoding="x-none"?>` + open + read + end, code: client, noVersion: true},
+		"unknown encoding":             {body: `<?xml version="1.0" encoding="x-none"?>` + open + read + end, code: client},
 		"text before the root":         {body: "x" + open + read + end, code: client, noVersion: true},
 		"syntax error":                 {body: open + `<Read`, code: client},
 		"cut off":                      {body: open + read, code: client},
@@ -165,7 +165,7 @@ func TestRequestFaults_TooLarge(t *testing.T) {
 		"transcoded": latin1Declaration + `<!--` + strings.Repeat("\xE9", 900) + `-->`,
 	} {
 		for contentType, version := range map[string]soap.Version{
-			"text/xml": soap.Version11, `Application/SOAP+xml; charset="utf-8"`: soap.Version12, "": soap.Version11,
+			"text/xml": soap.Version11, `Application/SOAP+xml; charset="iso-8859-1"`: soap.Version12, "": soap.Version11,
 		} {
 			metrics := newCauseMetrics()
 			h, err := New(Deps{Backend: amplifyingBackend(), Metrics: metrics}, Config{MaxRequestBodyBytes: 1000})

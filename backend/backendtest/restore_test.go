@@ -118,3 +118,105 @@ func TestSuite_RestoresWhatDropsAnOlderTimestamp(t *testing.T) {
 		t.Errorf("after the suite the item is %s, %q; it was 3, good", show(s.Value), s.Quality.QualityField())
 	}
 }
+
+// forgetsQuality answers a quality as written, and keeps the one it had.
+type forgetsQuality struct{ qualified }
+
+func (l forgetsQuality) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	had, _ := l.get("w")
+	out, err := l.qualified.Write(ctx, items)
+	if len(items) == 1 && items[0].Ref.ItemName == "w" && items[0].Quality != nil {
+		l.mu.Lock()
+		l.q = had.Quality
+		l.mu.Unlock()
+	}
+	return out, err
+}
+
+// TestSuite_RestoresAnItemWhoseQualityIsNotGood: value, quality and time are
+// those of before, wherever the backend lets them be written.
+func TestSuite_RestoresAnItemWhoseQualityIsNotGood(t *testing.T) {
+	shortWaits(t)
+	start := time.Unix(5000, 0)
+	for _, quality := range []xmlda.QualityField{xmlda.QualityUncertain, xmlda.QualityGoodLocalOverride, xmlda.QualityBad} {
+		for name, c := range map[string]struct {
+			writer                  func(qualified) backend.Writer
+			keepsQuality, keepsTime bool
+		}{
+			"writes all":                 {func(q qualified) backend.Writer { return q }, true, true},
+			"drops an older time":        {func(q qualified) backend.Writer { return lastByTime{q} }, true, false},
+			"refuses the two together":   {func(q qualified) backend.Writer { q.how = "refuses the two together"; return q }, true, false},
+			"says yes and keeps its own": {func(q qualified) backend.Writer { return forgetsQuality{q} }, false, true},
+		} {
+			d := newDev()
+			d.ts, d.q = start, xmlda.NewQuality(quality, xmlda.LimitNone, 0)
+			f := d.fix(xmlda.NewFloat64(2.5), false)
+			f.Backend.Writer = c.writer(qualified{d, ""})
+			if name == "writes all" {
+				t.Run(string(quality), func(t *testing.T) { Run(t, func(*testing.T) Fixture { return f }) })
+			} else {
+				// Not all of these pass the checks; only the restoring counts.
+				restore := restoreAfter(t, f)
+				d.set(xmlda.NewFloat64(2.5))
+				restore(nil)
+			}
+			s, _ := d.get("w")
+			// What forgets the quality has the good one of the last Write.
+			if !s.Value.Equal(xmlda.NewFloat64(3)) || c.keepsQuality && s.Quality.QualityField() != quality ||
+				c.keepsTime && !s.Timestamp.Equal(start) {
+				t.Errorf("%s %s: after the suite the item is %s, %q of %v; it was 3, %q of %v", quality, name,
+					show(s.Value), s.Quality.QualityField(), s.Timestamp, quality, start)
+			}
+		}
+	}
+}
+
+// ticking reads the item w as a value that goes on by itself on top of what was
+// written; its time stays the one that was written.
+type ticking struct{ *dev }
+
+func (c ticking) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	out, err := c.dev.Read(ctx, items)
+	for i, it := range items {
+		if err == nil && it.Ref.ItemName == "w" {
+			out[i].Value.Value = xmlda.NewFloat64(float64(time.Now().UnixMilli()/50%1000) * 1000)
+		}
+	}
+	return out, err
+}
+
+// TestSuite_LeavesTheTimeOfAnItemThatChangesByItself: whether such an item took
+// a Write cannot be seen, so it is not written again without its time.
+func TestSuite_LeavesTheTimeOfAnItemThatChangesByItself(t *testing.T) {
+	shortWaits(t)
+	applyWait = 200 * time.Millisecond // longer than the value stands still
+	start := time.Unix(5000, 0)
+	for _, quality := range []xmlda.QualityField{xmlda.QualityGood, xmlda.QualityUncertain} {
+		d := newDev()
+		d.ts, d.q = start, xmlda.NewQuality(quality, xmlda.LimitNone, 0)
+		var last []backend.WriteRequestItem
+		f := d.fix(xmlda.NewFloat64(2.5), false)
+		f.Backend.Reader = ticking{d}
+		f.Backend.Writer = recording{qualified{d, ""}, &last}
+		restoreAfter(t, f)(nil)
+		s, _ := d.get("w")
+		if !s.Timestamp.Equal(start) || s.Quality.QualityField() != quality {
+			t.Errorf("%s: the item is %q of %v; it was of %v (written: %+v)", quality, s.Quality.QualityField(), s.Timestamp, start, last)
+		}
+		for _, w := range last {
+			if w.Timestamp == nil {
+				t.Errorf("%s: written without the time: %+v", quality, w)
+			}
+		}
+	}
+}
+
+type recording struct {
+	qualified
+	all *[]backend.WriteRequestItem
+}
+
+func (r recording) Write(ctx context.Context, items []backend.WriteRequestItem) ([]backend.Result[backend.WriteOutcome], error) {
+	*r.all = append(*r.all, items...)
+	return r.qualified.Write(ctx, items)
+}

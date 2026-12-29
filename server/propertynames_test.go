@@ -97,7 +97,11 @@ func TestPropertyNames_ReachTheBackendAndTheReply(t *testing.T) {
 		"another namespace":         {"", `<PropertyNames xmlns:v="urn:other">v:cal</PropertyNames>`, "{urn:other}cal=E_INVALIDPID"},
 		"both kinds and an unknown": {"", `<PropertyNames>highEU</PropertyNames>` + vendor + `<PropertyNames>description</PropertyNames>`, opc + "description=+value " + acme + "cal=+value " + opc + "highEU=E_INVALIDPID"},
 		"an unknown one, twice":     {"", `<PropertyNames>nope</PropertyNames><PropertyNames>nope</PropertyNames>`, opc + "nope=E_INVALIDPID"},
-		"without a namespace":       {"", `<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">description</o:PropertyNames><o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">cal</o:PropertyNames>`, opc + "description=+value " + opc + "cal=E_INVALIDPID"},
+		// A tolerance: "QNames are equal only if the name and the namespace
+		// are equal" (p.24), so <description> in no namespace is not the
+		// standard property. The server takes it for it all the same, because
+		// clients send that (the example of p.77).
+		"without a namespace": {"", `<o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">description</o:PropertyNames><o:PropertyNames xmlns:o="` + xmlda.Namespace + `" xmlns="">cal</o:PropertyNames>`, opc + "description=+value " + opc + "cal=E_INVALIDPID"},
 	} {
 		for op, got := range propertiesOf(t, h, tc.attrs, tc.names) {
 			if describe(got) != tc.want {

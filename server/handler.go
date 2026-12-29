@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"os"
 	"runtime/debug"
@@ -688,10 +687,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	charsets, err := wire.CharsetsOfContentType(r.Header.Values("Content-Type"))
+	if err != nil {
+		h.metrics.IncParseError()
+		writeFault(w, apparentVersion(r, body), h.unreadableFault(opName, "malformed request: ", err))
+		return
+	}
+
 	// One Document for the whole request: its namespace-prefix table is
 	// built once here and reused by the typed decode in each handler,
 	// instead of being rebuilt from scratch per decode.
-	doc, err := wire.NewDocumentWithCharset(body, charsetOf(r.Header.Get("Content-Type")), wire.DocumentLimits{
+	doc, err := wire.NewDocumentWithCharset(body, charsets, wire.DocumentLimits{
 		MaxElementDepth:    h.cfg.MaxElementDepth,
 		MaxSize:            h.cfg.MaxRequestBodyBytes,
 		MaxNamespaceLength: h.cfg.MaxIdentifierLength,
@@ -703,6 +709,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Known as soon as the root element was read, whatever is wrong
 			// behind it.
 			version = soap.VersionOf(refused.EnvelopeNamespace)
+			if !refused.RootRead() {
+				// Nothing of the document can say, as with a request that is
+				// refused before it is read.
+				version = apparentVersion(r, body)
+			}
 			fw.refused = refused
 		}
 		var tooMany *wire.TooManyItemsError
@@ -1046,16 +1057,6 @@ func apparentVersion(r *http.Request, body []byte) soap.Version {
 		return soap.Version12
 	}
 	return soap.Version11
-}
-
-// charsetOf returns the charset parameter of the Content-Type ct, "" if it
-// has none or cannot be parsed.
-func charsetOf(ct string) string {
-	_, params, err := mime.ParseMediaType(ct)
-	if err != nil {
-		return ""
-	}
-	return params["charset"]
 }
 
 // soapVersion reports the SOAP version a decoded request was written in,

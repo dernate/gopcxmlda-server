@@ -285,7 +285,12 @@ func observeBackend[T any](ctx context.Context, h *Handler, operation string, ti
 	callCtx, cancel := callContext(ctx)
 	var returned atomic.Bool
 	defer func() {
-		if !returned.Load() { // given up, or it did not return at all
+		// A context that ended cancels those derived from it itself, with its
+		// error. It is done before it has: cancelling here could get there first,
+		// and the call would see Canceled where the deadline of the request passed.
+		// So: only for a call given up while ctx lives, or one that did not
+		// return at all.
+		if !returned.Load() && ctx.Err() == nil {
 			cancel()
 		}
 	}()
@@ -323,8 +328,9 @@ var errGoexit = errors.New("the backend ended the goroutine it was called on (ru
 // for as long as the device stayed unresponsive; the client got no answer
 // at all, and after enough such calls every other client was refused
 // permanently. Running the call on its own goroutine and giving up on it
-// does not cancel it (Go cannot), but it does hand the request back, so
-// the server stays answerable while the device is not.
+// hands the request back, so the server stays answerable while the device
+// is not. It does not stop the call, which Go cannot: observeBackend cancels
+// the call's context, and a call that ignores that goes on.
 //
 // The abandoned goroutine writes into a buffered channel and then exits,
 // so nothing is retained beyond the call itself. If it panics by then, there

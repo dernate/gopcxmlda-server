@@ -1,10 +1,14 @@
 package subscription
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"runtime"
+	"runtime/pprof"
 	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,12 +18,54 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// settlesAt waits until exactly want goroutines run.
-func settlesAt(t *testing.T, want int) {
+// ownGoroutines counts the goroutines that the test, from this call on, has
+// started, and those that these have started, not counting its own: what
+// belongs to a manager it creates then. Other tests of the package, and what
+// they left behind, do not count, whenever they start or end: a goroutine
+// inherits the profile labels of the one that started it, and this label is
+// given to no other.
+type ownGoroutines struct{ label string }
+
+var ownGoroutineSets atomic.Int64
+
+func countOwnGoroutines(t *testing.T) ownGoroutines {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); runtime.NumGoroutine() != want; time.Sleep(time.Millisecond) {
+	id := fmt.Sprint(t.Name(), "#", ownGoroutineSets.Add(1))
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("goroutines-of", id)))
+	t.Cleanup(func() { pprof.SetGoroutineLabels(context.Background()) })
+	return ownGoroutines{fmt.Sprintf("%q:%q", "goroutines-of", id)}
+}
+
+// count reads the goroutine profile, which is taken of one instant. It has a
+// line "N @ addresses" for the goroutines with one stack and one set of labels,
+// followed by the labels.
+func (o ownGoroutines) count(t *testing.T) int {
+	t.Helper()
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		t.Fatal(err)
+	}
+	total, group := 0, 0
+	for line := range strings.Lines(profile.String()) {
+		if n, _, found := strings.Cut(line, " @ "); found {
+			group, _ = strconv.Atoi(n)
+		} else if strings.HasPrefix(line, "# labels:") && strings.Contains(line, o.label) {
+			total += group
+		}
+	}
+	return total - 1
+}
+
+// settlesAt waits until exactly want of them run.
+func (o ownGoroutines) settlesAt(t *testing.T, want int) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		n := o.count(t)
+		if n == want {
+			return
+		}
 		if time.Now().After(end) {
-			t.Fatalf("%d goroutines, want %d", runtime.NumGoroutine(), want)
+			t.Fatalf("%d goroutines, want %d", n, want)
 		}
 	}
 }
@@ -41,7 +87,7 @@ func TestPoll_OneTimerAndNoGoroutineWhileNothingIsDue(t *testing.T) {
 	r := newFakeReader()
 	items := threeRates(r)
 	fake := clocktest.New(testEpoch)
-	before := runtime.NumGoroutine()
+	own := countOwnGoroutines(t)
 	m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
 	defer shutdownManager(t, m)
 	const subscriptions = 20
@@ -52,7 +98,7 @@ func TestPoll_OneTimerAndNoGoroutineWhileNothingIsDue(t *testing.T) {
 	}
 	// The other timer is the reaper's.
 	for round := range 3 {
-		settlesAt(t, before)
+		own.settlesAt(t, 0)
 		if !fake.WaitForPending(subscriptions+1, time.Second) || fake.PendingCount() != subscriptions+1 {
 			t.Fatalf("round %d: %d timers for %d subscriptions, want one each and the reaper's",
 				round, fake.PendingCount(), subscriptions)
@@ -75,14 +121,14 @@ func (quietReader) WatchItems(ctx context.Context, _ []backend.WatchRequest) (<-
 func TestPush_OneGoroutineForEachSubscription(t *testing.T) {
 	r := newFakeReader()
 	items := threeRates(r)
-	before := runtime.NumGoroutine()
+	own := countOwnGoroutines(t)
 	m := newTestManager(quietReader{r}, clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
 	defer shutdownManager(t, m)
 	for i := range 20 {
 		if _, err := m.Create(context.Background(), CreateRequest{Items: items}); err != nil {
 			t.Fatal(err)
 		}
-		settlesAt(t, before+i+1)
+		own.settlesAt(t, i+1)
 	}
 }
 

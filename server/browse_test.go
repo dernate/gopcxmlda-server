@@ -262,6 +262,14 @@ func TestHandleBrowse_ReturnErrorTextFalseSuppressesText(t *testing.T) {
 		t.Errorf("per-property ResultID = %v, want E_INVALIDPID — it must survive regardless of ReturnErrorText", got)
 	}
 
+	// A Browse that says nothing gets no texts: unlike in the RequestOptions
+	// of the other operations, the default is false here ("default="false"
+	// name="ReturnErrorText"", §3.8.1, p.69).
+	silent := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody("")))
+	if len(silent.Errors) != 0 || len(silent.Elements) != 1 || silent.Elements[0].Properties[0].ResultID != xmlda.ErrInvalidPID {
+		t.Errorf("without ReturnErrorText: Errors %+v, elements %+v; want no Errors and the code at the property", silent.Errors, silent.Elements)
+	}
+
 	// With the text switched on, the list is there in full.
 	withText := decodeResponse[wire.BrowseResponse](t, postSOAP(t, h, browseBody(`ReturnErrorText="true"`)))
 	if len(withText.Errors) != 1 {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -156,7 +157,11 @@ func FuzzRequest(f *testing.F) {
 		f.Add([]byte(s), "windows-1252")
 	}
 	f.Fuzz(func(t *testing.T, raw []byte, charset string) {
-		doc, err := NewDocumentWithCharset(raw, charset, fuzzLimits)
+		var charsets []string
+		if charset != "" {
+			charsets = []string{charset}
+		}
+		doc, err := NewDocumentWithCharset(raw, charsets, fuzzLimits)
 		if err != nil {
 			var de *DocumentError
 			if !errors.As(err, &de) {
@@ -202,13 +207,28 @@ func FuzzRequest(f *testing.F) {
 // is sent in UTF-16.
 func FuzzCharset(f *testing.F) {
 	addDocuments(f, func(raw []byte) { f.Add(raw, "") })
-	for _, enc := range []string{"UTF-8", "utf-16", "ISO-8859-1", "windows-1252", "US-ASCII", "latin1", "ebcdic"} {
+	const xml = "text/xml; charset="
+	for _, enc := range []string{"UTF-8", "utf-16", "UTF-16LE", "ISO-8859-1", "windows-1252", "US-ASCII", "latin1", "ebcdic"} {
 		f.Add([]byte(`<?xml version="1.0" encoding="`+enc+`"?><a b="`+"\xe4\x80\x9f"+`">ü</a>`), "")
-		f.Add([]byte("<a>\xe4\x80</a>"), enc)
+		f.Add([]byte("<a>\xe4\x80</a>"), xml+enc)
+		f.Add([]byte("<a>\x81\x8d</a>"), xml+enc)
+		f.Add([]byte("\xef\xbb\xbf<a>b</a>"), xml+enc)
+		f.Add([]byte("<a>b</a>"), "application/soap+xml; action=urn:a; charset="+enc+"; charset=utf-8")
+	}
+	// The declaration in the forms XML allows, and in some it does not.
+	for _, decl := range []string{
+		`<?xml version = "1.0" encoding = "ISO-8859-1" ?>`, "<?xml\tversion\n=\r'1.0'\tencoding\t=\t'iso-8859-1'?>",
+		`<?xml version="1.0" encoding ="US-ASCII" standalone= 'yes'?>`, `<?xml version="1.0" encoding= "Windows-1252"?>`,
+		`<?xml version="1.0" encoding=ISO-8859-1?>`, `<?xml version="1.0" standalone="yes" encoding="ISO-8859-1"?>`,
+		`<?xml encoding="ISO-8859-1"?>`, `<?xml version="1.0" encoding="UTF-8" encoding="ISO-8859-1"?>`,
+		` <?xml version="1.0" encoding="ISO-8859-1"?>`, `<?xml-stylesheet encoding="ISO-8859-1"?>`,
+	} {
+		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), "")
+		f.Add([]byte(decl+"<a>\xc3\xbc</a>"), xml+"windows-1252")
 	}
 	f.Add([]byte("\xef\xbb\xbf<a/>"), "")
 	f.Add([]byte("\xff\xfe<\x00a\x00/\x00>\x00"), "")
-	f.Add([]byte("\xfe\xff\x00<\x00a\x00/\x00>"), "iso-8859-1")
+	f.Add([]byte("\xfe\xff\x00<\x00a\x00/\x00>"), xml+"iso-8859-1")
 	f.Add([]byte("<\x00a\x00>\x00\x00\xd8<\x00/\x00a\x00>\x00"), "")
 	// UTF-16 with surrogates that are not paired, an odd byte, a pair and
 	// U+FFFD; US-ASCII with a byte that it does not have.
@@ -223,22 +243,60 @@ func FuzzCharset(f *testing.F) {
 		}
 	}
 	f.Add([]byte(`<?xml version="1.0" encoding="US-ASCII"?><a>`+"\x80</a>"), "")
-	f.Fuzz(func(t *testing.T, raw []byte, charset string) {
-		doc, _, err := normalizeDocument(raw, charset, fuzzLimits.MaxSize)
+	// A quoted value that ends in a backslash.
+	f.Add([]byte("<a/>"), `text/xml; a=b:c; x="\`)
+	f.Add([]byte("<a/>"), `text/xml; charset="l1\`)
+	// Several charsets that are not the same text; a byte-order mark and
+	// UTF-16 with a declaration that says something else; a name of one byte
+	// order; the extended forms of a charset.
+	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"utf-8; charset=iso-8859-1")
+	f.Add([]byte("<a>\xc3\xbc</a>"), xml+"iso-8859-1; charset=utf-8")
+	f.Add([]byte("\xef\xbb\xbf"+`<?xml version="1.0" encoding="ISO-8859-1"?><a>`+"\xc3\xbc</a>"), "")
+	for _, order := range []binary.AppendByteOrder{binary.LittleEndian, binary.BigEndian} {
+		for _, doc := range []string{`<?xml version="1.0" encoding="UTF-8"?><a/>`, `<?xml version="1.0" encoding="UTF-16BE"?><a/>`} {
+			var wide []byte
+			for _, u := range utf16Units("\ufeff" + doc) {
+				wide = order.AppendUint16(wide, u)
+			}
+			f.Add(wide, "")
+			f.Add(wide, xml+"UTF-16BE")
+		}
+	}
+	for _, p := range []string{
+		"charset*=utf-8''utf-8", "charset=iso-8859-1; charset*=utf-8''utf-8", "charset=iso-8859-1; charset*0=utf-8",
+		"a=b:c; charset*=utf-8''utf-8", `action="urn:charset*"`,
+	} {
+		f.Add([]byte("<a>\xc3\xbc</a>"), "text/xml; "+p)
+	}
+	f.Fuzz(func(t *testing.T, raw []byte, contentType string) {
+		charsets, err := CharsetsOfContentType([]string{contentType})
+		named, extended, certain := readPlainContentType(contentType)
+		switch {
+		case !certain:
+			named = charsets
+		case extended && err == nil:
+			t.Fatalf("accepted with an extended form of charset: %q", contentType)
+		case !extended && err != nil && len(contentType) <= MaxContentTypeLen:
+			t.Fatalf("%q has nothing that cannot be read, but: %v", contentType, err)
+		}
 		if err != nil {
+			return
+		}
+		doc, use, err := normalizeDocument(raw, charsets, fuzzLimits.MaxSize)
+		if err != nil || use.refusal != nil {
 			return
 		}
 		if int64(len(doc)) > fuzzLimits.MaxSize {
 			t.Fatalf("%d bytes, more than MaxSize", len(doc))
 		}
-		d, err := NewDocumentWithCharset(raw, charset, fuzzLimits)
+		d, err := NewDocumentWithCharset(raw, charsets, fuzzLimits)
 		if err != nil {
 			return
 		}
 		if !utf8.Valid(d.raw) {
 			t.Fatalf("accepted, but not UTF-8: %q", d.raw)
 		}
-		checkExact(t, raw, d.raw)
+		checkExact(t, raw, named, d.raw)
 		if length, label, err := readXMLDeclaration(d.raw); err == nil && (length > 0 || label != "") {
 			t.Fatalf("an XML declaration is left: %q", d.raw)
 		}
@@ -275,6 +333,35 @@ func FuzzCharset(f *testing.F) {
 			t.Fatalf("in UTF-16 the document is %q, was %q", w.raw, d.raw)
 		}
 	})
+}
+
+// plainContentType and plainParameter are the headers that can be read without
+// doubt: ASCII, and no quoted string with a quote or a backslash in it.
+var (
+	plainContentType = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+.-]+/[A-Za-z0-9+.-]+` +
+		`(?:[ \t]*;[ \t]*[A-Za-z0-9*._-]+=(?:"[ !#-\[\]-~]*"|[!#-\x27*-:<-\[\]-~]+))*[ \t]*;?[ \t]*$`)
+	plainParameter = regexp.MustCompile(`;[ \t]*([A-Za-z0-9*._-]+)=(?:"([^"]*)"|([^ \t;"]+))`)
+)
+
+// readPlainContentType is the oracle for CharsetsOfContentType, written
+// without it: the values of the parameters named charset, and whether one has
+// an extended form of that name. certain is false for a header that is not
+// plain.
+func readPlainContentType(ct string) (charsets []string, extended, certain bool) {
+	if !plainContentType.MatchString(ct) {
+		return nil, false, false
+	}
+	// Matching one parameter after the other, a ";" inside a quoted value is
+	// part of that value.
+	for _, m := range plainParameter.FindAllStringSubmatch(ct, -1) {
+		switch name := strings.ToLower(m[1]); {
+		case name == "charset":
+			charsets = append(charsets, m[2]+m[3])
+		case strings.HasPrefix(name, "charset*"):
+			extended = true
+		}
+	}
+	return charsets, extended, true
 }
 
 func utf16Units(s string) []uint16 {
@@ -553,60 +640,139 @@ func FuzzQNameScope(f *testing.F) {
 	})
 }
 
-// checkExact fails unless doc is what raw says in its encoding, with nothing
-// replaced and nothing left out: written in that encoding again it is the end of
-// raw, and what stands before it is a byte-order mark and an XML declaration.
-func checkExact(t *testing.T, raw, doc []byte) {
-	t.Helper()
-	declarationOnly := func(before []byte) bool {
-		s := string(before)
-		return s == "" || strings.HasPrefix(s, "<?xml") && strings.HasSuffix(s, "?>")
+// namesOfEncodings is encodingNames, written a second time for the oracle.
+var namesOfEncodings = func() map[string]string {
+	m := map[string]string{}
+	for encoding, names := range map[string]string{
+		"utf8":    "utf-8 utf8 csutf8",
+		"ascii":   "us-ascii ascii ansi_x3.4-1968 ansi_x3.4-1986 iso_646.irv:1991 iso646-us iso-ir-6 us ibm367 cp367 csascii",
+		"latin1":  "iso-8859-1 iso_8859-1 iso_8859-1:1987 latin1 l1 iso-ir-100 ibm819 cp819 csisolatin1",
+		"cp1252":  "windows-1252 cp1252 cswindows1252",
+		"utf16":   "utf-16 csutf16",
+		"utf16be": "utf-16be csutf16be",
+		"utf16le": "utf-16le csutf16le",
+	} {
+		for _, name := range strings.Fields(names) {
+			m[name] = encoding
+		}
 	}
-	if looksLikeUTF16(raw) {
+	return m
+}()
+
+// cp1252High are the characters of the bytes 0x80 to 0x9F in Windows-1252.
+var cp1252High = []rune("\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f" +
+	"\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178")
+
+// encodeIn writes text in encoding; ok is false if it has a character that the
+// encoding does not.
+func encodeIn(encoding, text string) (out []byte, ok bool) {
+	switch encoding {
+	case "utf8":
+		return []byte(text), utf8.ValidString(text)
+	case "utf16be", "utf16le":
 		var order binary.AppendByteOrder = binary.LittleEndian
-		if guessUTF16Endianness(raw) {
+		if encoding == "utf16be" {
 			order = binary.BigEndian
 		}
-		var wide []byte
-		for _, u := range utf16.Encode([]rune(string(doc))) {
-			wide = order.AppendUint16(wide, u)
+		for _, u := range utf16.Encode([]rune(text)) {
+			out = order.AppendUint16(out, u)
 		}
-		before, ok := bytes.CutSuffix(raw, wide)
-		var narrow []byte
-		for i := 0; i+1 < len(before); i += 2 {
-			if u := order.(binary.ByteOrder).Uint16(before[i:]); u != 0xfeff {
-				narrow = utf8.AppendRune(narrow, rune(u))
+		return out, true
+	}
+	for _, r := range text {
+		b := int(r)
+		if encoding == "cp1252" && r >= 0x80 {
+			if i := slices.Index(cp1252High, r); i >= 0 {
+				b = 0x80 + i
+			} else if r < 0xa0 {
+				return nil, false
 			}
 		}
-		if !ok || len(before)%2 != 0 || !declarationOnly(narrow) {
-			t.Fatalf("not what the UTF-16 document %q says: %q", raw, doc)
+		if b > 0xff || encoding == "ascii" && b > 0x7f {
+			return nil, false
 		}
-		return
+		out = append(out, byte(b))
 	}
-	bare := bytes.TrimPrefix(raw, utf8BOM)
-	if before, ok := bytes.CutSuffix(bare, doc); ok && declarationOnly(before) {
-		return
-	}
-	// The single-byte encodings, of which US-ASCII has no byte above 0x7F.
-	if _, label, err := readXMLDeclaration(bare); err == nil && normalizeCharsetLabel(label) == "usascii" &&
-		bytes.IndexFunc(bare, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
-		t.Fatalf("accepted, but not US-ASCII: %q", raw)
-	}
-	for _, table := range []*[32]rune{nil, &windows1252} {
-		bytesOf := map[rune]byte{}
-		for i := range 256 {
-			r, _ := utf8.DecodeRune(decodeSingleByte([]byte{byte(i)}, table))
-			bytesOf[r] = byte(i)
+	return out, true
+}
+
+// declarationGrammar is XMLDecl of XML 1.0, for version 1.0, written a second
+// time: the oracle for readXMLDeclaration.
+var declarationGrammar = func() *regexp.Regexp {
+	const s, eq = `[ \t\r\n]`, `[ \t\r\n]*=[ \t\r\n]*`
+	quoted := func(v string) string { return `(?:"` + v + `"|'` + v + `')` }
+	return regexp.MustCompile(`^<\?xml` + s + `+version` + eq + quoted(`1\.0`) +
+		`(?:` + s + `+encoding` + eq + quoted(`([A-Za-z][A-Za-z0-9._-]*)`) + `)?` +
+		`(?:` + s + `+standalone` + eq + quoted(`(?:yes|no)`) + `)?` + s + `*\?>`)
+}()
+
+// checkExact fails unless the accepted text doc is what raw says under EVERY
+// encoding that is named for it: that of a byte-order mark or of UTF-16 first
+// bytes, that of the XML declaration and those of the Content-Type; UTF-8 if
+// there is none. It is checked by writing doc in the encoding again, which has
+// to give the bytes of raw: nothing is replaced and nothing left out. What
+// stands before is at most a byte-order mark and an XML declaration.
+func checkExact(t *testing.T, raw []byte, charsets []string, doc []byte) {
+	t.Helper()
+	// What the first bytes say, and the text the declaration is read in.
+	var named []string
+	wide, bom, scan := "", "", string(raw)
+	if looksLikeUTF16(raw) {
+		wide = "utf16le"
+		var order binary.ByteOrder = binary.LittleEndian
+		if guessUTF16Endianness(raw) {
+			wide, order = "utf16be", binary.BigEndian
 		}
-		var single []byte
-		ok := true
-		for _, r := range string(doc) {
-			b, known := bytesOf[r]
-			single, ok = append(single, b), ok && known
+		if order.Uint16(raw) == 0xfeff {
+			bom = string(raw[:2])
 		}
-		if before, cut := bytes.CutSuffix(bare, single); ok && cut && declarationOnly(before) {
-			return
+		var units []uint16
+		for i := 0; i+1 < len(raw); i += 2 {
+			units = append(units, order.Uint16(raw[i:]))
+		}
+		named, scan = append(named, wide), string(utf16.Decode(units[len(bom)/2:]))
+	} else if rest, ok := strings.CutPrefix(scan, string(utf8BOM)); ok {
+		named, bom, scan = append(named, "utf8"), string(utf8BOM), rest
+	}
+	declaration := ""
+	if rest, ok := strings.CutPrefix(scan, "<?xml"); ok && len(rest) > 0 && strings.IndexByte(" \t\r\n?", rest[0]) >= 0 {
+		found := declarationGrammar.FindStringSubmatch(scan)
+		if found == nil {
+			t.Fatalf("accepted with a malformed XML declaration: %q", raw)
+		}
+		declaration = found[0]
+		if label := found[1] + found[2]; label != "" {
+			named = append(named, "name:"+label)
 		}
 	}
-	t.Fatalf("not what the document %q says: %q", raw, doc)
+	for _, c := range charsets {
+		named = append(named, "name:"+c)
+	}
+	if len(named) == 0 {
+		named = []string{"utf8"}
+	}
+	for _, name := range named {
+		encoding := name
+		if label, ok := strings.CutPrefix(name, "name:"); ok {
+			if encoding, ok = namesOfEncodings[strings.ToLower(label)]; !ok {
+				t.Fatalf("accepted with the unknown name %q: %q", label, raw)
+			}
+		}
+		if encoding == "utf16" {
+			encoding = wide
+		}
+		if strings.HasPrefix(encoding, "utf16") && wide == "" {
+			t.Fatalf("accepted as %s, but it is not UTF-16: %q", encoding, raw)
+		}
+		want, ok := encodeIn(encoding, declaration+string(doc))
+		// A byte-order mark is no text in the encoding it belongs to, and
+		// text in every other, so only that one can have been named.
+		mark := bom
+		if wide == "" && encoding != "utf8" {
+			mark = ""
+		}
+		if !ok || string(raw) != mark+string(want) {
+			t.Fatalf("read as %q, but that is not %q in %s (Content-Type charsets %q)", doc, raw, encoding, charsets)
+		}
+	}
 }
