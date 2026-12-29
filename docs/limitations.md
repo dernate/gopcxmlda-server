@@ -32,7 +32,7 @@ and p.74). It is so for:
 
 The code is `Client` in SOAP 1.1 and `Sender` in SOAP 1.2, without a `Subcode`. The text begins with
 `malformed request:` or `invalid <Operation> request:` and says what is wrong. The HTTP status is 500. For the
-SOAP version of the reply see [the encoding of a request](#the-encoding-of-a-request). An envelope of an
+SOAP version of the reply see [the rule](specification/error-mapping.md#faults-on-the-wire). An envelope of an
 unknown namespace is a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault) fault. A header block with
 `mustUnderstand` that the server does not know is a `MustUnderstand` fault, also without an OPC code. **What
 to do:** do not expect an OPC code in every fault; correct the request before sending it again.
@@ -105,9 +105,9 @@ refresh of the same subscription (§3.1.9, p.37). Why: the code is in the fault 
 what the server answers at most of its other limits (the exceptions: nesting deeper than `MaxElementDepth` is
 a fault without an OPC code, and an item name or path longer than `MaxIdentifierLength` is `E_INVALIDITEMNAME`
 or `E_INVALIDITEMPATH`, and a longer `ReqType` is `E_BADTYPE`). Such refusals for overload are in English
-(`ErrorText` is not asked); for the SOAP version of one given before the request is read see [the encoding of
-a request](#the-encoding-of-a-request). **What to do:** repeat later; raise the limit (see [server
-configuration](server-configuration.md)).
+(`ErrorText` is not asked); one given for lack of a request slot is in the SOAP version of the media type, see
+[the rule](specification/error-mapping.md#faults-on-the-wire). **What to do:** repeat later; raise the limit
+(see [server configuration](server-configuration.md)).
 
 A value within a few hundred bytes of `MaxResponseBytes` (more with long error texts or other items in the
 reply) can get the code although it would just have fitted. Very long result codes that together approach the
@@ -155,10 +155,10 @@ with none, is not dropped. After dropping an event the server reads the items ag
 is older than a read of the item`, with the item, both timestamps and how far the event is `behind`: for the
 first drop of an item at once, further ones are only counted and reported at most once an hour (with the next
 such warning after the hour, or at shutdown); ten items at a time have lines of their own, all others share
-one. The read after a drop gives the present value only. So if a backend stamps its events behind the clock of
-its `Read`, a change whose timestamp falls before that of the last read is dropped, and is lost if another
-follows before the item is read again. Each drop leads to a new read, which sets the bar anew, so this can go
-on for as long as the clocks differ.
+one, which names the first of them. The read after a drop gives the present value only. So if a backend stamps
+its events behind the clock of its `Read`, a change whose timestamp falls before that of the last read is
+dropped, and is lost if another follows before the item is read again. Each drop leads to a new read, which
+sets the bar anew, so this can go on for as long as the clocks differ.
 
 The server does not thin events out to the sampling rate either: with `EnableBuffering`, four changes within
 milliseconds are all delivered for an item whose rate is 60 s. §2.5.3 (p.16) says: "the client should only
@@ -410,22 +410,15 @@ Of the `Content-Type`:
 Every such refusal is a `Client` (SOAP 1.2: `Sender`) fault with HTTP status 500 and a text beginning with
 `malformed request:` ([texts](specification/error-mapping.md#faults-on-the-wire)); the backend is not called.
 
-The fault has the SOAP version of the request's envelope. A request that the server refuses before it has
-processed the envelope (a `Content-Type` or an encoding that is refused, but also a lack of request memory or
-a body that is too large) is answered in the SOAP version of the namespace of the document's root element, if
-that is the namespace of SOAP 1.1 or 1.2 and can be made out in the first 64 KiB of what was received, in
-UTF-8, UTF-16 or an encoding that agrees with ASCII, behind nothing but the XML declaration, comments,
-processing instructions and white space; otherwise in the version of the media type (`application/soap+xml`
-for 1.2, else 1.1). Two refusals go by the media type alone: a lack of a request slot, given before anything
-is read, and a [`VersionMismatch`](#the-form-of-a-versionmismatch-fault).
+For the SOAP version of the fault see [the rule](specification/error-mapping.md#faults-on-the-wire).
 
 **What to do:** send UTF-8, say so or say nothing, and quote parameter values that contain `:`.
 
 ## Transport and operation
 
 - **HTTP only**, with a SOAP envelope; `server.Server` speaks HTTP/1.1 only. SOAP 1.1 and 1.2 are understood,
-  and the reply uses the version of the request
-  ([except for an unknown one](#the-form-of-a-versionmismatch-fault)). No WSDL is served.
+  and the reply to a request that the server processes uses its version; for other faults see [the
+  rule](specification/error-mapping.md#faults-on-the-wire). No WSDL is served.
 - **A client that closes its sending side before it has the reply may get none, or `E_FAIL`.** `net/http`
   takes the end of the request stream for the end of the client and cancels the calls into the backend.
 - **Calls of `Read`, `Write`, `Browse`, `GetProperties` and of the `GetStatus` operation that a backend

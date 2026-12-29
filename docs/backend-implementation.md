@@ -122,9 +122,11 @@ There are two channels, and they are not interchangeable.
 
 - A method's **`error`** says that the call failed. For `GetStatus`, `Read`, `Write`, `Browse` and
   `GetProperties` made for a request, including the first `Read` of a `Subscribe`, the client gets a SOAP
-  fault. An error of `WatchItems`, `ReviseSamplingRates`, a poll or the `GetProperties` for deadbands is not a
-  fault; see [subscriptions](#subscriptions). A `Read` or `Write` that fails after the request's
-  `RequestDeadline` has passed gives its items `E_TIMEDOUT` instead.
+  fault. An error of `WatchItems`, `ReviseSamplingRates` or a poll is not a fault; see
+  [subscriptions](#subscriptions). Neither is one of the `Read` after a `Write` with `ReturnValuesOnReply`,
+  where the write has succeeded and the reply lacks the values, or one of the `GetProperties` for deadbands,
+  after which the deadbands are ignored. A `Read` or `Write` that fails after the request's `RequestDeadline`
+  has passed gives its items `E_TIMEDOUT` instead.
 - **`Result.ResultID`** is the condition of one item. The other items are answered as usual.
 
 An unknown item, a refused value or a device point that cannot be reached is a `ResultID`. Return an `error`
@@ -349,9 +351,14 @@ server then polls. An error from `WatchItems` also leads to polling. The server 
 the watch has started, so that nothing is lost in between.
 
 **`Read` and the events of an item must take their timestamps from the same clock.** An event that is older
-than the value the server last read itself can be dropped, without `DataBufferOverflow`; the server logs a
-warning, `subscription: a pushed event was dropped, it is older than a read of the item`, whose `behind` says
-how far ([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). An event without a
+than the value the server last read itself can be dropped, so that it does not replace the newer value;
+`DataBufferOverflow` is not set. If the item has an `E_` condition at that time, an older event that reports
+no failure ends it instead, and the client gets the value that the server holds. Once an event arrives that is
+not older than the read, the order of the events is not looked at until the next read. For a drop the server
+logs a warning, `subscription: a pushed event was dropped, it is older than a read of the item`, whose
+`behind` says how far; for the first drop of an item at once, later ones are counted and reported at most once
+an hour. Only ten items have such lines of their own at a time, all others share one, which names the first of
+them ([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). An event without a
 timestamp is not dropped.
 
 A `ChangeEvent` has the same meaning as a `Result` of `Read`: `Sample`, `ResultID`, `DiagnosticInfo`. With
