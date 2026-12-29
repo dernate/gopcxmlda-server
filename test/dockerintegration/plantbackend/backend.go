@@ -414,7 +414,8 @@ func (b *Backend) Write(ctx context.Context, items []backend.WriteRequestItem) (
 // Browse implements backend.Browser. The address space here is genuinely
 // multi-level, so — unlike memorybackend's doc comment — recursion into
 // grandchildren does happen, one Browse call at a time, exactly as a real
-// OPC XML-DA client is expected to walk it.
+// OPC XML-DA client is expected to walk it. It has no filter for names and
+// none of its own, so a request with one is E_INVALIDFILTER.
 func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backend.BrowseResult, error) {
 	parent := req.Ref.ItemName
 	b.mu.RLock()
@@ -427,6 +428,8 @@ func (b *Backend) Browse(ctx context.Context, req backend.BrowseRequest) (backen
 		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemPath}
 	case !isBranch && !isItem:
 		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrUnknownItemName}
+	case req.ElementNameFilter != "" || req.VendorFilter != "":
+		return backend.BrowseResult{}, &backend.Error{Code: xmlda.ErrInvalidFilter}
 	}
 
 	var candidates []backend.BrowseElement
