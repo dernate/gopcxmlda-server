@@ -132,6 +132,12 @@ func FuzzServeHTTP(f *testing.F) {
 		f.Add([]byte(s), soap12)
 	}
 	f.Add([]byte("<a/>"), "text/xml; charset=iso-8859-1")
+	for _, contentType := range []string{
+		"application/soap+xml; charset=ISO-8859-1; action=urn:a", `text/xml; a="x;\\"; charset = "utf-8"; b`,
+		"text/xml; charset=utf-8; charset=iso-8859-1", `text/xml; charset="utf-8`,
+	} {
+		f.Add([]byte("<a>\xc3\xbc</a>"), contentType)
+	}
 	f.Fuzz(func(t *testing.T, body []byte, contentType string) {
 		reader := newTestReader()
 		reader.Set(backend.ItemRef{ItemName: "int"}, xmlda.NewInt32(1))
