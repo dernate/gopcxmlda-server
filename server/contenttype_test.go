@@ -35,6 +35,43 @@ func TestContentTypeCharset_ReadFromAHeaderThatDoesNotParse(t *testing.T) {
 	}
 }
 
+// TestContentType_UnreadableIsRefused: a header whose charset cannot be read
+// is a fault of the sender, in the SOAP version of the request, and nothing
+// reaches the backend.
+func TestContentType_UnreadableIsRefused(t *testing.T) {
+	for _, parameters := range []string{
+		// A quoted value that ends in a backslash does not end.
+		`charset="l1\`,
+		`a=b:c; charset="\`,
+		`charset="ISO-8859-1`,
+		`charset="ISO-8859-1"x`,
+		`charset=ISO 8859-1`,
+		`charset=ISO-8859-1, action="a"`,
+		`charset=="ISO-8859-1"`,
+		`action="urn:a; charset=ISO-8859-1`,
+	} {
+		for ns, mediaType := range map[string]string{soap.NS11: "text/xml", soap.NS12: "application/soap+xml"} {
+			checkRefused(t, ns, mediaType+"; "+parameters, "malformed request: the Content-Type")
+		}
+	}
+}
+
+// checkRefused sends a request in the SOAP version ns under contentType and
+// fails unless it is answered with a fault of the sender in that version whose
+// text has want, without a call of the backend.
+func checkRefused(t *testing.T, ns, contentType, want string) {
+	t.Helper()
+	status, reply, written := postWritten(t, utf8Request(ns, "", "", "v", ""), contentType)
+	code := ":Client<"
+	if ns == soap.NS12 {
+		code = ":Sender<"
+	}
+	if status != http.StatusInternalServerError || written != nil || !strings.Contains(reply, ns) ||
+		!strings.Contains(reply, code) || !strings.Contains(reply, want) {
+		t.Errorf("%q: status %d, the backend got %s; want a fault of the sender with %q\n%s", contentType, status, quoted(written), want, reply)
+	}
+}
+
 // TestContentType_Statuses: which media types are answered 415, and what
 // becomes of the other headers, for a document in ASCII, which is the same
 // text in every encoding but UTF-16.
@@ -58,6 +95,8 @@ func TestContentType_Statuses(t *testing.T) {
 		"text/xml; charset\u00a0=iso-8859-1": ok, "text/xml; charset*=utf-8''iso-8859-1": ok,
 		"text/xml; charset*0=iso-8859; charset*1=-1": ok, "text/xml; foo": ok, "text/xml; =x": ok, "text/xml; a=1; a=2": ok,
 		"text/xml; charsét=iso-8859-1": ok,
+		// No charset can be hiding behind this backslash.
+		`text/xml; a=b:c; x="\`: ok,
 		// UTF-16 of a document that is not in it.
 		"text/xml; charset=utf-16": refused,
 		// Names that are not known, or are none.

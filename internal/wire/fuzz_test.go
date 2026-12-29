@@ -243,6 +243,9 @@ func FuzzCharset(f *testing.F) {
 		}
 	}
 	f.Add([]byte(`<?xml version="1.0" encoding="US-ASCII"?><a>`+"\x80</a>"), "")
+	// A quoted value that ends in a backslash.
+	f.Add([]byte("<a/>"), `text/xml; a=b:c; x="\`)
+	f.Add([]byte("<a/>"), `text/xml; charset="l1\`)
 	f.Fuzz(func(t *testing.T, raw []byte, contentType string) {
 		charsets, err := CharsetsOfContentType([]string{contentType})
 		if err != nil {

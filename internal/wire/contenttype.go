@@ -124,7 +124,7 @@ func splitContentType(ct string) (params [][2]string, ok bool) {
 		var value strings.Builder
 		for {
 			switch {
-			case s == "":
+			case s == "" || s == `\`:
 				return nil, false // the quoted string does not end
 			case take('"'):
 			case take('\\') && s != "":
