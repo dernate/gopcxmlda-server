@@ -638,7 +638,11 @@ type ChangeNotifier interface {
 // E_TIMEDOUT instead. If the Read after a Write with ReturnValuesOnReply fails,
 // the Write has succeeded and the reply lacks the values; if the GetProperties
 // for the engineering unit ranges of a Deadband fails, the Deadband is ignored.
-// An error of WatchItems or ReviseSamplingRates does not reach the client.
+// If the Read of watched items, which the server makes after WatchItems and
+// after a dropped event, fails, the items keep what they have. If GetStatus
+// fails at the end of a SubscriptionPolledRefresh that was held, the reply is a
+// normal one with the server state of the time the request arrived. An error of
+// WatchItems or ReviseSamplingRates does not reach the client.
 //
 // The specification names these codes for the faults of the operations,
 // besides E_FAIL and E_OUTOFMEMORY, which fit all of them. E_SERVERSTATE and
