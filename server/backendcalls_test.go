@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -389,6 +390,11 @@ func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
 					want, wantTook, _ = run(t, 0, 0)
 				}
 				got, took, entered := run(t, 1, wantTook+time.Millisecond)
+				// The one difference: of a Write that was not made, the reply
+				// does not leave open what became of it.
+				if site.method == "Write" {
+					want = strings.Replace(want, "The write did not complete within the allowed time. "+writeOutcomeUnknown, writeNotReached, 1)
+				}
 				if entered != 0 {
 					t.Errorf("%s was called %d times although there was no slot in time", site.method, entered)
 				}
@@ -565,4 +571,77 @@ func TestBackendCalls_LogsPollNotMade(t *testing.T) {
 		time.Sleep(5 * time.Second)
 		log.check(t, "subscription poll failed")
 	})
+}
+
+// TestBackendCalls_WriteNotMade: a Write that got no slot did not write, and
+// the reply says so instead of leaving it open. One that the backend got and
+// did not answer leaves it open as before.
+func TestBackendCalls_WriteNotMade(t *testing.T) {
+	const notReached, open = "the server could not reach the device in time", "may or may not have been written"
+	soap12 := func(body string) string { return strings.ReplaceAll(body, soap.NS11, soap.NS12) }
+	for _, version := range []string{"1.1", "1.2"} {
+		for name, tc := range map[string]struct {
+			config   Config
+			deadline bool
+		}{
+			"BackendTimeout":  {config: Config{BackendTimeout: time.Second}},
+			"RequestTimeout":  {config: Config{BackendTimeout: -1, RequestTimeout: time.Second}},
+			"RequestDeadline": {deadline: true},
+			"shutting down":   {config: Config{BackendTimeout: time.Hour}},
+		} {
+			for _, made := range []bool{false, true} {
+				if made && (name == "shutting down" || name == "RequestTimeout") {
+					continue // the call is waited for
+				}
+				t.Run(fmt.Sprintf("SOAP %s, %s, made %t", version, name, made), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						b := &slotBackend{}
+						cfg := tc.config
+						cfg.MaxConcurrentBackendCalls, cfg.StatusCacheTTL = 1, time.Hour
+						h := newTestHandler(t, b.all(), cfg, bubbleClock{})
+						reply(h, getStatusRequestBody("prime"))
+						hang := make(chan struct{})
+						release := func() {}
+						if made {
+							b.setHook(func(method string) {
+								if method == "Write" {
+									<-hang
+								}
+							})
+						} else {
+							release = occupy(h)
+						}
+						body := writeRequestBody("a", "int", "1", false)
+						if tc.deadline {
+							body = strings.Replace(body, `<Options `,
+								`<Options RequestDeadline="`+time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)+`" `, 1)
+						}
+						if version == "1.2" {
+							body = soap12(body)
+						}
+						if name == "shutting down" {
+							time.AfterFunc(time.Second, h.BeginShutdown)
+						}
+						got := reply(h, body)
+						want, not := notReached, open
+						if made {
+							want, not = open, notReached
+						}
+						if !strings.Contains(got, "E_TIMEDOUT") || !strings.Contains(got, want) || strings.Contains(got, not) {
+							t.Errorf("%s", got)
+						}
+						if (version == "1.2") != strings.Contains(got, soap.NS12) {
+							t.Errorf("not in SOAP %s: %s", version, got)
+						}
+						release()
+						close(hang)
+						synctest.Wait()
+						if !made && b.count("Write") != 0 {
+							t.Error("written after all")
+						}
+					})
+				})
+			}
+		}
+	}
 }
