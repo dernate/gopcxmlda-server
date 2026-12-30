@@ -146,18 +146,18 @@ compares them only with what it has read itself with `Read`: an older event can 
 
 The pseudo code of §2.5.3 (p. 17) has "RevisedSamplingRate-List = Minimum (Fastest Supported Item Sampling
 Rates)", and p. 15 calls the rate "an indication of the fastest that a client should be submitting
-SubscriptionPolledRefresh requests". **Decision:** the shortest rate granted to an item, or the requested list
-rate if that is longer. This departs from the pseudo code and is in
+SubscriptionPolledRefresh requests". **Decision** (decided for the first public beta: kept): the shortest rate
+granted to an item, or the requested list rate if that is longer. This departs from the pseudo code and is in
 [limitations](../limitations.md#the-revised-rate-of-a-list-is-the-fastest-rate-granted).
 
 ### OQ-32: What a full buffer that all items share discards
 
 "If the server determines that its maximum buffer capacity has been reached, then it will push out the older
-data, keeping the newest data in the buffer" (§2.5.4, p. 18), and in the example there, "If the buffer can only
-hold 6, and the following items come in", "The Server would flush (1), (2), and (4)": the oldest values.
-**Decision:** while the limit of all items is used up, the item that changes keeps only its latest value, and
-other items keep theirs. This departs from the rule and the example and is in
-[limitations](../limitations.md#a-full-shared-buffer-does-not-discard-the-oldest-values).
+data, keeping the newest data in the buffer" (§2.5.4, p. 18), and in the example there, "If the buffer can
+only hold 6, and the following items come in", "The Server would flush (1), (2), and (4)": the oldest values.
+**Decision** (decided for the first public beta: kept): while the limit of all items is used up, the item that
+changes keeps only its latest value, and other items keep theirs. This departs from the rule and the example
+and is in [limitations](../limitations.md#a-full-shared-buffer-does-not-discard-the-oldest-values).
 
 ### OQ-33: Is `SubscriptionPingRate` required?
 
