@@ -6,6 +6,7 @@ name: CI
 # solved here. Each of the three is exactly the release that made that
 # runtime change and nothing else that affects this workflow —
 # actions/checkout v5, actions/setup-go v6, golangci-lint-action v9.
+# The fourth action, upload-artifact, is explained where it is used.
 #
 # Newer majors exist (checkout v7, setup-go v7) and carry changes this
 # workflow does not need: checkout v6 moves credential persistence to a
@@ -24,8 +25,8 @@ name: CI
 # needs, not what CI runs: patch releases carry standard library security
 # fixes, so every job takes the newest patch of its Go line
 # (check-latest) instead of go-version-file. The test jobs cover both
-# 1.26.x and 1.27.x, as does govulncheck; lint and schema-validate run on
-# 1.26.x only.
+# 1.26.x and 1.27.x, as does govulncheck; lint, schema-validate,
+# consumer-test and fuzz run on 1.26.x only (why fuzz does, see there).
 
 on:
   push:
