@@ -225,3 +225,108 @@ func TestPush_ReadAfterTheWatchIsRepeated(t *testing.T) {
 		})
 	}
 }
+
+// kindReader answers Subscribe's read, and the others as long as kind is
+// empty. Else they end with an "error" or run into their "timeout".
+type kindReader struct {
+	*laggingReader
+	kind atomic.Value // string
+	// onWatch, if set, is called by WatchItems.
+	onWatch func()
+}
+
+func (r *kindReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	first := r.count() == 0
+	out, err := r.laggingReader.Read(ctx, items)
+	switch kind, _ := r.kind.Load().(string); {
+	case first:
+	case kind == "error":
+		return nil, errors.New("device not reachable")
+	case kind == "timeout":
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return out, err
+}
+
+func (r *kindReader) WatchItems(ctx context.Context, items []backend.WatchRequest) (<-chan backend.ChangeEvent, error) {
+	if r.onWatch != nil {
+		r.onWatch()
+	}
+	return r.laggingReader.WatchItems(ctx, items)
+}
+
+// TestPush_ReadIsRepeatedAfterAnyFailure: the read after the watch and the one
+// after a late event are made again however they fail, at most once per
+// sampling period, and no more once one has answered.
+func TestPush_ReadIsRepeatedAfterAnyFailure(t *testing.T) {
+	for _, kind := range []string{"error", "timeout", "no slot"} {
+		for _, late := range []bool{false, true} {
+			name := kind + " after the watch"
+			if late {
+				name = kind + " after a late event"
+			}
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := &kindReader{laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
+						reads: []backend.ItemSample{at(1, 100), at(2, 105)}}}
+					if late {
+						// The read after the watch finds nothing new.
+						r.reads = []backend.ItemSample{at(1, 100), at(1, 100), at(2, 105)}
+					}
+					calls := backendslots.New(1)
+					release := func() {}
+					// fail makes the reads from now on fail in the way of kind.
+					fail := func() {
+						if kind == "no slot" {
+							release = occupySlot(calls)
+						} else {
+							r.kind.Store(kind)
+						}
+					}
+					if !late {
+						if kind == "no slot" {
+							// Queued behind WatchItems, ahead of the read.
+							r.onWatch = fail
+						} else {
+							r.kind.Store(kind)
+						}
+					}
+					m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, nil, nil,
+						Config{ReapInterval: time.Hour, BackendTimeout: time.Second, Calls: calls})
+					defer shutdownManager(t, m)
+					h := createOneItem(t, m, tableRef, time.Second, true)
+					synctest.Wait()
+					if late {
+						fail()
+						r.ch <- push(at(2, 3))
+					}
+					time.Sleep(20 * time.Second)
+					// Attempts, those without a slot included.
+					s := m.subs[h]
+					attempts := s.rereads.Load()
+					if late {
+						attempts--
+					}
+					if attempts < 5 || attempts > 21 {
+						t.Errorf("%d reads in 20 s of failures, want 5 to 21", attempts)
+					}
+					if got := refreshAsTable(t, m, h, false); got != "" {
+						t.Errorf("got %q while every read fails", got)
+					}
+					r.kind.Store("")
+					release()
+					time.Sleep(5 * time.Second)
+					if got := refreshAsTable(t, m, h, false); got != "2, t105" {
+						t.Errorf("got %q, want the value of the read that answers", got)
+					}
+					after := r.count()
+					time.Sleep(20 * time.Second)
+					if n := r.count(); n != after {
+						t.Errorf("%d more reads after one has answered", n-after)
+					}
+				})
+			})
+		}
+	}
+}

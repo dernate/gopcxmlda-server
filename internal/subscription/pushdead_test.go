@@ -12,24 +12,26 @@ import (
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
-// deadReader has items of which one, "dead", cannot be read after Subscribe,
-// until revive. All others say 1 to Subscribe and 2 from then on. It counts
+// deadReader has items of which one, "dead", cannot be read after the first
+// healthyCalls Reads (Subscribe's if 0), until revive. All others say 1 to Subscribe and 2 from then on. It counts
 // the reads that include the dead item.
 type deadReader struct {
 	// How the dead item fails: by itself (quick), by not answering until the
 	// context is done (hangs), or not even then (stuck).
-	how     string
-	mu      sync.Mutex
-	calls   int
-	dead    int
-	alive   bool
-	release chan struct{} // ends the stuck calls
+	how          string
+	healthyCalls int
+	mu           sync.Mutex
+	calls        int
+	dead         int
+	alive        bool
+	release      chan struct{} // ends the stuck calls
 }
 
 func (r *deadReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
 	r.mu.Lock()
 	r.calls++
 	first, alive := r.calls == 1, r.alive
+	early := r.calls <= r.healthyCalls
 	out := make([]backend.Result[backend.ItemSample], len(items))
 	has := false
 	for i, it := range items {
@@ -47,7 +49,7 @@ func (r *deadReader) Read(ctx context.Context, items []backend.ReadRequestItem) 
 		r.dead++
 	}
 	r.mu.Unlock()
-	if !has || alive {
+	if !has || alive || early {
 		return out, nil
 	}
 	switch r.how {
@@ -117,9 +119,9 @@ func TestPush_ItemThatCannotBeRead(t *testing.T) {
 	)
 	// run subscribes the three items, waits an hour, and returns how many reads
 	// after Subscribe's have included the dead item.
-	run := func(t *testing.T, how string, watched bool) (reads int) {
+	run := func(t *testing.T, how string, healthyCalls int, watched bool) (reads int) {
 		synctest.Test(t, func(t *testing.T) {
-			dead := &deadReader{how: how, release: make(chan struct{})}
+			dead := &deadReader{how: how, healthyCalls: healthyCalls, release: make(chan struct{})}
 			var reader backend.Reader = dead
 			ch := make(chan backend.ChangeEvent)
 			if watched {
@@ -160,7 +162,7 @@ func TestPush_ItemThatCannotBeRead(t *testing.T) {
 			want := fmt.Sprint(xmlda.NewFloat64(2))
 			// A polled one reports the failure meanwhile, so that only the
 			// watched items are looked at.
-			if watched && (got["one"] != want || got["two"] != want) {
+			if watched && healthyCalls == 0 && (got["one"] != want || got["two"] != want) {
 				t.Errorf("watched %v: after %v: %v, want %s of the healthy items", watched, wait, got, want)
 			}
 
@@ -174,8 +176,8 @@ func TestPush_ItemThatCannotBeRead(t *testing.T) {
 			synctest.Wait()
 			reads = dead.deadReads()
 
-			if how == "stuck" {
-				return // the calls made so far never answer
+			if how == "stuck" || healthyCalls != 0 {
+				return
 			}
 			dead.revive()
 			time.Sleep(rate + timeout + time.Second)
@@ -198,8 +200,8 @@ func TestPush_ItemThatCannotBeRead(t *testing.T) {
 
 	for _, how := range []string{"quick", "hangs", "stuck"} {
 		t.Run(how, func(t *testing.T) {
-			polled := run(t, how, false)
-			watched := run(t, how, true)
+			polled := run(t, how, 0, false)
+			watched := run(t, how, 0, true)
 			t.Logf("reads that include the dead item in an hour: polled %d, watched %d", polled, watched)
 			if watched > polled+1 { // +1: the first is made at once
 				t.Errorf("the watched item was read %d times, the polled one %d times", watched, polled)
@@ -208,5 +210,40 @@ func TestPush_ItemThatCannotBeRead(t *testing.T) {
 				t.Errorf("the watched item was read %d times, the polled one %d times: it is given up", watched, polled)
 			}
 		})
+		// It dies after the read that follows the watch: then it needs no read
+		// itself, and is read with the others, whose late events ask for that.
+		t.Run(how+" later", func(t *testing.T) {
+			polled := run(t, how, 2, false)
+			watched := run(t, how, 2, true)
+			t.Logf("reads that include the dead item in an hour: polled %d, watched %d", polled, watched)
+			if watched > polled+1 {
+				t.Errorf("the watched item was read %d times, the polled one %d times", watched, polled)
+			}
+		})
 	}
+}
+
+// TestPush_EventEndsTheReadsOfADeadItem: an event in order tells of an item
+// that cannot be read, and then there is nothing to read it for.
+func TestPush_EventEndsTheReadsOfADeadItem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dead := &deadReader{how: "hangs"}
+		ch := make(chan backend.ChangeEvent)
+		m := NewManager(backend.Backend{Reader: watchedDeadReader{dead, ch}}, bubbleClock{}, nil, nil,
+			Config{ReapInterval: time.Hour, PollTimeout: time.Second})
+		defer shutdownManager(t, m)
+		ref := backend.ItemRef{ItemName: "dead"}
+		createOneItem(t, m, ref, time.Second, true)
+		time.Sleep(time.Minute)
+		if n := dead.deadReads(); n < 30 {
+			t.Fatalf("%d reads in a minute, want them to go on", n)
+		}
+		ch <- backend.ChangeEvent{Ref: ref, Sample: at(3, 200)}
+		time.Sleep(5 * time.Second)
+		after := dead.deadReads()
+		time.Sleep(time.Minute)
+		if n := dead.deadReads(); n != after {
+			t.Errorf("%d more reads after the event", n-after)
+		}
+	})
 }
