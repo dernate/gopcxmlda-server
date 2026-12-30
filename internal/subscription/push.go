@@ -310,7 +310,7 @@ func (it *itemState) begin(now time.Time) {
 	it.readAt = now
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	it.began, it.notBefore = readStart{events: it.events, lates: it.lates, late: it.late}, it.nextDue
+	it.began = readStart{events: it.events, lates: it.lates, late: it.late}
 }
 
 // verifyDue returns when it is to be read for an event that comes late at now:
@@ -351,7 +351,7 @@ func (m *Manager) askRead(s *subState, items []*itemState) {
 		case !it.wanted:
 			due := it.verifyDue(now)
 			it.setDue(due)
-			if due := it.dueAt(); next.IsZero() || due.Before(next) {
+			if next.IsZero() || due.Before(next) {
 				next = due
 			}
 		}
@@ -368,14 +368,13 @@ func (m *Manager) askRead(s *subState, items []*itemState) {
 	}
 }
 
-// setDue sets when it, asked for by askRead, is next to be read. The
-// subState's mu must be held.
+// setDue sets when it, asked for by askRead, is next to be read: verifyDue's
+// time, which is at least a sampling period after its last read began, so that
+// a failing item is read no more often than if it were polled. The subState's
+// mu must be held.
 func (it *itemState) setDue(due time.Time) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	if it.failed {
-		due = latest(due, it.notBefore)
-	}
 	it.nextDue = due
 }
 
@@ -428,10 +427,7 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 			unverified := it.unverified()
 			s.mu.Lock()
 			needed := unverified || it.unread
-			it.failed, it.wanted = true, needed || it.asked != it.askedBefore
-			it.mu.Lock()
-			it.nextDue = latest(it.nextDue, it.notBefore)
-			it.mu.Unlock()
+			it.wanted = needed || it.asked != it.askedBefore
 			s.mu.Unlock()
 			if needed && err == nil {
 				m.problems.Log(m.clock.Now(), m.log.Warn, "re-read item", it.ref.ItemPath+" "+it.ref.ItemName,
@@ -444,7 +440,7 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 		new, setBack := it.reread(results[i], m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp)
 		changed = changed || new
 		s.mu.Lock()
-		it.failed, it.unread, it.wanted = false, false, it.asked != it.askedBefore
+		it.unread, it.wanted = false, it.asked != it.askedBefore
 		s.mu.Unlock()
 		if !setBack.IsZero() {
 			m.problems.Log(m.clock.Now(), m.log.Warn, "clock set back", it.ref.ItemPath+" "+it.ref.ItemName,

@@ -427,12 +427,10 @@ type itemState struct {
 	dead, returned bool
 	// For the reads of a watched item (push.go). wanted says that it is to be
 	// read, unread that it has neither been read since the watch began nor had
-	// an event in order, failed that its latest read failed. asked counts the
-	// requests for a read, askedBefore is its value when the latest read
-	// began, and notBefore is when a polled item would be read after that one.
-	wanted, unread, failed bool
-	asked, askedBefore     uint32
-	notBefore              time.Time
+	// an event in order. asked counts the requests for a read, askedBefore is its
+	// value when the latest read began.
+	wanted, unread     bool
+	asked, askedBefore uint32
 	// readAt is when the latest read began, verified how many reads have been
 	// made for late events since the last event in order (verifyDue).
 	readAt   time.Time

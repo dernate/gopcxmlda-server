@@ -4,6 +4,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 )
 
 // What follows are situations in which the reading of watched items after late
@@ -145,4 +148,29 @@ func TestPush_LateEventDuringARead(t *testing.T) {
 			t.Errorf("the client has %v after %d reads, want 2 after 5", got, reads)
 		}
 	})
+}
+
+// TestItem_IgnoredReadKeepsTheLaterLateEvent: a read that is older than what is
+// known of the item and began before any late event is ignored. A late event
+// that came while it was under way stays for the next read, which may then
+// take the item's time back.
+func TestItem_IgnoredReadKeepsTheLaterLateEvent(t *testing.T) {
+	m := newTestManager(newFakeReader(), clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	it := &itemState{enableBuffering: true, haveLast: true, last: at(1, 100), cached: at(1, 100),
+		newest: at(1, 100).Timestamp, floor: at(1, 100).Timestamp}
+	read := func(v float64, sec int) time.Time {
+		_, setBack := it.reread(backend.Result[backend.ItemSample]{Value: at(v, sec)}, 10, m.budget, m.metrics, comparisons{})
+		return setBack
+	}
+
+	it.begin(testEpoch)
+	it.late, it.lates = at(0, 50).Timestamp, it.lates+1 // while it is under way
+	if setBack := read(2, 10); !setBack.IsZero() {
+		t.Fatal("the read after the watch took the item's time back, though no event was late when it began")
+	}
+	it.begin(testEpoch)
+	if setBack := read(3, 60); setBack.IsZero() {
+		t.Error("the read that began after the late event was ignored")
+	}
 }
