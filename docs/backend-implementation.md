@@ -413,7 +413,8 @@ func (d *device) changed(ctx context.Context, ref backend.ItemRef, v float64, ev
 }
 ```
 
-Close the channel only when no `changed` can still be sending: a send on a closed channel panics.
+Close the channel only when no `changed` is running and none will be called for this watch any more: a send on
+a closed channel panics.
 
 With events stamped by a clock that is behind that of `Read`, changes are dropped, and a client can see an
 older value again. The server then reads the item, at first one sampling period of the item after such an
