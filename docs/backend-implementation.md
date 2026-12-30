@@ -376,8 +376,8 @@ less often the longer that lasts.
 in. Equal timestamps keep the order of arrival, and an event without a timestamp counts as being as late as
 the latest one known of the item. A change is dropped if it is older than a value of the item already put into
 a reply, or than the value read at the `Subscribe`, also if that reply was lost. `DataBufferOverflow` is not
-set; the log has a warning, `subscription: a pushed event was dropped, it is older than a value of the item
-already put into a reply`.
+set; the log has a warning, `subscription: a pushed event was dropped, it is older than what can still be
+delivered for the item`.
 
 A client gets an earlier timestamp after a later one in two cases. A refresh with `ReturnAllItems` gives an
 unchanged value of a watched item the present time, and a change that arrives later can carry an earlier one.
@@ -412,10 +412,11 @@ func (d *device) changed(ref backend.ItemRef, v float64, events chan<- backend.C
 With events stamped by a clock that is behind that of `Read`, changes are dropped, and a client can see an
 older value again. The server then reads the item, at first one sampling period of the item after such an
 event and later at growing intervals, up to a minute or the sampling period if that is longer; only an event
-in order ends that. The client's value can be that old meanwhile. A lag of less than a minute is caught up
-with after about two to three times that lag, if the item keeps changing; further behind, an item that keeps
-changing gives about one value a minute. An item that never answers is read no more often than a polled one.
-The figures, and what the order costs a backend that keeps its duties, are in
+in order ends that. The client's value can be that old meanwhile, and the time of a read on top. A lag of less
+than a minute is caught up with after about two to three times that lag, if the item keeps changing; further
+behind, an item that keeps changing gives about one value a minute, or one a sampling period if that is
+longer. An item that never answers is read no more often than a polled one. The figures, and what the order
+costs a backend that keeps its duties, are in
 [limitations](limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).
 
 `WatchRequest.RequestedSamplingRate` is the rate the client was promised and is never zero. **Keeping it is

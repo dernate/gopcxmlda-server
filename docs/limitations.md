@@ -317,8 +317,8 @@ A change is dropped, and the client never gets it, if it is older than a value o
 already put into a reply, or than the value read at the `Subscribe`, which counts also if no reply carried it
 (`ReturnValuesOnReply="false"`). This is so also if the reply was lost. After the server has set the time of
 an item back (below), the read that did so counts in the same way. `DataBufferOverflow` is not set for a
-dropped change. The log has a warning, `subscription: a pushed event was dropped, it is older than a value of
-the item already put into a reply`, whose `behind` says how far; the first drop of an item is logged at once,
+dropped change. The log has a warning, `subscription: a pushed event was dropped, it is older than what can
+still be delivered for the item`, whose `behind` says how far; the first drop of an item is logged at once,
 later ones are counted and reported at most once an hour, and only ten items at a time have lines of their
 own.
 
@@ -372,10 +372,10 @@ for ten minutes, sampled and refreshed every second, delivered of 6000 changes:
 |---|---|---|---|---|---|---|
 | Changes delivered | 5997 | 5941 | 5753 | 5394 | 4825 | 15 |
 
-The client's value can then be up to a minute old, or a sampling period if that is longer. A lag of less than
-a minute is caught up with after about two to three times that lag, if the item keeps changing. Further
-behind, an item that keeps changing gives about one value a minute, up to a minute old plus the time of the
-read; one that changes rarely can lose nothing.
+The client's value can then be up to a minute old, or a sampling period if that is longer, and the time of a
+read on top. A lag of less than a minute is caught up with after about two to three times that lag, if the
+item keeps changing. Further behind, an item that keeps changing gives about one value a minute, or one a
+sampling period if that is longer; one that changes rarely can lose nothing.
 
 A short burst arrives thinned while the clock is behind: of 60 changes within 6 s, 32 arrived with events 1.5
 s behind and 4 with events a minute behind. The client still ends with the present value, and time without
