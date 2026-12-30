@@ -119,6 +119,13 @@ work towards the first beta. Code that uses the library: read
 - After a late event the server reads that item, one sampling period of the item later, unless an event in
   order comes first; while late events keep following, at growing intervals of up to one minute, or the
   sampling period if that is longer. `Metrics.ObservePollLag` now covers these reads of watched items too.
+- The read after `WatchItems` is repeated until each item has been read or has had an event in order. The
+  warning for a dropped event is `subscription: a pushed event was dropped, it is older than what can still be
+  delivered for the item` (earlier development builds wrote `it is older than a read of the item`). There are
+  further warnings for reads of watched items: `subscription: Read of the watched items not called`,
+  `subscription: reading the watched items failed`, `subscription: a watched item could not be read, it is
+  tried again` and `subscription: a read of a watched item is older than a value known of it, the item's time
+  goes back`.
 - A `SubscribeResponse` lists only items with a condition unless values were asked for. An item whose value the server did not get to is not an error; the value follows with the next refresh (meanwhile `badWaitingForInitialData`, if values were asked for).
 - `Subscribe` rejects with `E_BADTYPE` an item whose value can never be converted to its `ReqType`; if all items are rejected, no subscription is created.
 - An item with a revised sampling rate has `S_UNSUPPORTEDRATE` and is not reported as bad. The list's `RevisedSamplingRate` is that of the fastest item, or the requested list rate if longer.
