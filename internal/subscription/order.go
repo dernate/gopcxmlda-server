@@ -225,7 +225,6 @@ func (it *itemState) reread(res backend.Result[backend.ItemSample], maxBuffer in
 // keep their timestamps. it.mu must be held.
 func (it *itemState) setBack(at time.Time) {
 	it.newest, it.floor = at, at
-	it.base.notAfter(at)
 	for i := range it.buffer {
 		it.buffer[i].notAfter(at)
 	}

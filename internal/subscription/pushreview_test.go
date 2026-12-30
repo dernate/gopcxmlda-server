@@ -6,56 +6,108 @@ import (
 	"time"
 )
 
-// TestPush_ItemThatChangesFasterThanItIsRead: a device clock is set back by an
-// hour, or one event is stamped 2099, while the item changes every 100 ms and a
-// Read needs longer than that. There is always an event that came late while
-// the read was under way, which the read must not be held against: it would
-// never count, and the client would get nothing for as long as the clock takes
-// to catch up.
-func TestPush_ItemThatChangesFasterThanItIsRead(t *testing.T) {
-	for _, stamp2099 := range []bool{false, true} {
-		name := "clock set back"
-		if stamp2099 {
-			name = "one stamp of 2099"
-		}
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				d := newCountingDevice()
-				d.latency = 150 * time.Millisecond
-				c := newWatchingClient(t, d, "a")
-				defer shutdownManager(t, c.m)
+// What follows are situations in which the reading of watched items after late
+// events once went wrong. Each says how many of an item's changes reach the
+// client, after how many Reads (Subscribe's and that after the watch are two of
+// them), and which value it has in the end.
 
-				const changes, every = 600, 100 * time.Millisecond
-				var actions []action
-				for i := 1; i <= changes; i++ {
-					at := time.Duration(i) * every
-					actions = append(actions, action{at, func() {
-						if i == 100 && !stamp2099 {
-							d.mu.Lock()
-							d.offset = -time.Hour
-							d.mu.Unlock()
-						}
-						sample := d.set("a", float64(i))
-						if i == 100 && stamp2099 {
-							sample.Timestamp = time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
-						}
-						d.send("a", sample)
-					}})
-				}
-				for at := 33 * time.Millisecond; at < changes*every+5*time.Second; at += time.Second {
-					actions = append(actions, action{at, c.refresh})
-				}
-				run(actions)
+// scenario is a device whose item a counts its changes, one each every.
+type scenario struct {
+	every   time.Duration
+	changes int
+	// transit is how long an event takes, lag how far the clock that stamps
+	// them is behind that of Read, latency how long a Read takes.
+	transit, lag, latency time.Duration
+	// setBackAt and stampedAt are the numbers of the changes before which the
+	// device's clock is set back by an hour, and whose event is stamped 2099.
+	setBackAt, stampedAt int
+	// lateOf is an item one of whose events comes late, after 10 s.
+	lateOf string
+}
 
-				// Those of the period in which the read is waited for are
-				// missing, the others come.
-				if got := c.delivered("a"); got < changes-20 {
-					t.Errorf("%d of %d changes delivered", got, changes)
+type outcome struct {
+	delivered, reads int
+	last             float64
+}
+
+func (s scenario) run(t *testing.T) (got outcome) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newCountingDevice()
+		d.latency = s.latency
+		c := newWatchingClient(t, d, "a", "b")
+		defer shutdownManager(t, c.m)
+		time.Sleep(100 * time.Millisecond + s.latency)
+
+		var actions []action
+		add := func(at time.Duration, do func()) { actions = append(actions, action{at, do}) }
+		for i := 1; i <= s.changes; i++ {
+			at := time.Duration(i) * s.every
+			var sample = d.sample(0, time.Time{})
+			add(at, func() {
+				if i == s.setBackAt {
+					d.mu.Lock()
+					d.offset = -time.Hour
+					d.mu.Unlock()
 				}
-				if got := c.last("a"); got != changes {
-					t.Errorf("the last value is %v, want %d", got, changes)
+				sample = d.set("a", float64(i))
+				sample.Timestamp = sample.Timestamp.Add(-s.lag)
+				if i == s.stampedAt {
+					sample.Timestamp = time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 				}
 			})
+			// A microsecond, so that no event falls on a read or a refresh.
+			add(at+s.transit+time.Microsecond, func() { d.send("a", sample) })
+		}
+		if s.lateOf != "" {
+			add(10*time.Second+50*time.Millisecond, func() {
+				d.send(s.lateOf, d.sample(0, d.now().Add(-time.Hour)))
+			})
+		}
+		end := time.Duration(s.changes)*s.every + s.transit + 3*time.Minute
+		for at := 33 * time.Millisecond; at < end; at += time.Second {
+			add(at, c.refresh)
+		}
+		run(actions)
+		got = outcome{c.delivered("a"), d.readCount(), c.last("a")}
+	})
+	return got
+}
+
+func TestPush_ReadingAfterLateEvents(t *testing.T) {
+	const ms = time.Millisecond
+	// steady is 60 s of changes, ten a second.
+	steady := func(s scenario) scenario {
+		s.every, s.changes, s.latency = 100*ms, 600, 20*ms
+		return s
+	}
+	for _, tc := range []struct {
+		name string
+		scenario
+		want outcome
+	}{
+		// A device clock that is set back, or one stamp far in the future,
+		// while the item changes faster than a Read answers.
+		{"clock set back", scenario{every: 100 * ms, changes: 600, latency: 150 * ms, setBackAt: 100}, outcome{589, 3, 600}},
+		{"one stamp of 2099", scenario{every: 100 * ms, changes: 600, latency: 150 * ms, stampedAt: 100}, outcome{589, 3, 600}},
+		// One clock, events 1.5 s under way and in order: one of them late,
+		// of another item or of this one, costs nothing.
+		{"under way, none late", steady(scenario{transit: 1500 * ms}), outcome{600, 2, 600}},
+		{"under way, another item late", steady(scenario{transit: 1500 * ms, lateOf: "b"}), outcome{600, 3, 600}},
+		{"under way, one of its own late", steady(scenario{transit: 1500 * ms, lateOf: "a"}), outcome{600, 2, 600}},
+		// Events whose clock is behind that of Read. The read after the watch
+		// is ahead of the first ones.
+		{"not behind", scenario{every: 100 * ms, changes: 60, latency: 20 * ms}, outcome{60, 2, 60}},
+		{"0.2 s behind", scenario{every: 100 * ms, changes: 60, latency: 20 * ms, lag: 200 * ms}, outcome{60, 2, 60}},
+		{"0.5 s behind", scenario{every: 100 * ms, changes: 60, latency: 20 * ms, lag: 500 * ms}, outcome{57, 2, 60}},
+		{"1.5 s behind", scenario{every: 100 * ms, changes: 60, latency: 20 * ms, lag: 1500 * ms}, outcome{42, 3, 60}},
+		{"1 min behind", scenario{every: 100 * ms, changes: 60, latency: 20 * ms, lag: time.Minute}, outcome{3, 5, 60}},
+		{"1 h behind, changing for 10 min", scenario{every: 100 * ms, changes: 6000, latency: 20 * ms, lag: time.Hour}, outcome{15, 17, 6000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.run(t); got != tc.want {
+				t.Errorf("%d changes delivered, %d reads, last value %v; want %d, %d and %v",
+					got.delivered, got.reads, got.last, tc.want.delivered, tc.want.reads, tc.want.last)
+			}
 		})
 	}
 }
@@ -73,8 +125,9 @@ func TestPush_LateEventDuringARead(t *testing.T) {
 
 		// Subscribe's read and that after the watch are 1 and 2. The third is
 		// made a period after the first event, and takes half a second.
-		d.latency = 500 * time.Millisecond
-		d.failRead = 4
+		d.mu.Lock()
+		d.latency, d.failRead = 500*time.Millisecond, 4
+		d.mu.Unlock()
 		send := func(v float64) {
 			sample := d.set("a", v)
 			sample.Timestamp = sample.Timestamp.Add(-30 * time.Second)
@@ -88,8 +141,8 @@ func TestPush_LateEventDuringARead(t *testing.T) {
 		send(2)
 		time.Sleep(time.Hour)
 		c.refresh()
-		if got := c.last("a"); got != 2 {
-			t.Errorf("the client has %v, the device 2; %d reads", got, d.readCount())
+		if got, reads := c.last("a"), d.readCount(); got != 2 || reads != 5 {
+			t.Errorf("the client has %v after %d reads, want 2 after 5", got, reads)
 		}
 	})
 }

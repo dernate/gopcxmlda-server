@@ -378,7 +378,6 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 	// Nothing that is put back may come after what arrives from now on, also
 	// if the item's time has been set back since it was taken.
 	if !delivered {
-		si.base.notAfter(it.floor)
 		for i := range si.updates {
 			si.updates[i].notAfter(it.floor)
 		}
