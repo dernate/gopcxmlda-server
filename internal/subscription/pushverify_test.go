@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -21,10 +22,35 @@ type failingReads struct {
 	*laggingReader
 	failing atomic.Bool
 	perItem bool
+	atOnce
+}
+
+// atOnce is a spinGuard for a reader that is called from several goroutines,
+// by the clock now.
+type atOnce struct {
+	now   func() time.Time
+	mu    sync.Mutex
+	guard spinGuard
+}
+
+func (g *atOnce) spins() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.guard.spins(g.now())
+}
+
+// check fails the test if reads have followed each other without any time
+// passing. It is to be deferred.
+func (g *atOnce) check(t *testing.T) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.guard.spun {
+		t.Error(repeatRule)
+	}
 }
 
 func (r *failingReads) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
-	fail := r.failing.Load()
+	fail := !r.spins() && r.failing.Load()
 	out, err := r.laggingReader.Read(ctx, items)
 	switch {
 	case !fail:
@@ -49,10 +75,11 @@ func TestPush_FailedVerificationIsRepeated(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				fake := clocktest.New(testEpoch)
-				r := &failingReads{perItem: perItem, laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
+				r := &failingReads{perItem: perItem, atOnce: atOnce{now: fake.Now}, laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
 					reads: []backend.ItemSample{at(1, 100), at(1, 100), at(1, 100), at(1, 100), at(2, 105)}}}
 				m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
 				defer shutdownManager(t, m)
+				defer r.check(t)
 				h := createOneItem(t, m, tableRef, time.Second, true)
 				drained := drainPoint(t, m, h, r.laggingReader)
 				drained()
@@ -140,13 +167,14 @@ type firstReadsFail struct {
 	*laggingReader
 	answers atomic.Bool
 	perItem bool
+	atOnce
 }
 
 func (r *firstReadsFail) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
 	first := r.count() == 0
 	out, err := r.laggingReader.Read(ctx, items)
 	switch {
-	case first || r.answers.Load():
+	case r.spins() || first || r.answers.Load():
 	case r.perItem:
 		for i := range out {
 			out[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrFail}
@@ -176,10 +204,11 @@ func TestPush_ReadAfterTheWatchIsRepeated(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := clocktest.New(testEpoch)
 			log := newLogCounter()
-			r := &firstReadsFail{perItem: tc.perItem, laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
+			r := &firstReadsFail{perItem: tc.perItem, atOnce: atOnce{now: fake.Now}, laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
 				reads: []backend.ItemSample{at(1, 100), at(2, 105), at(2, 105), at(2, 105)}}}
 			m := NewManager(backend.Backend{Reader: r}, fake, log, telemetry.NoopMetrics(), Config{ReapInterval: time.Hour})
 			defer shutdownManager(t, m)
+			defer r.check(t)
 			idle := 1 // the reaper's
 			h := createOneItem(t, m, tableRef, time.Second, true)
 			s := m.subs[h]
@@ -233,13 +262,14 @@ type kindReader struct {
 	kind atomic.Value // string
 	// onWatch, if set, is called by WatchItems.
 	onWatch func()
+	atOnce
 }
 
 func (r *kindReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
 	first := r.count() == 0
 	out, err := r.laggingReader.Read(ctx, items)
 	switch kind, _ := r.kind.Load().(string); {
-	case first:
+	case r.spins() || first:
 	case kind == "error":
 		return nil, errors.New("device not reachable")
 	case kind == "timeout":
@@ -268,7 +298,7 @@ func TestPush_ReadIsRepeatedAfterAnyFailure(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					r := &kindReader{laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
+					r := &kindReader{atOnce: atOnce{now: time.Now}, laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
 						reads: []backend.ItemSample{at(1, 100), at(2, 105)}}}
 					if late {
 						// The read after the watch finds nothing new.
@@ -295,6 +325,7 @@ func TestPush_ReadIsRepeatedAfterAnyFailure(t *testing.T) {
 					m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, nil, nil,
 						Config{ReapInterval: time.Hour, BackendTimeout: time.Second, Calls: calls})
 					defer shutdownManager(t, m)
+					defer r.check(t)
 					h := createOneItem(t, m, tableRef, time.Second, true)
 					synctest.Wait()
 					if late {

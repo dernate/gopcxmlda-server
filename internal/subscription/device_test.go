@@ -23,10 +23,13 @@ type countingDevice struct {
 	offset, latency time.Duration
 	// failRead is the number of the Read that fails.
 	reads, failRead int
+	// readAt is when each item was asked for.
+	readAt map[string][]time.Time
 }
 
 func newCountingDevice() *countingDevice {
-	return &countingDevice{ch: make(chan backend.ChangeEvent), val: map[string]float64{}}
+	return &countingDevice{ch: make(chan backend.ChangeEvent), val: map[string]float64{},
+		readAt: map[string][]time.Time{}}
 }
 
 func (d *countingDevice) sample(v float64, at time.Time) backend.ItemSample {
@@ -46,6 +49,7 @@ func (d *countingDevice) Read(_ context.Context, items []backend.ReadRequestItem
 	out := make([]backend.Result[backend.ItemSample], len(items))
 	for i, it := range items {
 		out[i].Value = d.sample(d.val[it.Ref.ItemName], time.Now().Add(d.offset))
+		d.readAt[it.Ref.ItemName] = append(d.readAt[it.Ref.ItemName], time.Now())
 	}
 	d.mu.Unlock()
 	time.Sleep(latency)
@@ -63,6 +67,13 @@ func (d *countingDevice) readCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.reads
+}
+
+// readsOf returns when an item has been asked for.
+func (d *countingDevice) readsOf(name string) []time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.readAt[name])
 }
 
 // set gives an item a new value and returns it as the event says it.
