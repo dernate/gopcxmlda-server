@@ -35,7 +35,7 @@ cd "$(dirname "$0")/.." || exit 1
 root=$(pwd -P)
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' HUP INT PIPE TERM
 tab=$(printf '\t')
 
 # The engine's limit for one input. An unknown version gets the longer one.
@@ -124,22 +124,73 @@ failing_input() { # output-file package-dir
 
 : >"$tmp/summary"
 failed=0
+running=
+
+# End go test and all that it has started. The list of processes is taken once:
+# whatever asks for it starts processes of its own.
+end_children() {
+	ps -A -o pid= -o ppid= >"$tmp/ps"
+	awk -v root=$$ '
+		{ parent[$1] = $2 }
+		END {
+			for (pid in parent) {
+				above = parent[pid]
+				for (depth = 0; depth < 100 && above != root && above in parent; depth++)
+					above = parent[above]
+				if (above == root) print pid
+			}
+		}' "$tmp/ps" >"$tmp/children"
+	while read -r child; do
+		kill "$child" 2>/dev/null
+	done <"$tmp/children"
+}
+
+# Stopped from outside, such as by a time limit: say how far the run got.
+stopped() { # exit-status
+	trap '' INT TERM HUP PIPE
+	end_children
+	echo
+	if [ -n "$running" ]; then
+		echo "fuzz: stopped while running $running; its output is above"
+		if grep -q 'Failing input written to' "$tmp/out"; then
+			failing_input "$tmp/out" "$dir"
+		fi
+	fi
+	echo "fuzz: summary of the $(($(wc -l <"$tmp/summary"))) of $total targets that finished"
+	cat "$tmp/summary"
+	exit "$1"
+}
+trap 'stopped 129' HUP
+trap 'stopped 130' INT
+trap 'stopped 141' PIPE
+trap 'stopped 143' TERM
+
 while IFS=$tab read -r name pkg dir; do
 	echo "fuzz: running $name in $pkg for $duration"
-	# -fuzz takes exactly one target.
-	if go test -run '^$' -fuzz "^$name\$" -fuzztime "$duration" \
-		-fuzzminimizetime "$minimize" "$pkg" >"$tmp/out" 2>&1 </dev/null; then
-		result=pass
-	else
+	running="$name in $pkg"
+	rm -f "$tmp/status"
+	: >"$tmp/out"
+	# The output is shown as it comes, so that it is there even if this
+	# script is killed. In the background and waited for, so that a signal
+	# is handled at once. -fuzz takes exactly one target.
+	{
+		go test -run '^$' -fuzz "^$name\$" -fuzztime "$duration" \
+			-fuzzminimizetime "$minimize" "$pkg" </dev/null
+		echo $? >"$tmp/status"
+	} 2>&1 | tee "$tmp/out" &
+	wait $!
+
+	execs=$(sed -n 's/^fuzz: .*execs: \([0-9][0-9]*\).*/\1/p' "$tmp/out" | tail -n 1)
+	result=pass
+	if [ "$(cat "$tmp/status" 2>/dev/null)" != 0 ]; then
 		result=FAIL
-		failed=$((failed + 1))
-		cat "$tmp/out"
 		failing_input "$tmp/out" "$dir"
 	fi
-	execs=$(sed -n 's/^fuzz: .*execs: \([0-9][0-9]*\).*/\1/p' "$tmp/out" | tail -n 1)
+	[ "$result" = pass ] || failed=$((failed + 1))
 	line="$result $name $pkg duration=$duration execs=${execs:-unknown}"
 	echo "$line"
 	echo "$line" >>"$tmp/summary"
+	running=
 done <"$tmp/targets"
 
 echo

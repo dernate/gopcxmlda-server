@@ -88,10 +88,12 @@ jobs:
   # for less than three times the limit of the Go version in use.
   #
   # Time: 35s for each of the 11 targets there are now is 6.5 minutes of
-  # fuzzing; with the builds the script took 9 minutes on 4 cores with an
-  # empty build cache (measured locally, on a busy machine). timeout-minutes
-  # leaves room for more targets; lower FUZZTIME when the fuzzing grows past
-  # about 8 minutes.
+  # fuzzing; with the builds the script took 12 minutes on 2 cores with an
+  # empty build cache (measured locally, on a busy machine). The step has a
+  # time limit of its own, below the job's: a step that runs out of time
+  # fails, and the upload still runs, while a job that does is cancelled.
+  # Raise both limits as targets are added, or lower FUZZTIME, which cannot
+  # go below 30s.
   #
   # The corpus that fuzzing generates is deliberately not cached between runs
   # (cache: false below): every run starts from the committed seeds, so a
@@ -99,7 +101,7 @@ jobs:
   # can poison the corpus of a later one.
   fuzz:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -112,9 +114,12 @@ jobs:
           cache: false
 
       - name: Fuzz every target
+        timeout-minutes: 20
         env:
           FUZZTIME: 35s
-        run: scripts/fuzz.sh
+        # exec: the signals that end the step then reach the script, which
+        # says how far it got.
+        run: exec scripts/fuzz.sh
 
       # v6 is the lowest major of this action that runs on node24.
       - name: Upload the fuzz inputs
