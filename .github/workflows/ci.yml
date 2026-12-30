@@ -80,8 +80,12 @@ jobs:
   # that input (printed in the log and uploaded as an artifact) as a seed in
   # testdata/fuzz/<Target>/ and to fix the code.
   #
-  # One Go line is enough: the fuzzing engine of 1.26 and 1.27 behaves much
-  # the same, so this takes the newer one.
+  # One Go line, and it has to be 1.26. The fuzzing engine gives one input
+  # 10s in 1.26 and 60s in 1.27 before it takes it for a hang. 60s is longer
+  # than the time a target gets here, so with 1.27 an input that hangs the
+  # library would leave the job green. With 1.26 it is reported, unless it
+  # is first met in the last 10s of a target. scripts/fuzz.sh refuses to run
+  # for less than three times the limit of the Go version in use.
   #
   # Time: 35s for each of the 11 targets there are now is 6.5 minutes of
   # fuzzing; with the builds the script took 9 minutes on 4 cores with an
@@ -103,7 +107,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: '1.27.x'
+          go-version: '1.26.x'
           check-latest: true
           cache: false
 

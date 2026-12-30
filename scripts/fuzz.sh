@@ -3,10 +3,17 @@
 #
 # usage: scripts/fuzz.sh [duration [package...]]
 #
-# duration is what each target is fuzzed for, as go test's -fuzztime takes it
-# (default: $FUZZTIME, else 30s). The packages default to ./..., so a new
+# duration is what each target is fuzzed for, in whole hours, minutes and
+# seconds as go test takes them, such as 90s or 1h30m (default: $FUZZTIME,
+# else the shortest that is allowed, see below). The packages default to ./..., so a new
 # target is fuzzed without a change here. GOMAXPROCS limits the number of
 # fuzzing processes.
+#
+# go test's fuzzing takes an input for a hang only after a fixed time: 10s in
+# Go 1.26, 60s in Go 1.27. A run that ends before that passes, and the hang is
+# missed without a word. So the duration must be at least three times that
+# limit, 30s with Go 1.26 and 180s otherwise; a shorter one is refused. A hang
+# first met within the limit of a target's end is still missed.
 #
 # $FUZZMINIMIZETIME is go test's -fuzzminimizetime (default: 100x). go test's
 # own default lets one input be minimized for up to 60s, which in a run as
@@ -19,7 +26,7 @@
 # go test then runs it as a seed.
 
 set -u
-duration=${1:-${FUZZTIME:-30s}}
+duration=${1:-${FUZZTIME:-}}
 minimize=${FUZZMINIMIZETIME:-100x}
 [ $# -gt 0 ] && shift
 [ $# -gt 0 ] || set -- ./...
@@ -30,6 +37,46 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT TERM
 tab=$(printf '\t')
+
+# The engine's limit for one input. An unknown version gets the longer one.
+goversion=$(go env GOVERSION) || exit 1
+case $goversion in
+go1.26 | go1.26[!0-9]*) limit=10 ;;
+*) limit=60 ;;
+esac
+least=$((3 * limit))
+
+# Print a duration such as 1h30m in seconds; fail for any other form.
+seconds() {
+	rest=$1
+	sum=0
+	while [ -n "$rest" ]; do
+		number=${rest%%[hms]*}
+		case $number in '' | *[!0-9]*) return 1 ;; esac
+		[ "$number" != "$rest" ] || return 1
+		unit=${rest#"$number"}
+		unit=${unit%"${unit#?}"}
+		rest=${rest#"$number$unit"}
+		case $unit in h) factor=3600 ;; m) factor=60 ;; *) factor=1 ;; esac
+		# A leading 0 would make the number octal.
+		number=${number#"${number%%[!0]*}"}
+		sum=$((sum + ${number:-0} * factor))
+	done
+	echo "$sum"
+}
+
+duration=${duration:-${least}s}
+if ! length=$(seconds "$duration"); then
+	echo "fuzz: duration $duration: give it in whole hours, minutes and seconds, such as 90s or 1h30m" >&2
+	exit 1
+fi
+if [ "$length" -lt "$least" ]; then
+	echo "fuzz: $duration per target is too short with $goversion: an input that hangs is" >&2
+	echo "fuzz: reported only after ${limit}s, so a shorter run can pass with a hang in it." >&2
+	echo "fuzz: give at least ${least}s, or run with GOTOOLCHAIN=go1.26.<patch> (30s)." >&2
+	exit 1
+fi
+
 
 # Every target is found before the first one is run.
 if ! go list -f "{{.ImportPath}}$tab{{.Dir}}" "$@" >"$tmp/packages"; then
@@ -55,7 +102,7 @@ if [ "$total" -eq 0 ]; then
 	echo "fuzz: no fuzz target found in $*" >&2
 	exit 1
 fi
-echo "fuzz: $total targets, $duration each, $(go env GOVERSION)"
+echo "fuzz: $total targets, $duration each, $goversion"
 
 # Print the failing input that go test has just written, if it has.
 failing_input() { # output-file package-dir
