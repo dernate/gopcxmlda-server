@@ -93,10 +93,17 @@ func TestWrongResultCount_FailsEveryItem(t *testing.T) {
 		defer shutdownManager(t, m)
 		r := &miscountReader{fakeReader: newFakeReader(), extra: -1}
 		m.backend.Reader = r
-		s := &subState{ctx: context.Background(), callGate: newCallGate("", 24, 18, 0, 0)}
+		s := &subState{ctx: context.Background(), callGate: newCallGate("", 24, 18, 0, 0), pushed: true, mgr: m,
+			drainEnded: make(chan struct{})}
 		items := []*itemState{{ref: backend.ItemRef{ItemName: "a"}}, {ref: backend.ItemRef{ItemName: "b"}}}
-		if got := m.rereadWatched(s, items); got != nil {
-			t.Errorf("got %+v, want results that cannot be matched to be ignored", got)
+		m.pollItems(s, items)
+		for _, it := range items {
+			if it.haveLast || len(it.buffer) != 0 || !it.lastResultID.IsZero() {
+				t.Errorf("item %s got something of results that cannot be matched", it.ref.ItemName)
+			}
+		}
+		if s.rereads.Load() != 1 {
+			t.Error("the read was not dealt with")
 		}
 	})
 }

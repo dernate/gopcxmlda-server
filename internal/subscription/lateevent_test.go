@@ -43,9 +43,9 @@ func (w *warnings) logged() []string {
 	return append([]string(nil), w.lines...)
 }
 
-// TestPush_DroppedEventIsLogged: an event that is older than the last read of
-// its item is lost to the client, so it is logged: the item, the two
-// timestamps and how far the event is behind. Those that follow are counted.
+// TestPush_DroppedEventIsLogged: an event that is older than what the client
+// has of its item is lost to it, so it is logged: the item, the two timestamps
+// and how far the event is behind. Those that follow are counted.
 func TestPush_DroppedEventIsLogged(t *testing.T) {
 	log := &warnings{Logger: telemetry.NoopLogger()}
 	r := &laggingReader{reads: []backend.ItemSample{at(1, 100)}, ch: make(chan backend.ChangeEvent)}
@@ -71,7 +71,7 @@ func TestPush_DroppedEventIsLogged(t *testing.T) {
 		r.ch <- push(at(float64(2+i), 3))
 	}
 	drained()
-	want := fmt.Sprintf("handle=%s itemPath=%s itemName=%s eventTimestamp=3s readTimestamp=1m40s behind=1m37s", h.Short(), tableRef.ItemPath, tableRef.ItemName)
+	want := fmt.Sprintf("handle=%s itemPath=%s itemName=%s eventTimestamp=3s deliveredTimestamp=1m40s behind=1m37s", h.Short(), tableRef.ItemPath, tableRef.ItemName)
 	if got := log.logged(); len(got) != 1 || !strings.HasSuffix(got[0], want) {
 		t.Fatalf("logged %q, want one line ending in %q", got, want)
 	}

@@ -81,11 +81,11 @@ func (s *subState) nextWake() (time.Time, bool) {
 			next, found = t, true
 		}
 	}
-	if !s.polling {
+	if !s.polling && !s.pushed {
 		return next, false
 	}
 	for _, it := range s.items {
-		if it.reading || it.suspect {
+		if it.reading || it.suspect || s.pushed && !it.wanted {
 			continue
 		}
 		it.mu.Lock()
@@ -145,7 +145,17 @@ func (it *itemState) takeIfDue(now time.Time) bool {
 func (m *Manager) schedulePoll(s *subState) {
 	s.mu.Lock()
 	next, ok := s.nextWake()
-	if !ok || s.ctx.Err() != nil || s.armed && !s.armedFor.After(next) {
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	m.armPoll(s, next)
+}
+
+// armPoll arms s's poll timer for next, unless it is armed for that or an
+// earlier time already. s.mu must be held, and is released.
+func (m *Manager) armPoll(s *subState, next time.Time) {
+	if s.ctx.Err() != nil || s.armed && !s.armedFor.After(next) {
 		s.mu.Unlock()
 		return
 	}
@@ -224,8 +234,8 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 	var batch []*itemState
 	var again time.Time // when the first item of batch is due the next time
 	for _, it := range s.items {
-		if !it.reading && !it.suspect && it.takeIfDue(now) {
-			it.reading = true
+		if !it.reading && !it.suspect && (!s.pushed || it.wanted) && it.takeIfDue(now) {
+			it.begin(now)
 			batch = append(batch, it)
 			if next := it.dueAt(); len(batch) == 1 || next.Before(again) {
 				again = next
@@ -234,8 +244,8 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 	}
 	if len(batch) > 0 {
 		for _, it := range s.items {
-			if !it.reading && !it.suspect && it.takeIfAlmostDue(now, again) {
-				it.reading = true
+			if !it.reading && !it.suspect && (!s.pushed || it.wanted) && it.takeIfAlmostDue(now, again) {
+				it.begin(now)
 				batch = append(batch, it)
 			}
 		}
@@ -329,6 +339,8 @@ func (s *subState) takeTest(now time.Time) []*itemState {
 	s.testing = true
 	for _, it := range items {
 		it.skipTo(now)
+		it.begin(now)
+		it.reading = false // testing says it
 	}
 	return items
 }
@@ -371,6 +383,7 @@ func (it *itemState) skipTo(now time.Time) {
 // pollItems reads items and records the outcome.
 func (m *Manager) pollItems(s *subState, items []*itemState) {
 	var hung *pendingCall
+	defer m.readOver(s) // last
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -395,7 +408,7 @@ func (m *Manager) pollItems(s *subState, items []*itemState) {
 		hung = nil
 		return
 	}
-	m.applyPoll(s, items, results, err)
+	m.applyRead(s, items, results, err)
 }
 
 // testSuspects reads items to find out whether they answer again. The caller
@@ -412,6 +425,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) {
 		retry = retry || it.dead && !it.returned
 	}
 	s.mu.Unlock()
+	defer m.readOver(s) // last
 	defer func() {
 		s.mu.Lock()
 		s.testing = false
@@ -427,7 +441,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) {
 	}
 	// First, so that an item is not read by anybody else until its result
 	// has been recorded.
-	m.applyPoll(s, items, results, err)
+	m.applyRead(s, items, results, err)
 	now := m.clock.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -441,6 +455,19 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) {
 	default:
 		s.testAnswered(items, took)
 	}
+}
+
+// applyRead records the outcome of a read of items, or of a read that was not
+// made (err), in the way of the subscription's mode.
+func (m *Manager) applyRead(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], err error) {
+	s.mu.Lock()
+	pushed := s.pushed
+	s.mu.Unlock()
+	if pushed {
+		m.recordReread(s, items, results, err)
+		return
+	}
+	m.applyPoll(s, items, results, err)
 }
 
 // applyPoll records the outcome of a read of items, or of a read that was
@@ -524,6 +551,13 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		return false
 	}
 
+	// The state before the first pending entry, if this becomes it.
+	var before update
+	if it.enableBuffering && len(it.buffer) == 0 {
+		before = it.current()
+		before.sample = it.last
+	}
+
 	var changed bool
 	var u update
 	switch {
@@ -566,6 +600,9 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		}
 		it.haveLast = true
 		it.cached = sample
+		if at := timeOf(sample, it.newest); at.After(it.newest) {
+			it.newest = at
+		}
 		u = update{sample: sample, haveSample: true, resultID: resultID, diagnosticInfo: diagnosticInfo}
 	}
 	it.lastResultID = resultID
@@ -573,22 +610,25 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	if !changed {
 		return false
 	}
-	switch {
-	case !it.enableBuffering:
-		it.buffer = []update{u} // only the latest value; outside the budget
-	case budget.acquire():
-		it.buffer = append(it.buffer, u)
-		if over := len(it.buffer) - maxBuffer; over > 0 {
-			// Oldest purged first; the Latest Changed Value (the most
-			// recent entry) is always retained (REQ-SUBSCRIPTION-007).
-			it.buffer = it.buffer[over:]
-			budget.release(int64(over))
-			it.overflowed = true
-			if metrics != nil {
-				metrics.IncDroppedSamples(over)
-			}
+	u.at = it.newest
+	if it.enableBuffering {
+		if len(it.buffer) == 0 {
+			it.base = before
 		}
-	default:
+		it.store(append(it.buffer, u), maxBuffer, budget, metrics)
+	} else {
+		it.buffer = []update{u} // only the latest value; outside the budget
+	}
+	return true
+}
+
+// store makes next, which is not empty, the pending changes of it, an item
+// with EnableBuffering, within the buffer limits. next is in the order of
+// delivery and may share its array with it.buffer. it.mu must be held.
+func (it *itemState) store(next []update, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) {
+	if growth := int64(len(next) - len(it.buffer)); growth <= 0 {
+		budget.release(-growth)
+	} else if !budget.take(growth) {
 		// The server-wide buffered-sample budget is exhausted
 		// (Config.MaxTotalBufferedSamples). Collapse to the Latest Changed
 		// Value — the one entry REQ-SUBSCRIPTION-007 retains regardless of
@@ -602,7 +642,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		case n == 0:
 			budget.add(1)
 		}
-		if dropped := len(it.buffer); dropped > 0 {
+		if dropped := len(next) - 1; dropped > 0 {
 			// Only then is anything lost: an item whose buffer was empty
 			// still delivers its one change.
 			it.overflowed = true
@@ -610,9 +650,24 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 				metrics.IncDroppedSamples(dropped)
 			}
 		}
-		it.buffer = []update{u}
+		if len(next) > 1 {
+			it.base = next[len(next)-2]
+		}
+		it.buffer = []update{next[len(next)-1]}
+		return
 	}
-	return true
+	it.buffer = next
+	if over := len(it.buffer) - maxBuffer; over > 0 {
+		// Oldest purged first; the Latest Changed Value (the most recent
+		// entry) is always retained (REQ-SUBSCRIPTION-007).
+		it.base = it.buffer[over-1]
+		it.buffer = it.buffer[over:]
+		budget.release(int64(over))
+		it.overflowed = true
+		if metrics != nil {
+			metrics.IncDroppedSamples(over)
+		}
+	}
 }
 
 // owe records the item's present value as a change, whatever it is. since is
@@ -633,6 +688,7 @@ func (it *itemState) oweFirst(first update, since uint64, maxBuffer int, budget 
 		return
 	}
 	it.waitsSince = since
+	first.notAfter(it.floor)
 	switch {
 	case !it.enableBuffering:
 		if len(it.buffer) == 0 {
@@ -644,6 +700,7 @@ func (it *itemState) oweFirst(first update, since uint64, maxBuffer int, budget 
 	case len(it.buffer) < maxBuffer && budget.acquire():
 		it.buffer = append([]update{first}, it.buffer...)
 	default: // the oldest goes first
+		it.base = first
 		it.overflowed = true
 		if metrics != nil {
 			metrics.IncDroppedSamples(1)

@@ -31,8 +31,8 @@
 // changed by a write that is refused; Browse elements as the filter asks for them, no more than
 // asked for, and a continuation cursor treated as untrusted input;
 // every call returning, also once its context is done; changes of watched
-// items sent with the new value, and the channel closed when the context is
-// done; and nothing that was returned modified afterwards. This package checks
+// items sent with the new value, stamped by the clock that stamps Read, and the
+// channel closed when the context is done; and nothing that was returned modified afterwards. This package checks
 // them, so a backend author finds out from a test rather than from a server
 // that answers E_FAIL.
 //
@@ -114,10 +114,13 @@
 //     the first page of a level where an item is looked for, and MoreElements
 //     without a continuation point, which a backend that does not page may
 //     report;
-//   - push: a second watch of the same items, and changes the suite does not
-//     cause; no change is looked for if WriteValue is the value the item has,
-//     or the item's value moves by itself or is gone again, as that of a
-//     command that resets itself;
+//   - push: of the clock of the events only that the one that brings a written
+//     value is not older than what Read said before the Write, which a clock
+//     that is behind by less than the time since the item last changed passes,
+//     and not that Read is never behind events already sent; a second watch
+//     of the same items, and changes the suite does not cause; no change is
+//     looked for if WriteValue is the value the item has, or the item's value
+//     moves by itself or is gone again, as that of a command that resets itself;
 //   - a context that is cancelled while a call is running;
 //   - a device that applies writes in another order than they were made: to
 //     restore WritableItem the suite relies on the order, and such a device can
@@ -999,6 +1002,7 @@ func testWatchEvents(t *testing.T, f Fixture) {
 			if changed && ev.Ref == f.WritableItem && ev.Err == nil && usable(ev.ResultID) {
 				if ev.Sample.Value.Equal(now) {
 					changed = false
+					checkEventClock(t, before.Timestamp, ev.Sample.Timestamp)
 				} else {
 					others++
 				}
@@ -1030,6 +1034,27 @@ func testWatchEvents(t *testing.T, f Fixture) {
 			}
 			return
 		}
+	}
+}
+
+// checkEventClock checks the timestamp of the event that has brought what was
+// written against that of the Read made before the Write: with events and Read
+// stamped by one clock, the event is not the older one. The server drops events
+// that are older than what a client already has (backend.ChangeEvent).
+//
+// It does not find every clock that is behind. A Read that stamps a value with
+// the time of its change returns, before the Write, the time of the change
+// before, so that events that lag by less than the time since then pass: for an
+// item that last changed long ago, by almost that much. Nor does it look for a
+// Read that is behind events already sent.
+func checkEventClock(t *testing.T, read, event time.Time) {
+	t.Helper()
+	dated := func(ts time.Time) bool { return ts.UTC().Year() > 1 }
+	if dated(read) && dated(event) && event.Before(read) {
+		t.Errorf("the event with the value written to Fixture.WritableItem has the Timestamp %s, which is %v before that "+
+			"of the Read made before the Write (%s). Read and the events of an item must take their timestamps from the "+
+			"same clock, with the same resolution: the server drops events that are older than what a client already has (backend.ChangeEvent).",
+			event.Format(time.RFC3339Nano), read.Sub(event), read.Format(time.RFC3339Nano))
 	}
 }
 

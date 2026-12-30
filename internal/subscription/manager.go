@@ -138,12 +138,16 @@ type sampleBudget struct {
 }
 
 // acquire takes one slot, reporting false if the budget is exhausted.
-func (b *sampleBudget) acquire() bool {
+func (b *sampleBudget) acquire() bool { return b.take(1) }
+
+// take takes n slots, or none and reports false if the budget has no room for
+// all of them.
+func (b *sampleBudget) take(n int64) bool {
 	if b == nil || b.max <= 0 {
 		return true
 	}
-	if b.n.Add(1) > b.max {
-		b.n.Add(-1)
+	if b.n.Add(n) > b.max {
+		b.n.Add(-n)
 		return false
 	}
 	return true
@@ -334,6 +338,10 @@ type update struct {
 	// outcome, kept so RequestOptions.ReturnDiagnosticInfo can be honored
 	// on SubscriptionPolledRefresh exactly as it is on Read and Write.
 	diagnosticInfo string
+	// at is what the pending changes of an item are ordered by: the newest
+	// time known of the item when the entry was recorded (itemState.newest),
+	// or, for a late event, its own timestamp.
+	at time.Time
 }
 
 // itemState is one subscribed item's mutable state, private to the
@@ -369,9 +377,16 @@ type itemState struct {
 	// ReturnAllItems reports. Its timestamp says when the value was last
 	// checked, not when it last changed (§2.5.5).
 	cached backend.ItemSample
-	// readFloor is set in push mode after a Read: the timestamp it returned,
-	// until the backend's events have caught up with that (admitEvent).
-	readFloor time.Time
+	// newest, floor and late are the times that order the changes of a pushed
+	// item, see order.go. base is the state before the first entry of buffer,
+	// if that is not empty.
+	newest, floor, late time.Time
+	// events counts the pushed events that were not late, lates those that
+	// were. began is what they and late were when the latest read of a watched
+	// item began.
+	events, lates uint64
+	began         readStart
+	base          update
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.
@@ -410,6 +425,16 @@ type itemState struct {
 	// dead says that a read of only this suspect hung, returned that a hung
 	// read of it has returned, and none of only this item is stuck since.
 	dead, returned bool
+	// For the reads of a watched item (push.go). wanted says that it is to be
+	// read, unread that it has neither been read since the watch began nor had
+	// an event in order. asked counts the requests for a read, askedBefore is its
+	// value when the latest read began.
+	wanted, unread     bool
+	asked, askedBefore uint32
+	// readAt is when the latest read began, verified how many reads have been
+	// made for late events since the last event in order (verifyDue).
+	readAt   time.Time
+	verified int
 }
 
 // subState is one subscription's full state.
@@ -443,8 +468,12 @@ type subState struct {
 	// unchanged up to now; polling, that this engine reads the items. At
 	// most one is set.
 	pushed, polling bool
-	// rereads counts the results of rereadWatched that have been dealt with.
+	// rereads counts the reads of watched items that have been dealt with.
 	rereads atomic.Int32
+	// applyCh takes what drainPush is to record of a read of watched items,
+	// while drainEnded is open. Both are set once, when the watch begins.
+	applyCh    chan func()
+	drainEnded chan struct{}
 
 	// suspects are the items whose reads hung, testing says that a test of
 	// some is in flight (suspects.go).

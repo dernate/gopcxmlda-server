@@ -473,6 +473,9 @@ type PropertyReader interface {
 
 // WatchRequest is one item to watch, for ChangeNotifier.WatchItems. The backend
 // may keep or change it.
+//
+// The events about the item take their timestamps from the same clock as Read,
+// and Read is never behind events already sent (see ChangeEvent).
 type WatchRequest struct {
 	Ref ItemRef
 	// RequestedSamplingRate is the rate the client was promised, after
@@ -486,9 +489,9 @@ type WatchRequest struct {
 	// gets the latest change at its next refresh, of one with it every
 	// change that the server's buffer limits leave room for.
 	//
-	// Read and the events of an item must take their timestamps from the same
-	// clock. An event stamped earlier than the server's own last Read of the item
-	// is dropped, and logged, until the events have caught up; see ChangeEvent.
+	// The events need not be in order: the server puts them in that of their
+	// timestamps. Read and the events of an item must take their timestamps
+	// from the same clock; see ChangeEvent.
 	RequestedSamplingRate time.Duration
 	// Deadband is 0-100, in percent of the item's engineering unit range,
 	// and meaningful only for numbers and arrays of them. The server applies
@@ -514,20 +517,44 @@ type WatchRequest struct {
 // item, close the whole channel instead (see ChangeNotifier.WatchItems)
 // to trigger the subscription-wide poll-mode fallback.
 //
-// Read and the events of an item must take their timestamps from the same
-// clock. The server reads a watched item itself, and an event stamped earlier
-// than what that read returned is taken for one that was still on its way: it
-// is dropped, and the client does not get it, so that it does not replace the
-// newer value (§2.5.4, p.18). If the item has an E_ condition at that time, an
-// older event that reports no failure ends it instead, and the client gets the
-// value it last had. All this is so until an event with the timestamp of the read
-// or a later one arrives, after which the order of the events is not looked at
-// until the next read; an event with no timestamp is never dropped. The server
-// reads the item again a sampling period after a drop, so with a clock that
-// stays behind it goes on. It logs a warning for the first drop of an item and,
-// at most once an hour, how many followed. Only ten items have such lines of
-// their own at a time: all further ones share one, which names the first of
-// them.
+// The server puts the changes that events bring in the order of their
+// timestamps, those with the same one in the order of arrival: "values for any
+// specific item must be ordered by time for that item" (§2.5.4, p.18). An event
+// without a timestamp counts as being as late as the latest one known of the
+// item, and so does one with an E_ code that is not older than that: the time of
+// a condition makes no other event come too late. An event that is older than a
+// value of the item that the server has already put into a reply, of the
+// Subscribe or of a refresh, comes too late. It is dropped, and the client does
+// not get it, also if that reply never reached it.
+// An event without an E_ code ends an E_ condition of the item whatever its
+// timestamp, also one that is dropped; the client then gets the latest value the
+// server knows.
+//
+// After an event that is older than a value the server knows of its item, the
+// server reads that item, a sampling period of the item later, unless an event
+// of it that is not late comes first: that one has brought its present value.
+// So a backend whose events only overtake each other is rarely read. While such
+// reads are followed by late events again, the next one waits 2, 4, 8 ...
+// sampling periods, up to a minute or the sampling period if that is longer. A
+// read that fails is made again, of an item no more often than if it were
+// polled (see ChangeNotifier). Such a read can be older than what the server
+// knows of the item. If it is not older than the last late event that had come
+// when it began, the server takes its time for that of the item from then on, so
+// that a clock that has been set back does not silence the item: the client can
+// then get a value with an older timestamp than one it already has.
+//
+// What a backend owes for all this: Read and the events of an item take their
+// timestamps from the same clock, with the same resolution, and a Read is never
+// behind events already sent, as one from a cache that has not caught up would
+// be. After a late event, such a Read can leave the client with an old value
+// for good. With events stamped by a clock that is behind that of Read, changes
+// are lost, and a client can see an older value again before it gets the
+// present one. An item whose events are further behind than a minute gives the
+// client about one value a minute.
+//
+// The server logs a warning for the first event of an item that it drops and, at
+// most once an hour, how many followed. Only ten items have such lines of their
+// own at a time: all further ones share one, which names the first of them.
 //
 // A ChangeEvent is sent as a copy, so the backend may use its own again for the
 // next one. Only what Err points to must not change any more.
@@ -609,6 +636,14 @@ type SamplingRateReviser interface {
 // capability rather than an independent operation. A backend without it
 // is polled instead (the subscription manager calls Reader.Read on a
 // schedule).
+//
+// The server reads the items itself after WatchItems, and repeats that until
+// each of them has been read or has had an event in order. It reads an item
+// again after an event of it that came late, as ChangeEvent says, which also
+// says what Read owes the events. For these reads an item is treated like a
+// polled one: one that fails is read again at its sampling rate,
+// and one that keeps a Read from returning is read by itself, less often the
+// longer that lasts.
 type ChangeNotifier interface {
 	// WatchItems is called once per OPC subscription's item set. The
 	// backend pushes on the returned channel and must close it when ctx
