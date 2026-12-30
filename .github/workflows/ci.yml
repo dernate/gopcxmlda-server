@@ -6,6 +6,7 @@ name: CI
 # solved here. Each of the three is exactly the release that made that
 # runtime change and nothing else that affects this workflow —
 # actions/checkout v5, actions/setup-go v6, golangci-lint-action v9.
+# The fourth action, upload-artifact, is explained where it is used.
 #
 # Newer majors exist (checkout v7, setup-go v7) and carry changes this
 # workflow does not need: checkout v6 moves credential persistence to a
@@ -24,8 +25,8 @@ name: CI
 # needs, not what CI runs: patch releases carry standard library security
 # fixes, so every job takes the newest patch of its Go line
 # (check-latest) instead of go-version-file. The test jobs cover both
-# 1.26.x and 1.27.x, as does govulncheck; lint and schema-validate run on
-# 1.26.x only.
+# 1.26.x and 1.27.x, as does govulncheck; lint, schema-validate,
+# consumer-test and fuzz run on 1.26.x only (why fuzz does, see there).
 
 on:
   push:
@@ -70,6 +71,66 @@ jobs:
 
       - name: Test (race detector)
         run: go test -race ./...
+
+  # go test in build-and-test runs the fuzz targets over their seeds only.
+  # This job fuzzes them. scripts/fuzz.sh finds the targets itself, so a new
+  # one needs no change here.
+  #
+  # Fuzzing is random: a push can go red for a bug that it did not bring in.
+  # That is intended, the failing input is a real bug. The fix is to commit
+  # that input (printed in the log and uploaded as an artifact) as a seed in
+  # testdata/fuzz/<Target>/ and to fix the code.
+  #
+  # One Go line, and it has to be 1.26. The fuzzing engine gives one input
+  # 10s in 1.26 and 60s in 1.27 before it takes it for a hang. 60s is longer
+  # than the time a target gets here, so with 1.27 an input that hangs the
+  # library would leave the job green. With 1.26 it is reported, unless it
+  # is first met in the last 10s of a target. scripts/fuzz.sh refuses to run
+  # for less than three times the limit of the Go version in use.
+  #
+  # Time: 35s for each of the 11 targets there are now is 6.5 minutes of
+  # fuzzing; with the builds the script took 12 minutes on 2 cores with an
+  # empty build cache (measured locally, on a busy machine). The step has a
+  # time limit of its own, below the job's: a step that runs out of time
+  # fails, and the upload still runs, while a job that does is cancelled.
+  # On 2 cores the largest set of seeds (FuzzValueCodec) took 8s of its
+  # 35s; a target that does not get past its seeds fails.
+  # Raise both limits as targets are added, or lower FUZZTIME, which cannot
+  # go below 30s.
+  #
+  # The corpus that fuzzing generates is deliberately not cached between runs
+  # (cache: false below): every run starts from the committed seeds, so a
+  # failure does not depend on what an earlier run left behind, and no run
+  # can poison the corpus of a later one.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+
+      - name: Fuzz every target
+        timeout-minutes: 20
+        env:
+          FUZZTIME: 35s
+        # exec: the signals that end the step then reach the script, which
+        # says how far it got.
+        run: exec scripts/fuzz.sh
+
+      # v6 is the lowest major of this action that runs on node24.
+      - name: Upload the fuzz inputs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-inputs-attempt-${{ github.run_attempt }}
+          path: '**/testdata/fuzz/**'
 
   # The one verdict the Go test suite cannot produce about itself: Go's
   # encoding/xml is lenient exactly where the specification is strict (it
