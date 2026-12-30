@@ -796,3 +796,19 @@ func TestBackendCalls_GivenUpBeforeTheCall(t *testing.T) {
 		}
 	}
 }
+
+// TestBackendCalls_LogsStatusFetchNotMade: a request that gives up the fetch
+// of the state before the fetch got a slot says so in the log. At the defaults
+// that is how it ends, as RequestTimeout is shorter than BackendTimeout.
+func TestBackendCalls_LogsStatusFetchNotMade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h, log := newRecordedHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, RequestTimeout: time.Second})
+		reply(h, getStatusRequestBody("prime"))
+		time.Sleep(time.Second) // the state is no longer fresh
+		release := occupy(h)
+		reply(h, readRequestBody([]string{"a"}))
+		log.check(t, "backend call failed")
+		release()
+	})
+}
