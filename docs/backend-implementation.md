@@ -140,10 +140,10 @@ There are two channels, and they are not interchangeable.
   [subscriptions](#subscriptions). Neither is one of the `Read` after a `Write` with `ReturnValuesOnReply`,
   where the write has succeeded and the reply lacks the values, or one of the `GetProperties` for deadbands,
   after which the deadbands are ignored. If a `Read` of watched items, which the server makes after
-  `WatchItems` and after a late event, fails, the items keep what they have, and it is made again. If `GetStatus` fails at the
-  end of a `SubscriptionPolledRefresh` that was held, the reply is a normal one with the server state of the
-  time the request arrived. A `Read` or `Write` that fails after the request's `RequestDeadline` has passed
-  gives its items `E_TIMEDOUT` instead.
+  `WatchItems` and after a late event, fails, the items keep what they have, and it is made again. If
+  `GetStatus` fails at the end of a `SubscriptionPolledRefresh` that was held, the reply is a normal one with
+  the server state of the time the request arrived. A `Read` or `Write` that fails after the request's
+  `RequestDeadline` has passed gives its items `E_TIMEDOUT` instead.
 - **`Result.ResultID`** is the condition of one item. The other items are answered as usual.
 
 An unknown item, a refused value or a device point that cannot be reached is a `ResultID`. Return an `error`

@@ -114,8 +114,8 @@ ends: a backend that honours its context leaves nothing behind. Go cannot stop a
 context keeps running, and the following counts such calls.
 
 - `MaxConcurrentPolls` counts reads of polled subscriptions and of watched items (`ChangeNotifier`). While
-  reads run into their timeout, up to three times as many run. For a device that takes *n* requests at once, set `MaxConcurrentBackendCalls` to *n*, see
-  below.
+  reads run into their timeout, up to three times as many run. For a device that takes *n* requests at once,
+  set `MaxConcurrentBackendCalls` to *n*, see below.
 - Reads of subscriptions that go on after their context has ended come on top: up to 24 for one
   subscription, and altogether 4096 or 128 times `MaxConcurrentPolls`, whichever is more.
 - `Subscribe` can leave behind up to 1024 reads, 1024 calls for sampling rates and watches, and 128 for
@@ -138,7 +138,8 @@ a method that never returns keeps it for ever.
 has anyway. One that gets none in that time is not made and ends as if the backend had not answered:
 `E_TIMEDOUT` for most. A `Write` says that the items were not written, in most cases with "The items were not
 written: the server could not reach the device in time." The log has `the call was not made: no free backend
-slot within …`, for polls that keep failing once; not necessarily where the client ended the wait, by its
+slot within …`, for polls that keep failing once; where the request's time was already used up, the line is
+`the call was not made: context deadline exceeded`; not necessarily where the client ended the wait, by its
 `RequestDeadline` or by hanging up. `Shutdown` and `BeginShutdown` end all waiting.
 `telemetry.Metrics.ObserveBackendLatency` includes the wait, also of calls that were never made.
 

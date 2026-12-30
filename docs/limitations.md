@@ -272,6 +272,8 @@ longer. **What to do:** ask for a rate, or subscribe with `ReturnValuesOnReply="
   that embeds a `Value` cannot be decoded as a whole; give the `Value` a field name. `xml.Marshal` of a
   `Value` writes an empty element and `json.Marshal` `{}`, without an error. Why: only the server reads and
   writes the message form, and the method is there so that decoding does not end in an empty value unnoticed.
+  `xml.Unmarshal` into an `xmlda.OPCQuality` returns no error and reads nothing into it: a new one stays a
+  good quality.
 - **Writing a quality or a timestamp without a value** is `E_NOTSUPPORTED` (§3.4.1, p.52).
 - **The server passes a written value on whatever the quality.** That the value of a write is ignored if the
   quality is not good (§3.4.1, p.52), and that an item takes a quality and a timestamp both or neither, is up
