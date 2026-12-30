@@ -112,6 +112,7 @@ has the rules.
  Subscribe          create.go: initial Read, sampling rates, deadbands, handle
     │
     ├─ Reader has ChangeNotifier ──► push.go: WatchItems, one goroutine receives ChangeEvents
+    │                                order.go: puts them in the order of their timestamps
     │
     └─ otherwise ──────────────────► poll.go: one timer per subscription reads the items that are due
     │                                calls.go: limits on calls inside the backend

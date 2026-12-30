@@ -88,13 +88,31 @@ per subscription (`TestPush_OneGoroutineForEachSubscription`).
 | Rule | Test |
 |---|---|
 | If `WatchItems` fails or does not return in time, or the channel closes early, the subscription is polled. | `TestPush_FallsBackToPollOnWatchItemsError`, `TestPush_WatchItemsTimeout_FallsBackToPoll`, `TestPush_UncleanChannelClose_FallsBackToPoll` |
-| The items are read once after the watch is set up, so that a change between `Subscribe`'s read and the watch is not lost. | `TestPush_ChangeBeforeTheWatchIsNotLost` |
-| Until an event arrives that is not older than what the server has read (for `Subscribe`, or then), an older one is dropped, without `DataBufferOverflow`, and the items are read again one period later. The drop is logged, bounded like other entries about single items. | `TestPush_LaggingEventsStayInOrder`, `TestPush_DroppedEventIsVerified`, `TestPush_DroppedEventIsLogged` |
+| The items are read after the watch is set up, so that a change between `Subscribe`'s read and the watch is not lost. The read is repeated until the item has been read or has had an event in order. | `TestPush_ChangeBeforeTheWatchIsNotLost`, `TestPush_ReadAfterTheWatchIsRepeated`, `TestPush_ReadIsRepeatedAfterAnyFailure` |
 | An event's `Err` or `E_` `ResultID` becomes the item's result code; a later good event ends it. | `TestPush_ChangeEventError_ReportedThenRecovers` (`Err`), `TestHandlePolledRefresh_CodesOfPushedChanges` † (`ResultID`) |
 | An item subscribed twice gets every event twice, once per client handle. | `TestPush_DuplicateItemRef_BothClientHandlesUpdated` |
 
-Events are neither sorted by their timestamps nor thinned to the sampling rate
-([limitations](../limitations.md#pushed-values-are-neither-sorted-nor-thinned)).
+Events are not thinned to the sampling rate ([limitations](../limitations.md#pushed-values-are-not-thinned)).
+
+### The order of pushed values
+
+Values of one item are delivered in the order of their timestamps (§2.5.4, p.18). Per item the engine keeps the
+newest time known (`Subscribe`'s read, a later read or an event), the **floor**, which is the time of the
+newest value taken for a reply, and the time of the last late event. A **late** event is one older than the
+newest time known; one without a timestamp is never late.
+
+| Rule | Test |
+|---|---|
+| A late event that is not older than the floor is put in its place among the changes not yet collected, behind those of the same time. Without `EnableBuffering` it is left out if a newer change waits. | `TestPush_Order`, `TestPush_OrderModel` |
+| A late event older than the floor is dropped, without `DataBufferOverflow`, and logged, bounded like other entries about single items. The floor holds also if the reply it was taken for is lost, and for `Subscribe`'s value if that was not returned. | `TestPush_EventsArePutInOrderOfTime`, `TestPush_Order`, `TestPush_DroppedEventIsLogged` |
+| After a late event the engine reads that item, one sampling period of the item later. An event of it that is not late, before the read, takes it back. | `TestPush_ReadingAfterLateEvents`, `TestPush_DroppedEventIsVerified` |
+| While such reads are followed by late events again, the next comes no sooner than 2, 4, 8 … sampling periods after the last, at most one minute or one period if that is longer. | `TestPush_ReadingAfterLateEvents`, `TestPush_OrderModel` |
+| A read older than the newest time known is ignored, unless a late event had come when it began and the read is not older than that event: then the item's newest time and floor go back to that of the read. | `TestPush_ReadingAfterLateEvents`, `TestPush_Order`, `TestItem_IgnoredReadKeepsTheLaterLateEvent` |
+| A late event that arrives while a read is under way is left for a later read. | `TestPush_LateEventDuringARead` |
+| The reads of watched items are made like polls, by the poll engine: one that fails is repeated no sooner than the sampling rate allows, one that hangs is read by itself (below). | `TestPush_FailedVerificationIsRepeated`, `TestPush_ItemThatCannotBeRead`, `TestPush_VerificationWithoutASlot` |
+
+What this costs and what a backend owes for it is in
+[limitations](../limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).
 
 ## Slow and hung backends
 
@@ -113,7 +131,7 @@ shorter.
 
 | Limit | Value | Test |
 |---|---|---|
-| Polls at once (`MaxConcurrentPolls`) | 32; up to three times as many while reads are stuck | `TestSlots_BoundTheReadsInTime` |
+| Polls at once, reads of watched items included (`MaxConcurrentPolls`) | 32; up to three times as many while reads are stuck | `TestSlots_BoundTheReadsInTime` |
 | Polls inside the backend, all subscriptions, stuck ones included | 128 × `MaxConcurrentPolls`, at least 4096 | `TestGates_Limits` |
 | Calls inside the backend for one subscription's polls | 24 | `TestGates_Limits` |
 | `Subscribe`'s reads | 1024 | `TestGates_Limits` |
