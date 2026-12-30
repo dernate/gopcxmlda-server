@@ -8,6 +8,10 @@
 # target is fuzzed without a change here. GOMAXPROCS limits the number of
 # fuzzing processes.
 #
+# $FUZZMINIMIZETIME is go test's -fuzzminimizetime (default: 100x). go test's
+# own default lets one input be minimized for up to 60s, which in a run as
+# short as these leaves little of it for fuzzing.
+#
 # A target that fails does not stop the others. The exit status is 1 if one
 # has failed, if a package does not compile, or if no target is found at all.
 # Go writes a new failing input to testdata/fuzz/<Target>/ in the package
@@ -16,6 +20,7 @@
 
 set -u
 duration=${1:-${FUZZTIME:-30s}}
+minimize=${FUZZMINIMIZETIME:-100x}
 [ $# -gt 0 ] && shift
 [ $# -gt 0 ] || set -- ./...
 
@@ -75,7 +80,8 @@ failed=0
 while IFS=$tab read -r name pkg dir; do
 	echo "fuzz: running $name in $pkg for $duration"
 	# -fuzz takes exactly one target.
-	if go test -run '^$' -fuzz "^$name\$" -fuzztime "$duration" "$pkg" >"$tmp/out" 2>&1 </dev/null; then
+	if go test -run '^$' -fuzz "^$name\$" -fuzztime "$duration" \
+		-fuzzminimizetime "$minimize" "$pkg" >"$tmp/out" 2>&1 </dev/null; then
 		result=pass
 	else
 		result=FAIL
