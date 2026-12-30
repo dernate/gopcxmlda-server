@@ -245,9 +245,10 @@ type Config struct {
 	// It needs no relation to the timeouts below: none of them runs while a
 	// poll waits.
 	MaxPolledRefreshWait time.Duration
-	// MaxConcurrentPolls bounds how many reads for polled subscriptions run
-	// at once, across all of them (for the subscription engine). Zero
-	// applies the built-in default (32); it cannot be switched off.
+	// MaxConcurrentPolls bounds how many reads for polled subscriptions, and
+	// of watched items (backend.ChangeNotifier), run at once, across all of
+	// them (for the subscription engine). Zero applies the built-in default
+	// (32); it cannot be switched off.
 	//
 	// While reads run into their timeout, up to three times as many run at
 	// once. So for a device that takes n requests at once, polls stay
@@ -387,9 +388,10 @@ type Config struct {
 	// (for the subscription engine). Zero applies the built-in default
 	// (100); it cannot be switched off.
 	MaxBufferedSamplesPerItem int
-	// PollTimeout bounds each poll-mode backend.Reader.Read call
-	// (for the subscription engine). Zero applies the built-in default
-	// (30s, like RequestTimeout); it cannot be switched off.
+	// PollTimeout bounds each backend.Reader.Read call for a subscription, of
+	// polling or of watched items (for the subscription engine). Zero applies
+	// the built-in default (30s, like RequestTimeout); it cannot be switched
+	// off.
 	PollTimeout time.Duration
 	// MaxBrowseElements bounds how many elements one Browse response may
 	// carry. It is both a clamp on the client's own MaxElementsReturned

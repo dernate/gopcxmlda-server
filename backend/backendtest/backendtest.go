@@ -115,7 +115,9 @@
 //     without a continuation point, which a backend that does not page may
 //     report;
 //   - push: of the clock of the events only that the one that brings a written
-//     value is not older than what Read said before the Write; a second watch
+//     value is not older than what Read said before the Write, which a clock
+//     that is behind by less than the time since the item last changed passes,
+//     and not that Read is never behind events already sent; a second watch
 //     of the same items, and changes the suite does not cause; no change is
 //     looked for if WriteValue is the value the item has, or the item's value
 //     moves by itself or is gone again, as that of a command that resets itself;
@@ -1039,13 +1041,19 @@ func testWatchEvents(t *testing.T, f Fixture) {
 // written against that of the Read made before the Write: with events and Read
 // stamped by one clock, the event is not the older one. The server drops events
 // that are older than what a client already has (backend.ChangeEvent).
+//
+// It does not find every clock that is behind. A Read that stamps a value with
+// the time of its change returns, before the Write, the time of the change
+// before, so that events that lag by less than the time since then pass: for an
+// item that last changed long ago, by almost that much. Nor does it look for a
+// Read that is behind events already sent.
 func checkEventClock(t *testing.T, read, event time.Time) {
 	t.Helper()
 	dated := func(ts time.Time) bool { return ts.UTC().Year() > 1 }
 	if dated(read) && dated(event) && event.Before(read) {
 		t.Errorf("the event with the value written to Fixture.WritableItem has the Timestamp %s, which is %v before that "+
 			"of the Read made before the Write (%s). Read and the events of an item must take their timestamps from the "+
-			"same clock: the server drops events that are older than what a client already has (backend.ChangeEvent).",
+			"same clock, with the same resolution: the server drops events that are older than what a client already has (backend.ChangeEvent).",
 			event.Format(time.RFC3339Nano), read.Sub(event), read.Format(time.RFC3339Nano))
 	}
 }

@@ -527,7 +527,7 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 			// by a clock that is behind that of its Read loses them for as
 			// long as that is so.
 			m.problems.Log(m.clock.Now(), m.log.Warn, "late event", ev.Ref.ItemPath+" "+ev.Ref.ItemName,
-				"subscription: a pushed event was dropped, it is older than a value already handed out for the item",
+				"subscription: a pushed event was dropped, it is older than a value of the item already put into a reply",
 				"handle", s.handle.Short(), "itemPath", ev.Ref.ItemPath, "itemName", ev.Ref.ItemName,
 				"eventTimestamp", ev.Sample.Timestamp, "deliveredTimestamp", a.floor, "behind", a.floor.Sub(ev.Sample.Timestamp))
 		}

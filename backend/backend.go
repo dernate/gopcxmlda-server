@@ -473,6 +473,9 @@ type PropertyReader interface {
 
 // WatchRequest is one item to watch, for ChangeNotifier.WatchItems. The backend
 // may keep or change it.
+//
+// The events about the item take their timestamps from the same clock as Read,
+// and Read is never behind events already sent (see ChangeEvent).
 type WatchRequest struct {
 	Ref ItemRef
 	// RequestedSamplingRate is the rate the client was promised, after
@@ -520,24 +523,35 @@ type WatchRequest struct {
 // without a timestamp counts as being as late as the latest one known of the
 // item, and so does one with an E_ code that is not older than that: the time of
 // a condition makes no other event come too late. An event that is older than a
-// value the server has already handed out for the item, at the Subscribe or in
-// a refresh, comes too late. It is dropped, and the client does not get it.
+// value of the item that the server has already put into a reply, of the
+// Subscribe or of a refresh, comes too late. It is dropped, and the client does
+// not get it, also if that reply never reached it.
 // An event without an E_ code ends an E_ condition of the item whatever its
 // timestamp, also one that is dropped; the client then gets the latest value the
 // server knows.
 //
 // After an event that is older than a value the server knows of its item, the
-// server reads the subscription's items again, a sampling period later, so that
-// what a dropped event was about is not lost for good. It repeats a read that
-// fails, of an item no more often than if it polled it (see ChangeNotifier).
-// Such a read can be older than what the server knows of the item. If it
-// is not older than the last of those events, the server takes its time for
-// that of the item from then on, so that a clock that has been set back does not
-// silence the item: the client can then get a value with an older timestamp than
-// one it already has.
+// server reads that item, a sampling period of the item later, unless an event
+// of it that is not late comes first: that one has brought its present value.
+// So a backend whose events only overtake each other is rarely read. While such
+// reads are followed by late events again, the next one waits 2, 4, 8 ...
+// sampling periods, up to a minute or the sampling period if that is longer. A
+// read that fails is made again, of an item no more often than if it were
+// polled (see ChangeNotifier). Such a read can be older than what the server
+// knows of the item. If it is not older than the last late event that had come
+// when it began, the server takes its time for that of the item from then on, so
+// that a clock that has been set back does not silence the item: the client can
+// then get a value with an older timestamp than one it already has.
 //
-// Read and the events of an item must take their timestamps from the same clock.
-// With events stamped by a clock that is behind that of Read, changes are lost.
+// What a backend owes for all this: Read and the events of an item take their
+// timestamps from the same clock, with the same resolution, and a Read is never
+// behind events already sent, as one from a cache that has not caught up would
+// be. After a late event, such a Read can leave the client with an old value
+// for good. With events stamped by a clock that is behind that of Read, changes
+// are lost, and a client can see an older value again before it gets the
+// present one. An item whose events are further behind than a minute gives the
+// client about one value a minute.
+//
 // The server logs a warning for the first event of an item that it drops and, at
 // most once an hour, how many followed. Only ten items have such lines of their
 // own at a time: all further ones share one, which names the first of them.
@@ -624,9 +638,10 @@ type SamplingRateReviser interface {
 // schedule).
 //
 // The server reads the items itself after WatchItems, and repeats that until
-// each of them has been read or has had an event in order. It reads them again
-// after an event that came late (see ChangeEvent). For these reads an item is
-// treated like a polled one: one that fails is read again at its sampling rate,
+// each of them has been read or has had an event in order. It reads an item
+// again after an event of it that came late, as ChangeEvent says, which also
+// says what Read owes the events. For these reads an item is treated like a
+// polled one: one that fails is read again at its sampling rate,
 // and one that keeps a Read from returning is read by itself, less often the
 // longer that lasts.
 type ChangeNotifier interface {
