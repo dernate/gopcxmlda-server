@@ -296,6 +296,9 @@ type Config struct {
 	// The other limits hold as well, and the tighter one applies.
 	// MaxConcurrentRequests counts requests, those waiting here included, and
 	// MaxConcurrentPolls the reads of polling, those waiting here included.
+	// There is no priority: with a busy device, about MaxConcurrentPolls polls
+	// are ahead of a client's call in the queue. So keep that low, too, 1 for
+	// a device that takes one request at a time.
 	MaxConcurrentBackendCalls int
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
