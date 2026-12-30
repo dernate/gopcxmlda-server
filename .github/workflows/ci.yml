@@ -84,8 +84,10 @@ jobs:
   # the same, so this takes the newer one.
   #
   # Time: 35s for each of the 11 targets there are now is 6.5 minutes of
-  # fuzzing, plus the builds. timeout-minutes leaves room for more targets;
-  # lower FUZZTIME when the total grows past about 8 minutes.
+  # fuzzing; with the builds the script took 9 minutes on 4 cores with an
+  # empty build cache (measured locally, on a busy machine). timeout-minutes
+  # leaves room for more targets; lower FUZZTIME when the fuzzing grows past
+  # about 8 minutes.
   #
   # The corpus that fuzzing generates is deliberately not cached between runs
   # (cache: false below): every run starts from the committed seeds, so a
