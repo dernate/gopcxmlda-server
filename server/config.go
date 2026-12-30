@@ -284,10 +284,12 @@ type Config struct {
 	// counts against the time the call has, and one that gets no slot in that
 	// time ends as if the backend had not answered in it, E_TIMEDOUT for the
 	// most; the method is not called for it. The log says so, of a poll that
-	// keeps failing once; not necessarily where it was the client that ended
-	// the wait, by its RequestDeadline or by hanging up, nor for the server
-	// state at the end of a long poll, which then is that of its receipt. The
-	// times a call can run out of, and what is lost then:
+	// keeps failing once, and of the reads of watched items, which are tried
+	// again, in a warning that is summed up while it repeats; not necessarily
+	// where it was the client that ended the wait, by its RequestDeadline or
+	// by hanging up, nor for the server state at the end of a long poll, which
+	// then is that of its receipt. The times a call can run out of, and what
+	// is lost then:
 	//
 	//   - BackendTimeout, for every call a request makes: the request fails, or,
 	//     for the values read back after a Write, is answered without them. A
@@ -298,7 +300,9 @@ type Config struct {
 	//     nothing is left for the calls after the one that ran into it.
 	//   - PollTimeout, or BackendTimeout if that is less, for polls and
 	//     WatchItems: the items of a poll report E_TIMEDOUT until a later one
-	//     gets through, without being taken for items that hang.
+	//     gets through, without being taken for items that hang. The reads of
+	//     watched items (backend.ChangeNotifier) are polls here, save that
+	//     their items keep what the watch has said of them.
 	//   - 2 seconds, or a quarter of the time the request has left if that is
 	//     less, for the engineering unit ranges a Deadband needs, so that a
 	//     Subscribe is not held up by something it can do without: the
@@ -316,7 +320,8 @@ type Config struct {
 	//
 	// The other limits hold as well, and the tighter one applies.
 	// MaxConcurrentRequests counts requests, those waiting here included, and
-	// MaxConcurrentPolls the reads of polling, those waiting here included.
+	// MaxConcurrentPolls the reads of polling and of watched items, those
+	// waiting here included.
 	//
 	// With a small bound, one slow call delays every other, and there is no
 	// priority: a client's call waits behind about MaxConcurrentPolls polls,
