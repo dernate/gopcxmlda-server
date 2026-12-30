@@ -264,3 +264,14 @@ func TestPush_Order(t *testing.T) {
 		})
 	}
 }
+
+// TestPush_TimesHaveNoMonotonicReading: a sample's time orders it as the client
+// sees it. Two times with a monotonic reading, as time.Now gives them, would be
+// compared by that, and after a step of the wall clock the visible ones could go
+// back.
+func TestPush_TimesHaveNoMonotonicReading(t *testing.T) {
+	now := time.Now()
+	if got := timeOf(backend.ItemSample{Timestamp: now}, time.Time{}); got != now.Round(0) {
+		t.Errorf("got %v, want %v", got, now.Round(0))
+	}
+}
