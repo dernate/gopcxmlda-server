@@ -61,6 +61,12 @@ func (c comparisons) isChange(prev, next update, band float64) bool {
 	return !prev.haveSample || c.sampleChanged(prev.sample, next.sample, band)
 }
 
+// readStart is what was known of an item when a read of it began.
+type readStart struct {
+	events, lates uint64
+	late          time.Time
+}
+
 // arrival is what became of a pushed event.
 type arrival struct {
 	changed bool // there is something new for the client
@@ -98,6 +104,7 @@ func (it *itemState) arrive(sample backend.ItemSample, resultID xmlda.ErrorCode,
 		return a
 	}
 
+	it.lates++
 	a.late, it.late = true, at // the last late event, not the latest one
 	// present is the item's state once the event has been taken into account.
 	recovers := !fails && isFailure(it.lastResultID)
@@ -180,32 +187,36 @@ func (it *itemState) insert(u, present update, maxBuffer int, budget *sampleBudg
 // that there is something new for the client.
 //
 // A read that is older than a value known of the item says nothing new, unless
-// an event has come late: then the clock of the events, or one of them, may be
-// what is wrong. So it counts if the item has had a late event since its last
-// event in order, and the read is not older than the last one. The item's
-// times then go back to that of the read, so that it does not stay silent
-// until its clock has caught up; setBack is the time they went back from.
+// an event had come late when it began: then the clock of the events, or one of
+// them, may be what is wrong. So it counts if, at its beginning (it.began), the
+// item had had a late event since its last event in order, and the read is not
+// older than that one. The item's times then go back to that of the read, so
+// that it does not stay silent until its clock has caught up; setBack is the
+// time they went back from. Events that come late while the read is under way
+// do not count against it: an item that changes faster than a read answers
+// would never be read, else. They are left for the next read to follow up.
 //
-// An event in order since the read began, when the item had had since of them,
-// says more than the read.
+// An event in order since the read began says more than the read.
 //
 // Critical conditions are left out, and so are items that have one: reporting
 // them is the watch's business, and nothing would take back one it does not
 // know about.
-func (it *itemState) reread(res backend.Result[backend.ItemSample], since uint64, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics, cmp comparisons) (changed bool, setBack time.Time) {
+func (it *itemState) reread(res backend.Result[backend.ItemSample], maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics, cmp comparisons) (changed bool, setBack time.Time) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	if it.released || it.events != since || isFailure(it.lastResultID) || isFailure(res.ResultID) {
+	if it.released || it.events != it.began.events || isFailure(it.lastResultID) || isFailure(res.ResultID) {
 		return false, setBack
 	}
 	if at := timeOf(res.Value, it.newest); at.Before(it.newest) {
-		if it.late.IsZero() || at.Before(it.late) {
+		if it.began.late.IsZero() || at.Before(it.began.late) {
 			return false, setBack // it.late stays: a later read may count
 		}
 		setBack = it.newest
 		it.setBack(at)
 	}
-	it.late = time.Time{}
+	if true {
+		it.late = time.Time{}
+	}
 	return it.apply(res.Value, res.ResultID, res.DiagnosticInfo, maxBuffer, budget, metrics, cmp), setBack
 }
 

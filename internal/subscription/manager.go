@@ -381,9 +381,12 @@ type itemState struct {
 	// item, see order.go. base is the state before the first entry of buffer,
 	// if that is not empty.
 	newest, floor, late time.Time
-	// events counts the pushed events that were not late.
-	events uint64
-	base   update
+	// events counts the pushed events that were not late, lates those that
+	// were. began is what they and late were when the latest read of a watched
+	// item began.
+	events, lates uint64
+	began         readStart
+	base          update
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.
@@ -425,12 +428,10 @@ type itemState struct {
 	// For the reads of a watched item (push.go). wanted says that it is to be
 	// read, unread that it has neither been read since the watch began nor had
 	// an event in order, failed that its latest read failed. asked counts the
-	// requests for a read, askedBefore is its value and eventsBefore that of
-	// events when the latest read began, and notBefore is when a polled item
-	// would be read after that one.
+	// requests for a read, askedBefore is its value when the latest read
+	// began, and notBefore is when a polled item would be read after that one.
 	wanted, unread, failed bool
 	asked, askedBefore     uint32
-	eventsBefore           uint64
 	notBefore              time.Time
 }
 

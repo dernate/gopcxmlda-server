@@ -297,7 +297,7 @@ func (it *itemState) begin() {
 	it.askedBefore = it.asked
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	it.eventsBefore, it.notBefore = it.events, it.nextDue
+	it.began, it.notBefore = readStart{events: it.events, lates: it.lates, late: it.late}, it.nextDue
 }
 
 // askRead asks for items to be read at due, those that have failed no sooner
@@ -371,10 +371,7 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 			}
 			continue
 		}
-		s.mu.Lock()
-		since := it.eventsBefore
-		s.mu.Unlock()
-		new, setBack := it.reread(results[i], since, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp)
+		new, setBack := it.reread(results[i], m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp)
 		changed = changed || new
 		s.mu.Lock()
 		it.failed, it.unread, it.wanted = false, false, it.asked != it.askedBefore
