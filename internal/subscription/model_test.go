@@ -261,6 +261,14 @@ func runRefreshModel(t *testing.T, seed int64, push bool, steps int, stats map[s
 					used += int64(len(it.buffer))
 					buffering++
 				}
+				for i, u := range it.buffer {
+					if u.at.After(it.newest) || i > 0 && u.at.Before(it.buffer[i-1].at) {
+						fail("item %s: entries out of order, or newer than the item's newest time: %+v", it.ref.ItemName, it.buffer)
+					}
+				}
+				if it.floor.After(it.newest) || it.enableBuffering && len(it.buffer) > 0 && it.base.at.After(it.buffer[0].at) {
+					fail("item %s: floor %v, newest %v, base %v, buffer %+v", it.ref.ItemName, it.floor, it.newest, it.base.at, it.buffer)
+				}
 				if len(it.buffer) > cfg.MaxBufferedSamplesPerItem {
 					fail("%d entries buffered for one item", len(it.buffer))
 				}

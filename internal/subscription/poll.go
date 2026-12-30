@@ -524,6 +524,13 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		return false
 	}
 
+	// The state before the first pending entry, if this becomes it.
+	var before update
+	if it.enableBuffering && len(it.buffer) == 0 {
+		before = it.current()
+		before.sample = it.last
+	}
+
 	var changed bool
 	var u update
 	switch {
@@ -566,6 +573,9 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		}
 		it.haveLast = true
 		it.cached = sample
+		if at := timeOf(sample, it.newest); at.After(it.newest) {
+			it.newest = at
+		}
 		u = update{sample: sample, haveSample: true, resultID: resultID, diagnosticInfo: diagnosticInfo}
 	}
 	it.lastResultID = resultID
@@ -573,7 +583,11 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	if !changed {
 		return false
 	}
+	u.at = it.newest
 	if it.enableBuffering {
+		if len(it.buffer) == 0 {
+			it.base = before
+		}
 		it.store(append(it.buffer, u), maxBuffer, budget, metrics)
 	} else {
 		it.buffer = []update{u} // only the latest value; outside the budget
@@ -609,6 +623,9 @@ func (it *itemState) store(next []update, maxBuffer int, budget *sampleBudget, m
 				metrics.IncDroppedSamples(dropped)
 			}
 		}
+		if len(next) > 1 {
+			it.base = next[len(next)-2]
+		}
 		it.buffer = []update{next[len(next)-1]}
 		return
 	}
@@ -616,6 +633,7 @@ func (it *itemState) store(next []update, maxBuffer int, budget *sampleBudget, m
 	if over := len(it.buffer) - maxBuffer; over > 0 {
 		// Oldest purged first; the Latest Changed Value (the most recent
 		// entry) is always retained (REQ-SUBSCRIPTION-007).
+		it.base = it.buffer[over-1]
 		it.buffer = it.buffer[over:]
 		budget.release(int64(over))
 		it.overflowed = true
@@ -654,6 +672,7 @@ func (it *itemState) oweFirst(first update, since uint64, maxBuffer int, budget 
 	case len(it.buffer) < maxBuffer && budget.acquire():
 		it.buffer = append([]update{first}, it.buffer...)
 	default: // the oldest goes first
+		it.base = first
 		it.overflowed = true
 		if metrics != nil {
 			metrics.IncDroppedSamples(1)

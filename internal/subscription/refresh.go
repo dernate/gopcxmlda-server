@@ -321,6 +321,8 @@ type sendingItem struct {
 	it         *itemState
 	updates    []update
 	overflowed bool
+	// base is that of the item if updates is not empty (itemState.base).
+	base update
 	// current is set for a ReturnAllItems refresh, which reports the item's
 	// present value whether or not that counts as a change.
 	current *backend.ItemSample
@@ -367,6 +369,9 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 				m.budget.release(int64(sent))
 			}
 			// What is left is put back like after a loss.
+			if sent > 0 {
+				si.base = si.updates[sent-1]
+			}
 			si.updates, si.overflowed, delivered = si.updates[sent:], si.lost() && si.lostLater(), false
 		}
 	}
@@ -394,6 +399,9 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 		}
 	default:
 		it.overflowed = it.overflowed || si.overflowed
+		if len(si.updates) > 0 {
+			it.base = si.base
+		}
 		all := append(si.updates[:len(si.updates):len(si.updates)], it.buffer...)
 		over := len(all) - m.cfg.MaxBufferedSamplesPerItem
 		if over <= 0 && len(si.updates) > 0 && len(it.buffer) > 0 && m.budget.exceeded() {
@@ -403,6 +411,7 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 			over = 1
 		}
 		if over > 0 {
+			it.base = all[over-1]
 			all = all[over:]
 			m.budget.release(int64(over))
 			it.overflowed = true
@@ -623,7 +632,7 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 		overflow := false
 		for _, it := range items {
 			it.mu.Lock()
-			si := sendingItem{it: it, updates: it.buffer, overflowed: it.overflowed}
+			si := sendingItem{it: it, updates: it.buffer, overflowed: it.overflowed, base: it.base}
 			updates := it.buffer
 			if returnAllItems {
 				updates = it.withCurrent(pushed, m.clock.Now(), compared)
@@ -667,6 +676,13 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 				entries++
 			}
 			it.buffer = nil
+			// What has been taken for a reply has been handed out.
+			switch {
+			case returnAllItems:
+				it.floor = it.newest
+			case len(updates) > 0 && updates[len(updates)-1].at.After(it.floor):
+				it.floor = updates[len(updates)-1].at
+			}
 			if it.overflowed {
 				overflow = true
 				it.overflowed = false
@@ -701,15 +717,14 @@ func (m *Manager) snapshotResult(subs []*subState, invalid []Handle, returnAllIt
 //     not repeated; it is followed by the current one only where the two
 //     differ, which is when a deadband suppressed the latest movement.
 func (it *itemState) withCurrent(pushed bool, now time.Time, compared comparisons) []update {
-	current := update{resultID: it.lastResultID, diagnosticInfo: it.lastDiagnosticInfo}
 	// An item currently in an abnormal condition reports that condition,
 	// not its stale last value dressed up as current. isFailure, not
 	// "non-zero": an S_ code accompanies a usable value (§2.6).
+	current := it.current()
 	if !isFailure(it.lastResultID) {
 		if !it.haveLast {
 			return it.buffer
 		}
-		current.haveSample, current.sample = true, it.cached
 		if pushed && len(it.buffer) == 0 {
 			current.sample.Timestamp = now
 		}

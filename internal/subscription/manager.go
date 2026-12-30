@@ -338,6 +338,10 @@ type update struct {
 	// outcome, kept so RequestOptions.ReturnDiagnosticInfo can be honored
 	// on SubscriptionPolledRefresh exactly as it is on Read and Write.
 	diagnosticInfo string
+	// at is what the pending changes of an item are ordered by: the newest
+	// time known of the item when the entry was recorded (itemState.newest),
+	// or, for a late event, its own timestamp.
+	at time.Time
 }
 
 // itemState is one subscribed item's mutable state, private to the
@@ -376,6 +380,12 @@ type itemState struct {
 	// readFloor is set in push mode after a Read: the timestamp it returned,
 	// until the backend's events have caught up with that (admitEvent).
 	readFloor time.Time
+	// newest is the latest timestamp of a value of the item known from
+	// Subscribe, a read or an event; floor, the latest one handed out to the
+	// client. base is the state before the first entry of buffer, if that is
+	// not empty. See order.go.
+	newest, floor time.Time
+	base          update
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.
