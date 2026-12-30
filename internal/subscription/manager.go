@@ -138,12 +138,16 @@ type sampleBudget struct {
 }
 
 // acquire takes one slot, reporting false if the budget is exhausted.
-func (b *sampleBudget) acquire() bool {
+func (b *sampleBudget) acquire() bool { return b.take(1) }
+
+// take takes n slots, or none and reports false if the budget has no room for
+// all of them.
+func (b *sampleBudget) take(n int64) bool {
 	if b == nil || b.max <= 0 {
 		return true
 	}
-	if b.n.Add(1) > b.max {
-		b.n.Add(-1)
+	if b.n.Add(n) > b.max {
+		b.n.Add(-n)
 		return false
 	}
 	return true

@@ -573,22 +573,21 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 	if !changed {
 		return false
 	}
-	switch {
-	case !it.enableBuffering:
+	if it.enableBuffering {
+		it.store(append(it.buffer, u), maxBuffer, budget, metrics)
+	} else {
 		it.buffer = []update{u} // only the latest value; outside the budget
-	case budget.acquire():
-		it.buffer = append(it.buffer, u)
-		if over := len(it.buffer) - maxBuffer; over > 0 {
-			// Oldest purged first; the Latest Changed Value (the most
-			// recent entry) is always retained (REQ-SUBSCRIPTION-007).
-			it.buffer = it.buffer[over:]
-			budget.release(int64(over))
-			it.overflowed = true
-			if metrics != nil {
-				metrics.IncDroppedSamples(over)
-			}
-		}
-	default:
+	}
+	return true
+}
+
+// store makes next, which is not empty, the pending changes of it, an item
+// with EnableBuffering, within the buffer limits. next is in the order of
+// delivery and may share its array with it.buffer. it.mu must be held.
+func (it *itemState) store(next []update, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics) {
+	if growth := int64(len(next) - len(it.buffer)); growth <= 0 {
+		budget.release(-growth)
+	} else if !budget.take(growth) {
 		// The server-wide buffered-sample budget is exhausted
 		// (Config.MaxTotalBufferedSamples). Collapse to the Latest Changed
 		// Value — the one entry REQ-SUBSCRIPTION-007 retains regardless of
@@ -602,7 +601,7 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 		case n == 0:
 			budget.add(1)
 		}
-		if dropped := len(it.buffer); dropped > 0 {
+		if dropped := len(next) - 1; dropped > 0 {
 			// Only then is anything lost: an item whose buffer was empty
 			// still delivers its one change.
 			it.overflowed = true
@@ -610,9 +609,20 @@ func (it *itemState) apply(sample backend.ItemSample, resultID xmlda.ErrorCode, 
 				metrics.IncDroppedSamples(dropped)
 			}
 		}
-		it.buffer = []update{u}
+		it.buffer = []update{next[len(next)-1]}
+		return
 	}
-	return true
+	it.buffer = next
+	if over := len(it.buffer) - maxBuffer; over > 0 {
+		// Oldest purged first; the Latest Changed Value (the most recent
+		// entry) is always retained (REQ-SUBSCRIPTION-007).
+		it.buffer = it.buffer[over:]
+		budget.release(int64(over))
+		it.overflowed = true
+		if metrics != nil {
+			metrics.IncDroppedSamples(over)
+		}
+	}
 }
 
 // owe records the item's present value as a change, whatever it is. since is
