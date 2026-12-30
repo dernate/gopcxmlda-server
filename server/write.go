@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/internal/wire"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -21,6 +22,9 @@ import (
 const (
 	writeOutcomeUnknown = "The items may or may not have been written; read them to find out."
 	writeNotStarted     = "The items were not written."
+	// writeNotReached is for a Write that was not called for want of a slot of
+	// Config.MaxConcurrentBackendCalls.
+	writeNotReached = "The items were not written: the server could not reach the device in time."
 )
 
 func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *wire.Document, oc opContext) {
@@ -35,7 +39,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Write", "deadline_exceeded")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		writeFault(w, soapVersion(doc), timedOutBeforeCall("Write"))
 		return
 	}
 	// The schema permits an empty list only for the sake of code
@@ -188,8 +192,9 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 		// too long to complete" (§3.1.9), which is the code p.34 prescribes
 		// and leaves open what became of the write. Two cases differ in
 		// that, and the texts tell them apart. If the deadline passed
-		// before the backend was called, nothing was written. If it passed
-		// during the call, the device may have been written to, now or even
+		// before the backend was called, nothing was written, and nor was
+		// anything if the call got no slot in time, whatever ended the
+		// wait. If it passed during the call, the device may have been written to, now or even
 		// after this reply, because a call cannot be taken back; the client
 		// has to read the item to find out. The same is unknown if one of
 		// the server's own timeouts ended the call, or the backend gave up
@@ -204,12 +209,21 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 			}
 		default:
 			backendResults, err := h.writeRecovered(ctx, writeItems)
+			notMade := errors.Is(err, backendslots.ErrNotEntered)
 			timedOut := err != nil && (requestDeadlineExpired(ctx) || backend.ErrorCodeFor(err) == xmlda.ErrTimedOut)
-			if timedOut {
+			switch {
+			case notMade && timedOut:
+				h.log.Warn("time ran out before writing; the items were not written",
+					"operation", "Write", "items", len(writeItems), "error", err.Error())
+			case timedOut:
 				h.log.Warn("time ran out while writing; whether the items were written is unknown",
 					"operation", "Write", "items", len(writeItems), "error", err.Error())
 			}
-			if err != nil && requestDeadlineExpired(ctx) {
+			if notMade && requestDeadlineExpired(ctx) {
+				reply.hintCode, reply.hint = xmlda.ErrTimedOut, writeNotReached
+				backendResults = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: xmlda.ErrTimedOut,
+					DiagnosticInfo: "the RequestDeadline passed before the server could reach the device; the item was not written"}}, len(writeItems))
+			} else if err != nil && requestDeadlineExpired(ctx) {
 				reply.hintCode, reply.hint = xmlda.ErrTimedOut, writeOutcomeUnknown
 				backendResults = slices.Repeat([]backend.Result[backend.WriteOutcome]{{ResultID: xmlda.ErrTimedOut,
 					DiagnosticInfo: "the RequestDeadline passed while the item was being written; it may or may not have been written"}}, len(writeItems))
@@ -217,6 +231,8 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 				h.noteBackendFailure("Write", err)
 				f := h.backendErrorFault("Write", err)
 				switch {
+				case notMade:
+					f.Text = writeNotReached
 				case timedOut:
 					f.Text = "The write did not complete within the allowed time. " + writeOutcomeUnknown
 				case errors.Is(err, errBackendPanicked):
@@ -518,4 +534,30 @@ func (r writeReply) keepRoomForResults(w http.ResponseWriter, version soap.Versi
 	needed := out.buf.capacity()
 	out.buf.discard()
 	return mem.keep(needed)
+}
+
+// timedOutBeforeCall is the fault of a request whose time ran out before the
+// backend was called for its operation. Of a Write it says that nothing was
+// written, which a client cannot otherwise know from E_TIMEDOUT.
+func timedOutBeforeCall(opName string) *soap.Fault {
+	f := fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut))
+	if opName == "Write" {
+		f.Text += " " + writeNotStarted
+	}
+	return f
+}
+
+// writeFailedBeforeCall is backendFailed for a Write that failed before
+// Writer.Write was called, as when the state of the server could not be had.
+// Whatever the failure, the items were not written, and the reply says so.
+func (h *Handler) writeFailedBeforeCall(w http.ResponseWriter, version soap.Version, err error) {
+	h.noteBackendFailure("Write", err)
+	h.noteCode(backend.ErrorCodeFor(err))
+	f := h.backendErrorFault("Write", err)
+	if errors.Is(err, backendslots.ErrNotEntered) {
+		f.Text = writeNotReached
+	} else {
+		f.Text += " " + writeNotStarted
+	}
+	writeFault(w, version, f)
 }

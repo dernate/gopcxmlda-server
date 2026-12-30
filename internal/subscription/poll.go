@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/internal/quality"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/telemetry"
@@ -433,7 +434,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) {
 	switch {
 	case hung != nil:
 		s.testHung(items, hung, now)
-	case errors.Is(err, errCallRefused):
+	case errors.Is(err, errCallRefused), errors.Is(err, backendslots.ErrNotEntered):
 		// Nothing was learned about the items. Whether the limit across all
 		// subscriptions has room again is cheap to ask.
 		s.suspects.notBefore = now.Add(m.cfg.callTimeout())

@@ -24,6 +24,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/internal/subscription"
@@ -64,10 +65,14 @@ type Handler struct {
 	// itself timed out and freed its MaxConcurrentRequests slot, so the
 	// leak scaled with the request RATE and nothing bounded it. A channel
 	// send composes with ctx.Done() in one select and costs no goroutine.
-	statusLock  chan struct{}
-	statusVal   backend.ServerStatus
-	statusFresh time.Time
-	statusOK    bool
+	statusLock chan struct{}
+	// statusTicket is that of the fetch for the cache in flight, so that
+	// requests that give it up can tell whether the backend was called; nil
+	// without Config.MaxConcurrentBackendCalls.
+	statusTicket atomic.Pointer[backendslots.Ticket]
+	statusVal    backend.ServerStatus
+	statusFresh  time.Time
+	statusOK     bool
 	// lastCheck is the outcome of the last completed status fetch, failed
 	// ones included; nil before the first. Apart from the cache, so that
 	// Stats can read it while a fetch holds the lock.
@@ -108,6 +113,10 @@ type Handler struct {
 	// otherwise the load balancer keeps sending requests until the last
 	// moment. See Stats/HealthHandler.
 	shuttingDown atomic.Bool
+
+	// calls is the bound of Config.MaxConcurrentBackendCalls, shared with subs;
+	// nil when there is none.
+	calls *backendslots.Limiter
 
 	// reqSem bounds in-flight requests (Config.MaxConcurrentRequests);
 	// nil when the limit is disabled.
@@ -301,7 +310,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 	select {
 	case h.statusLock <- struct{}{}:
 	case <-ctx.Done():
-		return backend.ServerStatus{}, ctx.Err()
+		return backend.ServerStatus{}, h.statusGivenUp(ctx)
 	}
 	now := h.clk.Now()
 	if h.statusOK && now.Sub(h.statusFresh) < h.cfg.StatusCacheTTL {
@@ -350,7 +359,10 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		// context is cancelled when it ends, answered or given up.
 		fetchCtx, endFetch := context.WithCancel(context.WithoutCancel(ctx))
 		defer endFetch()
-		f.st, f.err = observeBackend(fetchCtx, h, "GetStatus", h.cfg.BackendTimeout,
+		ticket := h.calls.Ticket()
+		h.statusTicket.Store(ticket)
+		defer h.statusTicket.Store(nil)
+		f.st, f.err = observeTicket(fetchCtx, h, "GetStatus", h.cfg.BackendTimeout, ticket,
 			func(ctx context.Context) (backend.ServerStatus, error) {
 				return h.backend.Status.GetStatus(ctx)
 			})
@@ -367,8 +379,17 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		}
 		return f.st, nil
 	case <-ctx.Done():
-		return backend.ServerStatus{}, ctx.Err()
+		return backend.ServerStatus{}, h.statusGivenUp(ctx)
 	}
+}
+
+// statusGivenUp is the error of a request that stops waiting for the fetch of
+// the state.
+func (h *Handler) statusGivenUp(ctx context.Context) error {
+	if t := h.statusTicket.Load(); t.Waiting() {
+		return t.NotEntered(ctx.Err())
+	}
+	return ctx.Err()
 }
 
 // statusFetch is the outcome of one GetStatus call.
@@ -480,7 +501,10 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		pollSem = make(chan struct{}, cfg.MaxConcurrentPolledRefresh)
 	}
 
-	subs := subscription.NewManager(deps.Backend, clk, log, metrics, cfg.subscriptionConfig())
+	calls := backendslots.New(cfg.MaxConcurrentBackendCalls)
+	subsCfg := cfg.subscriptionConfig()
+	subsCfg.Calls = calls // one bound for both
+	subs := subscription.NewManager(deps.Backend, clk, log, metrics, subsCfg)
 
 	h := &Handler{
 		cfg:        cfg,
@@ -491,6 +515,7 @@ func New(deps Deps, cfg Config) (*Handler, error) {
 		log:        log,
 		metrics:    metrics,
 		subs:       subs,
+		calls:      calls,
 		cpKey:      cpKey,
 		reqSem:     reqSem,
 		pollSem:    pollSem,
@@ -524,6 +549,7 @@ func (h *Handler) wait(ctx context.Context) error {
 func (h *Handler) BeginShutdown() {
 	h.shuttingDown.Store(true)
 	h.subs.BeginShutdown()
+	h.calls.Close() // nobody waits for the backend from here on
 	h.problems.Flush(h.clk.Now())
 }
 
@@ -855,7 +881,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	opts := optionsBeforeDecoding(opName, doc)
 	if deadlinePassed(opts, rcvTime) {
 		h.metrics.IncRequestError(opName, "deadline_exceeded")
-		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		writeFault(w, version, timedOutBeforeCall(opName))
 		return
 	}
 	if opName == "SubscriptionPolledRefresh" {
@@ -867,7 +893,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errRequestDeadline) {
 		h.log.Debug("RequestDeadline passed while the server state was fetched", "operation", opName)
 		h.metrics.IncRequestError(opName, "deadline_exceeded")
-		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		writeFault(w, version, timedOutBeforeCall(opName))
+		return
+	}
+	if err != nil && opName == "Write" {
+		h.writeFailedBeforeCall(w, version, err)
 		return
 	}
 	if err != nil {

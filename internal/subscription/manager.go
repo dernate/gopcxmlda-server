@@ -16,6 +16,7 @@ import (
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/internal/repeated"
 	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
@@ -99,6 +100,10 @@ type Config struct {
 	// Create's context, or by PollTimeout if that has no deadline.
 	// server.Config.BackendTimeout is forwarded here.
 	BackendTimeout time.Duration
+	// Calls bounds the calls inside the backend
+	// (server.Config.MaxConcurrentBackendCalls); nil for no bound. Every call
+	// of a backend method takes a ticket of it.
+	Calls *backendslots.Limiter
 	// MaxTotalSubscribedItems caps the number of subscribed items across
 	// all subscriptions at once; <= 0 means unlimited. It exists because
 	// the per-axis limits multiply: MaxConcurrentSubscriptions and the
@@ -232,6 +237,8 @@ type Manager struct {
 	cfg     Config
 	clock   clock.Clock
 	backend backend.Backend
+	// calls is Config.Calls.
+	calls   *backendslots.Limiter
 	log     telemetry.Logger
 	metrics telemetry.Metrics
 
@@ -287,6 +294,7 @@ func NewManager(be backend.Backend, clk clock.Clock, log telemetry.Logger, metri
 		backend:    be,
 		log:        log,
 		metrics:    metrics,
+		calls:      cfg.Calls,
 		rootCtx:    ctx,
 		rootCancel: cancel,
 		pollSem:    make(chan struct{}, cfg.MaxConcurrentPolls),

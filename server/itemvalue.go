@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/internal/quality"
 	"github.com/dernate/gopcxmlda-server/internal/valuecheck"
 	"github.com/dernate/gopcxmlda-server/internal/wire"
@@ -277,10 +278,19 @@ func msToDuration(ms int32) time.Duration {
 // asked when a client complains, so wiring it is worth more than deleting
 // it.
 //
+// The call takes a slot of Config.MaxConcurrentBackendCalls first, and waiting
+// for it counts against timeout and ctx. The latency observed includes that.
+//
 // call is to hand the backend the context it is given, which is cancelled when
 // the call is given up: a backend that honours its context then leaves nothing
 // behind. That of an answered call ends with ctx.
 func observeBackend[T any](ctx context.Context, h *Handler, operation string, timeout time.Duration, call func(context.Context) (T, error)) (T, error) {
+	return observeTicket(ctx, h, operation, timeout, h.calls.Ticket(), call)
+}
+
+// observeTicket is observeBackend for a caller that holds on to the ticket.
+func observeTicket[T any](ctx context.Context, h *Handler, operation string, timeout time.Duration, ticket *backendslots.Ticket,
+	call func(context.Context) (T, error)) (T, error) {
 	start := h.clk.Now()
 	callCtx, cancel := callContext(ctx)
 	var returned atomic.Bool
@@ -294,7 +304,7 @@ func observeBackend[T any](ctx context.Context, h *Handler, operation string, ti
 			cancel()
 		}
 	}()
-	v, err := callBounded(ctx, timeout, func() (T, error) {
+	v, err := callBounded(ctx, timeout, ticket, func() (T, error) {
 		v, err := call(callCtx)
 		returned.Store(true)
 		return v, err
@@ -337,10 +347,14 @@ var errGoexit = errors.New("the backend ended the goroutine it was called on (ru
 // is no caller left to raise the panic at; latePanic is called instead, on
 // that goroutine.
 //
+// call is made once ticket has a slot, which it keeps until it has returned,
+// given up or not. It is not made if ticket gets none before the caller gives
+// up.
+//
 // A call that ends its goroutine (runtime.Goexit, which testing.T.Fatal uses)
 // has not answered either. It is treated as a panic: there are no results, and
 // the zero values must not pass for some.
-func callBounded[T any](ctx context.Context, timeout time.Duration, call func() (T, error), latePanic func(backendPanic)) (T, error) {
+func callBounded[T any](ctx context.Context, timeout time.Duration, ticket *backendslots.Ticket, call func() (T, error), latePanic func(backendPanic)) (T, error) {
 	type result struct {
 		v        T
 		err      error
@@ -368,7 +382,10 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, call func() 
 				latePanic(*r.panicked)
 			}
 		}()
-		r.v, r.err = call()
+		if r.err = ticket.Enter(ctx); r.err == nil {
+			defer ticket.Release() // first of all, however call ends
+			r.v, r.err = call()
+		}
 		returned = true
 	}()
 
@@ -379,7 +396,7 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, call func() 
 		defer timer.Stop()
 		ctxDone, expired = ctx.Done(), timer.C
 	}
-	var gaveUp error
+	var gaveUp, cause error
 	select {
 	case r := <-done:
 		if r.panicked != nil {
@@ -387,9 +404,15 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, call func() 
 		}
 		return r.v, r.err
 	case <-ctxDone:
-		gaveUp = ctx.Err()
+		gaveUp, cause = ctx.Err(), ctx.Err()
 	case <-expired:
-		gaveUp = fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout)
+		gaveUp, cause = fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout), context.DeadlineExceeded
+	}
+	// A call still waiting for its slot is not to be made, and the backend is
+	// not the one to blame for it. One that got its slot just before the time
+	// was up counts as the backend's, although the backend had little of it.
+	if ticket.Abandon() {
+		gaveUp = ticket.NotEntered(cause)
 	}
 	if !settled.CompareAndSwap(false, true) {
 		// The call returned at the last moment. A panic would go unnoticed

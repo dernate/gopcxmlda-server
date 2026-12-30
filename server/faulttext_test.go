@@ -31,9 +31,10 @@ func TestFaultText_IsLocalized(t *testing.T) {
 		code   string // of the fault
 		detail string // follows the text of the code
 	}{
-		"empty list":             {body: opElement("Read", "", options("")), code: "E_FAIL", detail: "at least one item is required"},
-		"deadline (Read)":        {body: opElement("Read", "", options(past)+item), code: "E_TIMEDOUT"},
-		"deadline (Write)":       {body: opElement("Write", "", options(past)+item), code: "E_TIMEDOUT"},
+		"empty list":      {body: opElement("Read", "", options("")), code: "E_FAIL", detail: "at least one item is required"},
+		"deadline (Read)": {body: opElement("Read", "", options(past)+item), code: "E_TIMEDOUT"},
+		"deadline (Write)": {body: opElement("Write", "", options(past)+item), code: "E_TIMEDOUT",
+			detail: "The operation did not complete within the allowed time. The items were not written."},
 		"deadline (Subscribe)":   {body: opElement("Subscribe", "", options(past)+item), code: "E_TIMEDOUT"},
 		"too many items":         {body: opElement("Write", "", options("")+`<ItemList>`+strings.Repeat(writeItem("A", intValue), 6)+`</ItemList>`), code: "E_OUTOFMEMORY", detail: "too many <Items> in one Write request (maximum 5)"},
 		"over-long string":       {body: opElement("Read", `ItemPath="`+long+`"`, options("")+item), code: "E_OUTOFMEMORY", detail: "ItemPath is longer than the 100 bytes this server is configured to accept"},
