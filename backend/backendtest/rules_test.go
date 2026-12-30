@@ -180,6 +180,9 @@ func (b *flawed) Write(ctx context.Context, items []backend.WriteRequestItem) ([
 			continue
 		}
 		ev := backend.ChangeEvent{Ref: it.Ref, Sample: b.sample()}
+		if b.flaw == "stamps events by a clock that is behind" {
+			ev.Sample.Timestamp = ev.Sample.Timestamp.Add(-time.Minute)
+		}
 		if b.flaw == "sends no value with a good quality" {
 			ev.Sample.Value = xmlda.NewNil(b.value.TypeName())
 		}
@@ -350,6 +353,7 @@ func TestSuite_CatchesEachBrokenRule(t *testing.T) {
 		"drops the timestamp written",
 		"refuses quality and timestamp but writes the value",
 		"never sends a change",
+		"stamps events by a clock that is behind",
 		"a property value with an E_ code",
 		"a property value that cannot be encoded",
 		"ignores MaxElementsReturned",
