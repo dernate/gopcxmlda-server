@@ -415,7 +415,7 @@ func callBackend[T any](ctx context.Context, c *pendingCall, operation string, c
 		if ticket.Abandon() {
 			// The goroutine finishes c by itself; there is no call to leave behind.
 			var zero T
-			return zero, backendslots.NotEntered(ctx.Err())
+			return zero, ticket.NotEntered(ctx.Err())
 		}
 		if c.giveUp() {
 			var zero T

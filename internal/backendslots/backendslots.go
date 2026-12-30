@@ -13,22 +13,39 @@ package backendslots
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
+	"time"
 )
 
 // ErrNotEntered is what errors.Is finds in the error of a call that was not
-// made because it got no slot. The error also is why it got none: the error of
-// its context, or context.DeadlineExceeded.
-var ErrNotEntered = errors.New("the backend was not called, Config.MaxConcurrentBackendCalls others were inside it")
+// made for want of a slot. errors.Is also finds in it why the wait ended: the
+// error of the context, or context.DeadlineExceeded.
+var ErrNotEntered = errors.New("the call was not made")
 
-type notEntered struct{ cause error }
+type notEntered struct {
+	cause  error
+	waited time.Duration
+}
 
-func (e notEntered) Error() string   { return ErrNotEntered.Error() + ": " + e.cause.Error() }
+// Error is what the log says: that the backend was not called, so that nobody
+// looks for a fault of the device where there was a queue.
+func (e notEntered) Error() string {
+	text := ErrNotEntered.Error()
+	if waited := e.waited.Round(time.Millisecond); waited > 0 {
+		text += ": no free backend slot within " + waited.String()
+		if e.cause == context.DeadlineExceeded {
+			return text
+		}
+	}
+	return text + ": " + e.cause.Error()
+}
+
 func (e notEntered) Unwrap() []error { return []error{ErrNotEntered, e.cause} }
 
-// NotEntered returns the error of a call that was not made, because of cause.
-func NotEntered(cause error) error { return notEntered{cause} }
+// errClosed is why a wait ends when the Limiter is closed.
+var errClosed = fmt.Errorf("the server is shutting down: %w", context.DeadlineExceeded)
 
 // Limiter hands out a number of slots, to those waiting in the order of their
 // coming.
@@ -50,7 +67,8 @@ func New(n int) *Limiter {
 
 // Ticket is the claim of one call to a slot.
 type Ticket struct {
-	l *Limiter
+	l     *Limiter
+	asked time.Time
 	// wake is closed when the ticket has been given a slot, or will get none.
 	wake chan struct{}
 	// Guarded by l.mu.
@@ -62,7 +80,24 @@ func (l *Limiter) Ticket() *Ticket {
 	if l == nil {
 		return nil
 	}
-	return &Ticket{l: l}
+	return &Ticket{l: l, asked: time.Now()}
+}
+
+// NotEntered returns the error of this ticket's call, which was not made,
+// because of cause. Only for a ticket that is not nil.
+func (t *Ticket) NotEntered(cause error) error {
+	return notEntered{cause: cause, waited: time.Since(t.asked)}
+}
+
+// Waiting reports whether the call has not entered the backend. It is false
+// for a nil ticket, whose call never waits.
+func (t *Ticket) Waiting() bool {
+	if t == nil {
+		return false
+	}
+	t.l.mu.Lock()
+	defer t.l.mu.Unlock()
+	return !t.entered
 }
 
 // Enter waits for a slot, until ctx is done, the ticket is abandoned or the
@@ -78,10 +113,10 @@ func (t *Ticket) Enter(ctx context.Context) error {
 	switch err := ctx.Err(); {
 	case err != nil:
 		l.mu.Unlock()
-		return NotEntered(err)
+		return t.NotEntered(err)
 	case t.abandoned:
 		l.mu.Unlock()
-		return NotEntered(context.DeadlineExceeded)
+		return t.NotEntered(context.DeadlineExceeded)
 	case l.free > 0:
 		l.free--
 		t.entered = true
@@ -89,7 +124,7 @@ func (t *Ticket) Enter(ctx context.Context) error {
 		return nil
 	case l.closed:
 		l.mu.Unlock()
-		return NotEntered(context.DeadlineExceeded)
+		return t.NotEntered(errClosed)
 	}
 	t.wake = make(chan struct{})
 	l.queue = append(l.queue, t)
@@ -103,8 +138,12 @@ func (t *Ticket) Enter(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cause := ctx.Err()
-	if cause == nil && (t.abandoned || !t.granted) { // not granted: closed
+	switch {
+	case cause != nil:
+	case t.abandoned:
 		cause = context.DeadlineExceeded
+	case !t.granted:
+		cause = errClosed
 	}
 	switch {
 	case cause == nil:
@@ -115,7 +154,7 @@ func (t *Ticket) Enter(ctx context.Context) error {
 	default:
 		l.remove(t)
 	}
-	return NotEntered(cause)
+	return t.NotEntered(cause)
 }
 
 // Release returns the slot of a call that has returned.

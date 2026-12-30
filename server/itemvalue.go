@@ -285,6 +285,12 @@ func msToDuration(ms int32) time.Duration {
 // the call is given up: a backend that honours its context then leaves nothing
 // behind. That of an answered call ends with ctx.
 func observeBackend[T any](ctx context.Context, h *Handler, operation string, timeout time.Duration, call func(context.Context) (T, error)) (T, error) {
+	return observeTicket(ctx, h, operation, timeout, h.calls.Ticket(), call)
+}
+
+// observeTicket is observeBackend for a caller that holds on to the ticket.
+func observeTicket[T any](ctx context.Context, h *Handler, operation string, timeout time.Duration, ticket *backendslots.Ticket,
+	call func(context.Context) (T, error)) (T, error) {
 	start := h.clk.Now()
 	callCtx, cancel := callContext(ctx)
 	var returned atomic.Bool
@@ -298,7 +304,7 @@ func observeBackend[T any](ctx context.Context, h *Handler, operation string, ti
 			cancel()
 		}
 	}()
-	v, err := callBounded(ctx, timeout, h.calls.Ticket(), func() (T, error) {
+	v, err := callBounded(ctx, timeout, ticket, func() (T, error) {
 		v, err := call(callCtx)
 		returned.Store(true)
 		return v, err
@@ -390,7 +396,7 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, ticket *back
 		defer timer.Stop()
 		ctxDone, expired = ctx.Done(), timer.C
 	}
-	var gaveUp error
+	var gaveUp, cause error
 	select {
 	case r := <-done:
 		if r.panicked != nil {
@@ -398,11 +404,15 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, ticket *back
 		}
 		return r.v, r.err
 	case <-ctxDone:
-		gaveUp = ctx.Err()
+		gaveUp, cause = ctx.Err(), ctx.Err()
 	case <-expired:
-		gaveUp = fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout)
+		gaveUp, cause = fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout), context.DeadlineExceeded
 	}
-	ticket.Abandon() // a call still waiting for its slot is not to be made
+	// A call still waiting for its slot is not to be made, and the backend is
+	// not the one to blame for it.
+	if ticket.Abandon() {
+		gaveUp = ticket.NotEntered(cause)
+	}
 	if !settled.CompareAndSwap(false, true) {
 		// The call returned at the last moment. A panic would go unnoticed
 		// if its result were left.

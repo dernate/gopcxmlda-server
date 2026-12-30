@@ -136,7 +136,12 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		}
 		return
 	case <-timeout.C():
-		m.log.Warn("subscription: WatchItems did not respond in time, falling back to polling", "handle", s.handle.Short())
+		if ticket.Abandon() {
+			m.log.Warn("subscription: WatchItems not called, falling back to polling", "handle", s.handle.Short(),
+				"error", ticket.NotEntered(context.DeadlineExceeded).Error())
+		} else {
+			m.log.Warn("subscription: WatchItems did not respond in time, falling back to polling", "handle", s.handle.Short())
+		}
 	case <-s.ctx.Done():
 		// The subscription was cancelled, or the server began shutting
 		// down, while waiting on the backend. Not falling through to
@@ -152,8 +157,13 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 		// its own deadline elapsed). The subscription lives on — s.ctx is
 		// still valid and the handle was already issued — so fall back to
 		// poll mode rather than leaving it with no refresh source at all.
-		m.log.Warn("subscription: Subscribe request ended while awaiting WatchItems, falling back to polling",
-			"handle", s.handle.Short())
+		if ticket.Abandon() {
+			m.log.Warn("subscription: WatchItems not called, falling back to polling", "handle", s.handle.Short(),
+				"error", ticket.NotEntered(ctx.Err()).Error())
+		} else {
+			m.log.Warn("subscription: Subscribe request ended while awaiting WatchItems, falling back to polling",
+				"handle", s.handle.Short())
+		}
 	}
 	giveUpWatch()
 	m.startPolling(s)

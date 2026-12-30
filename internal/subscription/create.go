@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -462,6 +463,10 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read
 		m.problems.Log(m.clock.Now(), m.log.Warn, kind, "GetProperties", msg, args...)
 	}
 	switch {
+	case errors.Is(err, backendslots.ErrNotEntered):
+		problem("range not called", "subscription: GetProperties for the engineering unit ranges was not called, ignoring the deadbands",
+			"error", err.Error())
+		return bands
 	case errors.Is(err, context.DeadlineExceeded):
 		problem("range timeout", "subscription: GetProperties did not return the engineering unit ranges in time, ignoring the deadbands",
 			"error", err.Error())
