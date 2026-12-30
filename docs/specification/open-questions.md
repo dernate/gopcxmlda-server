@@ -139,12 +139,19 @@ judge ([ADR-023](../architecture/decisions/023-writing-qualifiers.md)).
 "The server is required to return values for any particular item in chronological order" (§2.5.4, p. 18).
 The text does not say what becomes of a change that a backend reports after a newer one has been returned.
 
-**Decision** (decided for the first public beta): the server puts pushed changes in the order of their
-timestamps. One that is older than a value already taken for a reply is dropped, without
-`DataBufferOverflow`, and logged; after a late event the server reads the item. The costs: changes that
-overtake each other across a refresh are lost, as are late ones after a lost reply, late events cause further
-reads, and a backend whose events are stamped behind its `Read` loses changes. Exceptions and figures are in
-[limitations](../limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).
+**Decision** (decided for the first public beta): the server delivers the values of an item in the order of
+their timestamps, whatever order the backend reports them in. A pushed change that is older than a value of
+the item already put into a reply, or than the value read at the `Subscribe`, is dropped without
+`DataBufferOverflow`, and logged; after a late event the server reads the item. A client gets an earlier
+timestamp after a later one in two cases. A refresh with `ReturnAllItems` gives an unchanged value of a
+watched item the present time, and a change that arrives later can carry an earlier one. And a read of the
+server's own can show that an item's time has gone back: that value is delivered with its older timestamp, and
+the order starts again from there. A read of a polled item is always delivered as read; an older read of a
+watched item only if it follows a late event and is not older than that event.
+
+The costs: changes that overtake each other across a refresh are lost, as are late ones after a lost reply,
+late events cause further reads, and a backend whose events are stamped behind its `Read` loses changes.
+Figures are in [limitations](../limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).
 
 ### OQ-31: The revised sampling rate of a list
 

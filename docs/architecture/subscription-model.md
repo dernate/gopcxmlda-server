@@ -96,20 +96,28 @@ Events are not thinned to the sampling rate ([limitations](../limitations.md#pus
 
 ### The order of pushed values
 
-Values of one item are delivered in the order of their timestamps (§2.5.4, p.18). Per item the engine keeps the
-newest time known (`Subscribe`'s read, a later read or an event), the **floor**, which is the time of the
-newest value taken for a reply, and the time of the last late event. A **late** event is one older than the
-newest time known; one without a timestamp is never late.
+The server delivers the values of an item in the order of their timestamps (§2.5.4, p.18), whatever order the
+backend reports them in. A client gets an earlier timestamp after a later one in two cases. A refresh with
+`ReturnAllItems` gives an unchanged value of a watched item the present time, and a change that arrives later
+can carry an earlier one. And a read of the server's own can show that an item's time has gone back: that
+value is delivered with its older timestamp, and the order starts again from there. A read of a polled item is
+always delivered as read; an older read of a watched item only if it follows a late event and is not older
+than that event.
+
+Per item the engine keeps the newest time known (`Subscribe`'s read, a later read or an event), the **floor**,
+which is the time of the newest value taken for a reply or else of `Subscribe`'s read, and the time of the
+last late event. A **late** event is one older than the newest time known; one without a timestamp counts as
+the latest known of the item and is never late.
 
 | Rule | Test |
 |---|---|
 | A late event that is not older than the floor is put in its place among the changes not yet collected, behind those of the same time. Without `EnableBuffering` it is left out if a newer change waits. | `TestPush_Order`, `TestPush_OrderModel` |
-| A late event older than the floor is dropped, without `DataBufferOverflow`, and logged, bounded like other entries about single items. The floor holds also if the reply it was taken for is lost, and for `Subscribe`'s value if that was not returned. | `TestPush_EventsArePutInOrderOfTime`, `TestPush_Order`, `TestPush_DroppedEventIsLogged` |
+| A late event older than the floor is dropped, without `DataBufferOverflow`, and logged, bounded like other entries about single items. The floor holds also if the reply it was taken for is lost, and for `Subscribe`'s value also if no reply carried it. | `TestPush_EventsArePutInOrderOfTime`, `TestPush_Order`, `TestPush_DroppedEventIsLogged` |
 | After a late event the engine reads that item, one sampling period of the item later. An event of it that is not late, before the read, takes it back. | `TestPush_ReadingAfterLateEvents`, `TestPush_DroppedEventIsVerified` |
-| While such reads are followed by late events again, the next comes no sooner than 2, 4, 8 … sampling periods after the last, at most one minute or one period if that is longer. | `TestPush_ReadingAfterLateEvents`, `TestPush_OrderModel` |
+| While such reads are followed by late events again, the next comes no sooner than 2, 4, 8 … sampling periods after the last, at most one minute or one period if that is longer. Only an event in order ends this. | `TestPush_ReadingAfterLateEvents`, `TestPush_OrderModel` |
 | A read older than the newest time known is ignored, unless a late event had come when it began and the read is not older than that event: then the item's newest time and floor go back to that of the read. | `TestPush_ReadingAfterLateEvents`, `TestPush_Order`, `TestItem_IgnoredReadKeepsTheLaterLateEvent` |
 | A late event that arrives while a read is under way is left for a later read. | `TestPush_LateEventDuringARead` |
-| The reads of watched items are made like polls, by the poll engine: one that fails is repeated no sooner than the sampling rate allows, one that hangs is read by itself (below). | `TestPush_FailedVerificationIsRepeated`, `TestPush_ItemThatCannotBeRead`, `TestPush_VerificationWithoutASlot` |
+| The reads of watched items are made like polls, by the poll engine: one that fails is repeated no sooner than the sampling rate allows, one that hangs is read by itself (below); an item that never answers is read no more often than a polled one. | `TestPush_FailedVerificationIsRepeated`, `TestPush_ItemThatCannotBeRead`, `TestPush_VerificationWithoutASlot` |
 
 What this costs and what a backend owes for it is in
 [limitations](../limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).

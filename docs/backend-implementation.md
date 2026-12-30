@@ -372,11 +372,20 @@ again after an event of it that came late (below). For these reads an item is tr
 that fails is read again at its sampling rate, and one that keeps a `Read` from returning is read by itself,
 less often the longer that lasts.
 
-**The server puts your events in the order of their timestamps**, so you may send them in any order. Equal
-timestamps keep the order of arrival, and an event without a timestamp counts as being as late as the latest
-one known of the item. An event that is older than a value of the item that the server has already put into a
-reply is dropped, without `DataBufferOverflow`, and the log has a warning, `subscription: a pushed event was
-dropped, it is older than a value of the item already put into a reply`. What you owe for this:
+**The server delivers the values of an item in the order of their timestamps**, whatever order you report them
+in. Equal timestamps keep the order of arrival, and an event without a timestamp counts as being as late as
+the latest one known of the item. A change is dropped if it is older than a value of the item already put into
+a reply, or than the value read at the `Subscribe`, also if that reply was lost. `DataBufferOverflow` is not
+set; the log has a warning, `subscription: a pushed event was dropped, it is older than a value of the item
+already put into a reply`.
+
+A client gets an earlier timestamp after a later one in two cases. A refresh with `ReturnAllItems` gives an
+unchanged value of a watched item the present time, and a change that arrives later can carry an earlier one.
+And a read of the server's own can show that an item's time has gone back: that value is delivered with its
+older timestamp, and the order starts again from there. A read of a polled item is always delivered as read;
+an older read of a watched item only if it follows a late event and is not older than that event.
+
+What you owe for this:
 
 - **`Read` and the events of an item take their timestamps from the same clock**, with the same resolution.
 - **A `Read` is never behind events already sent**, as one from a cache that has not caught up would be. After
@@ -401,16 +410,13 @@ func (d *device) changed(ref backend.ItemRef, v float64, events chan<- backend.C
 ```
 
 With events stamped by a clock that is behind that of `Read`, changes are dropped, and a client can see an
-older value again before it gets the present one. The server then reads the item, at first one sampling period
-after such an event and later at growing intervals, up to a minute. A lag of less than a minute is caught up
-with; further behind, a client gets about one value a minute. The figures of one scenario, and what the order
-costs a backend that keeps its duties, are in
+older value again. The server then reads the item, at first one sampling period of the item after such an
+event and later at growing intervals, up to a minute or the sampling period if that is longer; only an event
+in order ends that. The client's value can be that old meanwhile. A lag of less than a minute is caught up
+with after about two to three times that lag, if the item keeps changing; further behind, an item that keeps
+changing gives about one value a minute. An item that never answers is read no more often than a polled one.
+The figures, and what the order costs a backend that keeps its duties, are in
 [limitations](limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).
-
-A `ChangeEvent` has the same meaning as a `Result` of `Read`: `Sample`, `ResultID`, `DiagnosticInfo`. With
-`Err` set it is a failure, whose code is `ResultID` if that is an `E_` code and `ErrorCodeFor(Err)`
-otherwise. Each event replaces the item's previous state, so an item recovers with an event that has a value
-and no code. The channel's sends are copies; only what `Err` points to must not change.
 
 `WatchRequest.RequestedSamplingRate` is the rate the client was promised and is never zero. **Keeping it is
 the backend's job**: the server does not thin events out to that rate
@@ -497,7 +503,8 @@ that needs what the fixture does not describe is skipped.
 A backend that passed an earlier conformance kit of this library may fail this one. So does, for example, a
 `ChangeNotifier` whose event for a written value has an older `Timestamp` than the `Read` made before the
 `Write`: that is an error now, since `Read` and events have to use one clock. The check does not find a lag
-that is shorter than the time since the item last changed, nor a `Read` that is behind events already sent.
+that is shorter than the time since the item last changed, if `Read` returns the time of that change, nor a
+`Read` that is behind events already sent.
 
 **Cost and limits.** About eleven checks write to `WritableItem`, and each takes about a second to see that the
 item keeps the value written back, or 5 to 6 seconds if its value changes by itself. With several calls of
