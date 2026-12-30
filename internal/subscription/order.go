@@ -214,7 +214,7 @@ func (it *itemState) reread(res backend.Result[backend.ItemSample], maxBuffer in
 		setBack = it.newest
 		it.setBack(at)
 	}
-	if true {
+	if it.lates == it.began.lates {
 		it.late = time.Time{}
 	}
 	return it.apply(res.Value, res.ResultID, res.DiagnosticInfo, maxBuffer, budget, metrics, cmp), setBack

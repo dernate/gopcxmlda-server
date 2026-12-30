@@ -59,3 +59,37 @@ func TestPush_ItemThatChangesFasterThanItIsRead(t *testing.T) {
 		})
 	}
 }
+
+// TestPush_LateEventDuringARead: an event of a clock that is behind comes late
+// while the read after an earlier one is under way, and the read after it fails.
+// The read that was under way does not have what the second event was about, so
+// that the failed one must be made again.
+func TestPush_LateEventDuringARead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newCountingDevice()
+		c := newWatchingClient(t, d, "a")
+		defer shutdownManager(t, c.m)
+		time.Sleep(20 * time.Second)
+
+		// Subscribe's read and that after the watch are 1 and 2. The third is
+		// made a period after the first event, and takes half a second.
+		d.latency = 500 * time.Millisecond
+		d.failRead = 4
+		send := func(v float64) {
+			sample := d.set("a", v)
+			sample.Timestamp = sample.Timestamp.Add(-30 * time.Second)
+			d.send("a", sample)
+		}
+		send(1)
+		time.Sleep(1200 * time.Millisecond)
+		if n := d.readCount(); n != 3 {
+			t.Fatalf("%d reads, want the third to be under way", n)
+		}
+		send(2)
+		time.Sleep(time.Hour)
+		c.refresh()
+		if got := c.last("a"); got != 2 {
+			t.Errorf("the client has %v, the device 2; %d reads", got, d.readCount())
+		}
+	})
+}
