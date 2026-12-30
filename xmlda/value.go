@@ -2,6 +2,7 @@ package xmlda
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -273,6 +274,26 @@ func (v Value) IsUnknown() bool { return v.kind == KindUnknown }
 // ResultID says "no value available", with Value left at its zero) into a
 // discarded response for every other item in the same request.
 func (v Value) IsValid() bool { return !v.typeName.IsZero() }
+
+// UnmarshalText always returns an error and leaves v as it is: a Value cannot
+// be decoded from text, from XML or from JSON. The form that a value has in a
+// message is read by the server alone, and the values of a request reach a
+// backend already decoded. Make a value with a constructor, such as NewString
+// or NewInt32.
+//
+// The method is there so that decoding into a Value does not end in an empty
+// one without an error. encoding/xml passes its error on. encoding/json does so
+// for a string and has an error of its own for every other JSON value but null,
+// which by its rules changes nothing and is no error. An XML field tagged
+// ",innerxml" does not call the method either and stays empty.
+//
+// Go promotes the method to a struct that embeds a Value, which therefore
+// cannot be decoded from XML or JSON as a whole, its other fields included.
+// Give the Value a field name instead.
+func (v *Value) UnmarshalText([]byte) error {
+	return errors.New("xmlda: a Value cannot be decoded from text, XML or JSON; " +
+		"only the server reads messages; make a Value with a constructor such as NewString")
+}
 
 // Equal reports whether v and other represent the same value: same Kind,
 // same declared type, same nil-ness, and equal content (using
