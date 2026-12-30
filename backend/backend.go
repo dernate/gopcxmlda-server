@@ -486,9 +486,9 @@ type WatchRequest struct {
 	// gets the latest change at its next refresh, of one with it every
 	// change that the server's buffer limits leave room for.
 	//
-	// Read and the events of an item must take their timestamps from the same
-	// clock. An event stamped earlier than the server's own last Read of the item
-	// is dropped, and logged, until the events have caught up; see ChangeEvent.
+	// The events need not be in order: the server puts them in that of their
+	// timestamps. Read and the events of an item must take their timestamps
+	// from the same clock; see ChangeEvent.
 	RequestedSamplingRate time.Duration
 	// Deadband is 0-100, in percent of the item's engineering unit range,
 	// and meaningful only for numbers and arrays of them. The server applies
@@ -514,20 +514,32 @@ type WatchRequest struct {
 // item, close the whole channel instead (see ChangeNotifier.WatchItems)
 // to trigger the subscription-wide poll-mode fallback.
 //
-// Read and the events of an item must take their timestamps from the same
-// clock. The server reads a watched item itself, and an event stamped earlier
-// than what that read returned is taken for one that was still on its way: it
-// is dropped, and the client does not get it, so that it does not replace the
-// newer value (§2.5.4, p.18). If the item has an E_ condition at that time, an
-// older event that reports no failure ends it instead, and the client gets the
-// value it last had. All this is so until an event with the timestamp of the read
-// or a later one arrives, after which the order of the events is not looked at
-// until the next read; an event with no timestamp is never dropped. The server
-// reads the item again a sampling period after a drop, so with a clock that
-// stays behind it goes on. It logs a warning for the first drop of an item and,
-// at most once an hour, how many followed. Only ten items have such lines of
-// their own at a time: all further ones share one, which names the first of
-// them.
+// The server puts the changes that events bring in the order of their
+// timestamps, those with the same one in the order of arrival: "values for any
+// specific item must be ordered by time for that item" (§2.5.4, p.18). An event
+// without a timestamp counts as being as late as the latest one known of the
+// item, and so does one with an E_ code that is not older than that: the time of
+// a condition makes no other event come too late. An event that is older than a
+// value the server has already handed out for the item, at the Subscribe or in
+// a refresh, comes too late. It is dropped, and the client does not get it.
+// An event without an E_ code ends an E_ condition of the item whatever its
+// timestamp, also one that is dropped; the client then gets the latest value the
+// server knows.
+//
+// After an event that is older than a value the server knows of its item, the
+// server reads the subscription's items again, a sampling period later, so that
+// what a dropped event was about is not lost for good. It repeats a read that
+// fails. Such a read can be older than what the server knows of the item. If it
+// is not older than the last of those events, the server takes its time for
+// that of the item from then on, so that a clock that has been set back does not
+// silence the item: the client can then get a value with an older timestamp than
+// one it already has.
+//
+// Read and the events of an item must take their timestamps from the same clock.
+// With events stamped by a clock that is behind that of Read, changes are lost.
+// The server logs a warning for the first event of an item that it drops and, at
+// most once an hour, how many followed. Only ten items have such lines of their
+// own at a time: all further ones share one, which names the first of them.
 //
 // A ChangeEvent is sent as a copy, so the backend may use its own again for the
 // next one. Only what Err points to must not change any more.
@@ -609,6 +621,9 @@ type SamplingRateReviser interface {
 // capability rather than an independent operation. A backend without it
 // is polled instead (the subscription manager calls Reader.Read on a
 // schedule).
+//
+// The server reads the items itself once after WatchItems, and again after an
+// event that came late (see ChangeEvent).
 type ChangeNotifier interface {
 	// WatchItems is called once per OPC subscription's item set. The
 	// backend pushes on the returned channel and must close it when ctx
