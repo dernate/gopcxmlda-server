@@ -24,7 +24,8 @@ reference for them):
 
 - Size of requests and replies: `MaxRequestBodyBytes`, `MaxResponseBytes`, `MaxBufferedBytes`,
   `MaxElementDepth`, `MaxIdentifierLength`, `MaxItemsPerRequest`, `MaxBrowseElements`.
-- Concurrency: `MaxConcurrentRequests`, `MaxConcurrentPolledRefresh`, `MaxConcurrentPolls`.
+- Concurrency: `MaxConcurrentRequests`, `MaxConcurrentPolledRefresh`, `MaxConcurrentPolls`,
+  `MaxConcurrentBackendCalls`.
 - Subscriptions: `MaxConcurrentSubscriptions`, `MaxItemsPerSubscription`, `MaxTotalSubscribedItems`,
   `MaxBufferedSamplesPerItem`, `MaxTotalBufferedSamples`, `DefaultSubscriptionPingRate`,
   `MaxSubscriptionPingRate`, `DefaultSamplingRate`, `MinSamplingRate`, `ReapInterval`,

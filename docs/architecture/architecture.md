@@ -58,7 +58,8 @@ configuration. It speaks HTTP/1.1 only and serves once.
   rate-limited logging.
 - Backend calls run on goroutines of their own, so that the server can stop waiting for one that does not
   return. A backend can therefore be called concurrently, and a call that was given up can still be running
-  when the next one starts.
+  when the next one starts. `Config.MaxConcurrentBackendCalls` puts one bound on the calls inside the backend,
+  given-up ones included (`internal/backendslots`).
 - A polled subscription has no goroutine while nothing is due; a pushed one has one that receives its
   events. See [subscription-model.md](subscription-model.md).
 - Time goes through `clock.Clock` in the subscription engine's scheduling and waiting. Connection deadlines,

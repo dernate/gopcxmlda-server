@@ -37,6 +37,7 @@ begin with it, and both have tests that do. This is why `test/consumer` has a pa
 | `internal/quality` | Which qualities go without a value. |
 | `internal/valuecheck` | What `server`, `internal/wire` and `internal/subscription` may do with an `xmlda.Value` and an application may not. |
 | `internal/repeated` | Keeps a condition that repeats from flooding the log. |
+| `internal/backendslots` | Bounds the calls inside a backend (`Config.MaxConcurrentBackendCalls`). |
 | `internal/capture` | Records responses in tests, for the schema check (build tag `gopcxmlda_capture`). |
 | `internal/schemacheck` | A program that validates the responses of the tests against the schemas. |
 | `internal/logtest` | A helper for tests that look at what is logged. |
@@ -62,7 +63,7 @@ not at test files.
 
 | Package | May import |
 |---|---|
-| `clock`, `telemetry`, `internal/capture`, `internal/element`, `internal/layout`, `internal/lexical`, `internal/logtest`, `internal/repeated`, `internal/soap`, `internal/valuecheck` | nothing of this repository |
+| `clock`, `telemetry`, `internal/capture`, `internal/element`, `internal/layout`, `internal/lexical`, `internal/logtest`, `internal/repeated`, `internal/soap`, `internal/valuecheck`, `internal/backendslots` | nothing of this repository |
 | `xmlda` | `internal/lexical`, `internal/valuecheck` |
 | `backend` | `xmlda` |
 | `backend/backendtest` | `backend`, `xmlda` |
@@ -70,8 +71,8 @@ not at test files.
 | `internal/quality` | `xmlda` |
 | `internal/schemacheck` | `internal/capture` |
 | `internal/wire` | `xmlda`, `internal/element`, `internal/lexical`, `internal/valuecheck` |
-| `internal/subscription` | `backend`, `clock`, `telemetry`, `xmlda`, `internal/quality`, `internal/repeated`, `internal/valuecheck` |
-| `server` | `backend`, `clock`, `telemetry`, `xmlda`, `internal/capture`, `internal/element`, `internal/quality`, `internal/repeated`, `internal/soap`, `internal/subscription`, `internal/valuecheck`, `internal/wire` |
+| `internal/subscription` | `backend`, `clock`, `telemetry`, `xmlda`, `internal/backendslots`, `internal/quality`, `internal/repeated`, `internal/valuecheck` |
+| `server` | `backend`, `clock`, `telemetry`, `xmlda`, `internal/backendslots`, `internal/capture`, `internal/element`, `internal/quality`, `internal/repeated`, `internal/soap`, `internal/subscription`, `internal/valuecheck`, `internal/wire` |
 | `examples/basic-server` | `backend`, `server`, `telemetry`, `xmlda`, its `memorybackend` |
 | `examples/basic-server/memorybackend` | `backend`, `server`, `telemetry`, `xmlda` |
 | `test/dockerintegration/plantbackend` | `backend`, `server`, `telemetry`, `xmlda` |
@@ -103,6 +104,7 @@ internal/wire/           one file per operation, dispatch.go doc.go namespace.go
                          itemvalue.go itemparams.go itemproperty.go requestoptions.go replybase.go
                          opcerrors.go clienttext.go
 internal/soap/           envelope.go fault.go
+internal/backendslots/   backendslots.go
 internal/subscription/   manager.go create.go poll.go suspects.go calls.go push.go refresh.go
                          reduce.go reaper.go
 xmlda/                   value.go checked.go encodable.go convert.go quality.go errors.go qname.go

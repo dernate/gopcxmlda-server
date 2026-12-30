@@ -152,8 +152,10 @@ points that matter in operation (no test pins them as such):
 - While the items are being sorted out, healthy items of the same subscription report `E_TIMEDOUT`.
 - Items on unreliable devices belong in subscriptions of their own.
 - A backend has to honour its context. The limits on retries above are for one that does not.
-- No setting limits all calls to a device. A device that takes one request at a time has to be protected
-  inside the backend.
+- `Config.MaxConcurrentBackendCalls` bounds all calls of a `Handler` together, those of requests included; a
+  device that takes one request at a time needs 1 ([server
+  configuration](../server-configuration.md#one-bound-for-all-backend-calls)). Without it, there is no such
+  bound. A call keeps its slot until the method returns.
 - For a backend that ignores its context, the budgets above are used up over the life of a subscription or of
   the process, and items can then stay `E_TIMEDOUT` until a call returns.
 
