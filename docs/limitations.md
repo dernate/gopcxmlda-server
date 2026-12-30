@@ -428,13 +428,27 @@ For the SOAP version of the fault see [the rule](specification/error-mapping.md#
 - **A client that closes its sending side before it has the reply may get none, or `E_FAIL`.** `net/http`
   takes the end of the request stream for the end of the client and cancels the calls into the backend.
 - **Calls of `Read`, `Write`, `Browse`, `GetProperties` and of the `GetStatus` operation that a backend
-  ignoring its context leaves behind have no limit.** The server cancels the context of a call it gives up; a
-  backend that honours it leaves nothing behind. The same holds for the `GetStatus` of the state check. With `StatusCacheTTL` not negative and `BackendTimeout` positive, requests leave behind one
-  more such call for each `BackendTimeout` while `GetStatus` ignores its context and does not return; with a
-  negative `BackendTimeout` there is never more than one. With a negative `StatusCacheTTL` every request calls
-  `GetStatus` itself and can leave its own call behind
-  ([server configuration](server-configuration.md#device-load)). **What to do:**
-  honour the context, and bound access to the device in the backend.
+  ignoring its context leaves behind have no limit** without `MaxConcurrentBackendCalls`. The server cancels
+  the context of a call it gives up; a backend that honours it leaves nothing behind. The same holds for the
+  `GetStatus` of the state check. With `StatusCacheTTL` not negative and `BackendTimeout` positive, requests
+  leave behind one more such call for each `BackendTimeout` while `GetStatus` ignores its context and does not
+  return; with a negative `BackendTimeout` there is never more than one. With a negative `StatusCacheTTL`
+  every request calls `GetStatus` itself and can leave its own call behind ([server
+  configuration](server-configuration.md#device-load)). With it such calls hold its slots until they return,
+  and nothing further is called while all are held. **What to do:** honour the context; set
+  `MaxConcurrentBackendCalls` or bound access to the device in the backend.
+- **A small `MaxConcurrentBackendCalls` makes calls queue.** Calls get their slot in the order of coming; a
+  client's request has no priority over polls. One slow call delays every other, and an item that does not
+  answer does so at every poll ([server
+  configuration](server-configuration.md#one-bound-for-all-backend-calls) says which settings to lower). A
+  device too slow for the subscribed rates is polled more slowly than `RevisedSamplingRate` says, and clients
+  are not told. What a `Subscribe` did without for lack of a slot (engineering unit ranges, revised rates, the
+  watch) is not made up for later.
+- **The engineering unit ranges for a `Deadband` have 2 s**, a fixed limit, or a quarter of the time the
+  request has left if that is less, the wait for a slot included; `BackendTimeout` bounds them too if it is
+  less. If they are not there in time, the deadbands of that `Subscribe` are ignored for as long as the
+  subscription exists; the log says so, the client is not told. With many polls ahead in the queue this is the
+  first to run out.
 - **`Browse` and `GetProperties` are optional**: without the interface the operation is a fault,
   `E_NOTSUPPORTED`. Without a `Writer` every write is `E_ACCESS_DENIED`. Why: a data source need not have an
   address space to browse or properties to report, and the code lets a client tell.

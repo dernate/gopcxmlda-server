@@ -51,6 +51,7 @@ reply for long (see `ResponseWriteTimeout`); where clients are not trusted to re
 | `MaxConcurrentRequests` | 1024 | off | Requests in flight. The next one is refused with a fault `E_OUTOFMEMORY`, not queued |
 | `MaxConcurrentPolledRefresh` | 3/4 of `MaxConcurrentRequests` | no separate limit | `SubscriptionPolledRefresh` calls in flight, so that long polls leave room for other operations. Has to be below `MaxConcurrentRequests` |
 | `MaxConcurrentPolls` | 32 | refused | Reads for polled subscriptions that run at once, see [device load](#device-load) |
+| `MaxConcurrentBackendCalls` | no bound (`WithDefaults` gives -1) | no bound | Calls inside the backend of one `Handler`, of all methods together, see [one bound for all backend calls](#one-bound-for-all-backend-calls) |
 
 Size `MaxConcurrentRequests` for the waiting long polls you expect; other requests occupy a slot only
 briefly. These limits do not limit what a client may open: against one that keeps opening connections, limit
@@ -113,20 +114,48 @@ ends: a backend that honours its context leaves nothing behind. Go cannot stop a
 context keeps running, and the following counts such calls.
 
 - `MaxConcurrentPolls` counts reads of polled subscriptions. While reads run into their timeout, up to three
-  times as many run. For a device that takes *n* requests at once, set it to *n*/3, rounded down; for *n* of
-  1 or 2, set 1.
+  times as many run. For a device that takes *n* requests at once, set `MaxConcurrentBackendCalls` to *n*, see
+  below.
 - Reads of subscriptions that go on after their context has ended come on top: up to 24 for one
   subscription, and altogether 4096 or 128 times `MaxConcurrentPolls`, whichever is more.
 - `Subscribe` can leave behind up to 1024 reads, 1024 calls for sampling rates and watches, and 128 for
   engineering unit ranges.
 - Abandoned calls of `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` that requests leave behind
-  have no limit.
+  have no limit without `MaxConcurrentBackendCalls`; with it they hold its slots until they return.
 - Nor have those of the fetch of the state: while `GetStatus` ignores its context and does not return,
   requests leave behind one more call for each `BackendTimeout` (35 s by default). With a negative
   `BackendTimeout` there is never more than one fetch.
 
-**No setting limits all calls to a device.** A backend for a device that takes one request at a time locks
-it itself, see [serial devices](backend-implementation.md#serial-devices).
+#### One bound for all backend calls
+
+`MaxConcurrentBackendCalls` bounds how many calls are inside the backend of one `Handler` at a time, of all
+methods together: `GetStatus`, `Read`, `Write`, `Browse`, `GetProperties`, `ReviseSamplingRates` and
+`WatchItems` (the call, not the watch or its events). Two handlers over one device have a bound each. The
+default is no bound. A call keeps its slot until the method has returned, also if the server has given it up;
+a method that never returns keeps it for ever.
+
+**A call without a slot.** A call that finds no slot free waits, in the order of coming, within the time it
+has anyway. One that gets none in that time is not made and ends as if the backend had not answered:
+`E_TIMEDOUT` for most. A `Write` says "The items were not written: the server could not reach the device in
+time." The log has `the call was not made: no free backend slot within …`, for polls that keep failing once;
+not necessarily where the client ended the wait, by its `RequestDeadline` or by hanging up. `Shutdown` and
+`BeginShutdown` end all waiting. `telemetry.Metrics.ObserveBackendLatency` includes the wait, also of calls
+that were never made.
+
+**What it costs.** With a small bound one slow call delays every other, and there is no priority: a client's
+call waits behind about `MaxConcurrentPolls` polls, and a `Read` waits twice, for the server state and for the
+values. In a simulation with a bound of 1, one item that does not answer and five healthy subscriptions, every
+client `Read` failed at the default settings, about half with `MaxConcurrentPolls: 1`, and none with a
+`PollTimeout` of 2 s in addition. So with a bound of 1:
+
+- set `MaxConcurrentPolls` to 1;
+- set `PollTimeout` to little more than the device's slowest answer, well below half of `RequestTimeout`;
+- keep `BackendTimeout` well above `PollTimeout`, at least twice as long, since it includes the wait behind a
+  poll; the default (35 s) will do.
+
+The price of a short `PollTimeout` is that `WatchItems`, which has no more time than that to get a slot, is
+more often not called, and its subscription is then polled. See also [serial
+devices](backend-implementation.md#serial-devices) and [limitations](limitations.md#transport-and-operation).
 
 ### Connections and timeouts
 

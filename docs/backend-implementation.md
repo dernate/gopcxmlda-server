@@ -39,7 +39,9 @@ With `server.Config.ReadOnly` every written item is `E_ACCESS_DENIED` and `Write
 
 ## Rules for all methods
 
-**Calls are concurrent.** Every method can be called from several goroutines at once, the same method too.
+**Calls are concurrent.** Every method can be called from several goroutines at once, the same method too,
+unless `server.Config.MaxConcurrentBackendCalls` is 1; the calls then come one after another, still from
+different goroutines ([serial devices](#serial-devices)).
 
 **Results match the request.** `Read`, `Write` and `GetProperties` return one `backend.Result` per requested
 item, in the same order. `ReviseSamplingRates` returns one rate per request. With the wrong number of
@@ -92,9 +94,24 @@ return.
 
 ### Serial devices
 
-Many devices take one request at a time. The server does not arrange that: its limits bound parts of the
-load, but there is no setting that limits all calls to one device, and calls that were given up can still
-be running. **The backend locks the device itself**, and lets a waiting call give up with its context:
+Many devices take one request at a time. For such a device set `server.Config.MaxConcurrentBackendCalls: 1`.
+The server then never has two calls of one `Handler` inside the backend at once, whatever the method, and the
+backend needs no lock for the device against the server. It still needs one for whatever else uses the device:
+goroutines of its own, such as those that send the events of a watch, other parts of the application, or a
+second `Handler`.
+
+Set two more settings with it, `MaxConcurrentPolls: 1` and `PollTimeout` to little more than the device's
+slowest answer, well below half of `RequestTimeout`, and keep `BackendTimeout` well above `PollTimeout`, at
+least twice as long; the default will do ([server
+configuration](server-configuration.md#one-bound-for-all-backend-calls) says why, and what the bound costs).
+
+A call keeps its slot until the method has returned, also if the server has given it up by then. So a method
+should give up as soon as its context ends, and return only when the device can take the next request: one
+that returns while the device is still working gives the slot away too early, and one that never returns stops
+everything. Put items on unreliable devices into subscriptions of their own, and few of them on a serial
+device.
+
+A lock in the backend lets a waiting call give up with its context:
 
 ```go
 type device struct {
@@ -112,9 +129,6 @@ func (d *device) acquire(ctx context.Context) error {
 
 func (d *device) release() { <-d.lock }
 ```
-
-`server.Config.MaxConcurrentPolls` bounds the subscription polls in flight; see
-[server configuration](server-configuration.md#device-load).
 
 ## Errors and result codes
 
