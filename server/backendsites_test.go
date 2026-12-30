@@ -13,10 +13,13 @@ import (
 	"testing"
 )
 
-// TestBackendCalls_EverySite lists the places that call a method of one of
-// package backend's interfaces. Each has to take a slot of
+// TestBackendCalls_EverySite lists the places that call a method of the
+// backend: one with the name and signature of a method of an interface of
+// package backend, whatever it is called on. Each has to take a slot of
 // Config.MaxConcurrentBackendCalls: add a place here only if it does, by
 // observeBackend, callBackend (createCall, readForPoll) or a ticket of its own.
+// It does not see a call by reflection, nor one from another package; that a
+// listed place does take a slot, TestBackendCalls_Bound tests.
 func TestBackendCalls_EverySite(t *testing.T) {
 	want := []string{
 		"server/browse.go handleBrowse Browser.Browse",
@@ -35,6 +38,27 @@ func TestBackendCalls_EverySite(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	imp := importer.ForCompiler(fset, "source", nil)
+	// The methods of package backend's interfaces, by name.
+	backendPkg, err := imp.Import("github.com/dernate/gopcxmlda-server/backend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := map[string]*types.Func{}
+	owners := map[string]string{}
+	for _, name := range backendPkg.Scope().Names() {
+		declared, ok := backendPkg.Scope().Lookup(name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		if iface, ok := declared.Type().Underlying().(*types.Interface); ok {
+			for m := range iface.Methods() {
+				methods[m.Name()], owners[m.Name()] = m, name
+			}
+		}
+	}
+	if len(methods) != 7 {
+		t.Fatalf("methods of the backend's interfaces: %v, want 7", owners)
+	}
 	found := map[string]int{}
 	for _, dir := range []string{".", "../internal/subscription"} {
 		names, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -68,9 +92,10 @@ func TestBackendCalls_EverySite(t *testing.T) {
 					if !ok || info.Selections[sel] == nil || info.Selections[sel].Kind() == types.FieldVal {
 						return true
 					}
-					s := info.Selections[sel]
-					recv, ok := s.Recv().(*types.Named)
-					if !ok || !types.IsInterface(recv) || recv.Obj().Pkg() == nil || !strings.HasSuffix(recv.Obj().Pkg().Path(), "/backend") {
+					method, ok := info.Selections[sel].Obj().(*types.Func)
+					want := methods[sel.Sel.Name]
+					// Identical ignores the receiver.
+					if !ok || want == nil || !types.Identical(method.Type(), want.Type()) {
 						return true
 					}
 					where := "(package level)"
@@ -78,7 +103,7 @@ func TestBackendCalls_EverySite(t *testing.T) {
 						where = fn.Name.Name
 					}
 					file := fset.Position(sel.Pos()).Filename
-					found[filepath.Base(filepath.Dir(filepath.Join(abs, filepath.Base(file))))+"/"+filepath.Base(file)+" "+where+" "+recv.Obj().Name()+"."+sel.Sel.Name]++
+					found[filepath.Base(filepath.Dir(filepath.Join(abs, filepath.Base(file))))+"/"+filepath.Base(file)+" "+where+" "+owners[sel.Sel.Name]+"."+sel.Sel.Name]++
 					return true
 				})
 			}

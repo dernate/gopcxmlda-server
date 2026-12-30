@@ -35,7 +35,9 @@ type Metrics interface {
 	// tagged with a cause such as "fault", "backend_error", or "timeout".
 	IncRequestError(operation, cause string)
 	// ObserveBackendLatency records how long a backend call for
-	// operation took.
+	// operation took, as the server saw it: until it returned or was given
+	// up. With server.Config.MaxConcurrentBackendCalls that includes the wait
+	// for a slot, and calls that were given up without one are recorded, too.
 	ObserveBackendLatency(operation string, d time.Duration)
 	// SetActiveSubscriptions reports the current subscription count.
 	SetActiveSubscriptions(n int)

@@ -4,11 +4,13 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +20,57 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/internal/soap"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
+
+// callLog records every line logged.
+type callLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *callLog) add(level, msg string, args []any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, level+" "+msg+" "+fmt.Sprint(args...))
+}
+
+func (l *callLog) Debug(msg string, args ...any) { l.add("DEBUG", msg, args) }
+func (l *callLog) Info(msg string, args ...any)  { l.add("INFO", msg, args) }
+func (l *callLog) Warn(msg string, args ...any)  { l.add("WARN", msg, args) }
+func (l *callLog) Error(msg string, args ...any) { l.add("ERROR", msg, args) }
+
+// check reports lines that blame the backend for a call it never got, and
+// whether there is none that says, at WARN or ERROR, that the call of the
+// operation with message was not made.
+func (l *callLog) check(t *testing.T, message string) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	said := false
+	for _, line := range l.lines {
+		if strings.Contains(line, "did not return") || strings.Contains(line, "did not respond") {
+			t.Errorf("logged: %s", line)
+		}
+		said = said || (strings.HasPrefix(line, "WARN ") || strings.HasPrefix(line, "ERROR ")) &&
+			strings.Contains(line, message) && strings.Contains(line, "the call was not made: no free backend slot within ")
+	}
+	if !said {
+		t.Errorf("no line with %q says that the call was not made:\n%s", message, strings.Join(l.lines, "\n"))
+	}
+}
+
+func newRecordedHandler(t *testing.T, be backend.Backend, cfg Config) (*Handler, *callLog) {
+	t.Helper()
+	log := &callLog{}
+	h, err := New(Deps{Backend: be, Clock: bubbleClock{}, Logger: log}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	return h, log
+}
 
 // slotBackend implements every method there is, and counts who is inside.
 type slotBackend struct {
@@ -239,6 +290,8 @@ func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
 		after string
 		body  string
 		ttl   time.Duration
+		// logged is part of the line that reports the call not made.
+		logged string
 		// unbounded says that a negative BackendTimeout leaves this call to
 		// the backend's goodwill, so that there is nothing to compare with.
 		unbounded bool
@@ -246,20 +299,20 @@ func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
 		// slot is freed again after its wait, for what comes next.
 		optional bool
 	}{
-		"status, cached":    {method: "GetStatus", body: readRequestBody([]string{"a"}), unbounded: true},
-		"status, uncached":  {method: "GetStatus", body: readRequestBody([]string{"a"}), ttl: -1, unbounded: true},
-		"status, localized": {method: "GetStatus", after: "GetStatus", body: localizedStatusRequestBody(), unbounded: true},
-		"read":              {method: "Read", body: readRequestBody([]string{"a"}), ttl: time.Hour, unbounded: true},
-		"write":             {method: "Write", body: writeRequestBody("a", "int", "1", false), ttl: time.Hour, unbounded: true},
-		"read after write":  {method: "Read", after: "Write", body: writeRequestBody("a", "int", "1", true), ttl: time.Hour, unbounded: true},
-		"browse":            {method: "Browse", body: browseRequestBody(), ttl: time.Hour, unbounded: true},
-		"properties":        {method: "GetProperties", body: getPropertiesRequestBody("a"), ttl: time.Hour, unbounded: true},
-		"subscribe, read":   {method: "Read", body: subscribeRequestBody("a", "c", true), ttl: time.Hour},
-		"subscribe, rates":  {method: "ReviseSamplingRates", after: "Read", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true},
+		"status, cached":    {logged: "backend call failed", method: "GetStatus", body: readRequestBody([]string{"a"}), unbounded: true},
+		"status, uncached":  {logged: "backend call failed", method: "GetStatus", body: readRequestBody([]string{"a"}), ttl: -1, unbounded: true},
+		"status, localized": {logged: "backend call failed", method: "GetStatus", after: "GetStatus", body: localizedStatusRequestBody(), unbounded: true},
+		"read":              {logged: "backend call failed", method: "Read", body: readRequestBody([]string{"a"}), ttl: time.Hour, unbounded: true},
+		"write":             {logged: "backend call failed", method: "Write", body: writeRequestBody("a", "int", "1", false), ttl: time.Hour, unbounded: true},
+		"read after write":  {logged: "could not be read back", method: "Read", after: "Write", body: writeRequestBody("a", "int", "1", true), ttl: time.Hour, unbounded: true},
+		"browse":            {logged: "backend call failed", method: "Browse", body: browseRequestBody(), ttl: time.Hour, unbounded: true},
+		"properties":        {logged: "backend call failed", method: "GetProperties", body: getPropertiesRequestBody("a"), ttl: time.Hour, unbounded: true},
+		"subscribe, read":   {logged: "backend call failed", method: "Read", body: subscribeRequestBody("a", "c", true), ttl: time.Hour},
+		"subscribe, rates":  {logged: "ReviseSamplingRates failed", method: "ReviseSamplingRates", after: "Read", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true},
 		"subscribe, deadband": {
-			method: "GetProperties", after: "ReviseSamplingRates", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true,
+			logged: "was not called, ignoring the deadbands", method: "GetProperties", after: "ReviseSamplingRates", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true,
 		},
-		"subscribe, watch": {method: "WatchItems", after: "GetProperties", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true},
+		"subscribe, watch": {logged: "WatchItems not called", method: "WatchItems", after: "GetProperties", body: deadbandSubscribeBody("pushed"), ttl: time.Hour, optional: true},
 	}
 	for boundName, cfg := range bounds {
 		for name, site := range sites {
@@ -275,7 +328,7 @@ func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
 						b := &slotBackend{}
 						cfg := cfg
 						cfg.StatusCacheTTL, cfg.MaxConcurrentBackendCalls = site.ttl, limit
-						h := newTestHandler(t, b.all(), cfg, bubbleClock{})
+						h, log := newRecordedHandler(t, b.all(), cfg)
 						if site.ttl > 0 {
 							reply(h, getStatusRequestBody("prime"))
 						}
@@ -322,6 +375,9 @@ func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
 						time.Sleep(time.Hour)
 						synctest.Wait()
 						entered = b.count(site.method) - before
+						if limit > 0 {
+							log.check(t, site.logged)
+						}
 					})
 					return got, took, entered
 				}
@@ -335,6 +391,11 @@ func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
 					want, wantTook, _ = run(t, 0, 0)
 				}
 				got, took, entered := run(t, 1, wantTook+time.Millisecond)
+				// The one difference: of a Write that was not made, the reply
+				// does not leave open what became of it.
+				if site.method == "Write" {
+					want = strings.Replace(want, "The write did not complete within the allowed time. "+writeOutcomeUnknown, writeNotReached, 1)
+				}
 				if entered != 0 {
 					t.Errorf("%s was called %d times although there was no slot in time", site.method, entered)
 				}
@@ -497,4 +558,152 @@ func TestBackendCalls_NotCalledAfterGivingUp(t *testing.T) {
 			t.Errorf("Read was called %d times after it had been given up", n)
 		}
 	})
+}
+
+// TestBackendCalls_LogsIgnoredDeadbands: a deadband that is ignored for want of
+// a slot is warned of, naming the subscription and its items.
+func TestBackendCalls_LogsIgnoredDeadbands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h, log := newRecordedHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour})
+		release := func() {}
+		var once sync.Once
+		b.setHook(func(method string) {
+			if method == "ReviseSamplingRates" {
+				once.Do(func() { release = occupy(h) })
+			}
+		})
+		got := reply(h, deadbandSubscribeBody("pushed"))
+		release()
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		found := false
+		for _, line := range log.lines {
+			found = found || strings.HasPrefix(line, "WARN ") && strings.Contains(line, "ignoring the deadbands") &&
+				strings.Contains(line, `"pushed"`) && strings.Contains(line, "handle")
+		}
+		if !found || !strings.HasPrefix(got, "200 ") {
+			t.Errorf("%s\n%s", got, strings.Join(log.lines, "\n"))
+		}
+	})
+}
+
+// TestBackendCalls_LogsPollNotMade is the log of the thirteenth place, the
+// read of a poll.
+func TestBackendCalls_LogsPollNotMade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h, log := newRecordedHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour})
+		reply(h, deadbandSubscribeBody("polled"))
+		release := occupy(h)
+		defer release()
+		time.Sleep(5 * time.Second)
+		log.check(t, "subscription poll failed")
+	})
+}
+
+// TestBackendCalls_WriteNotMade: a Write that got no slot did not write, and
+// the reply says so instead of leaving it open. One that the backend got and
+// did not answer leaves it open as before.
+func TestBackendCalls_WriteNotMade(t *testing.T) {
+	const notReached, open = "the server could not reach the device in time", "may or may not have been written"
+	soap12 := func(body string) string { return strings.ReplaceAll(body, soap.NS11, soap.NS12) }
+	for _, version := range []string{"1.1", "1.2"} {
+		for name, tc := range map[string]struct {
+			config   Config
+			deadline bool
+		}{
+			"BackendTimeout":  {config: Config{BackendTimeout: time.Second}},
+			"RequestTimeout":  {config: Config{BackendTimeout: -1, RequestTimeout: time.Second}},
+			"RequestDeadline": {deadline: true},
+			"shutting down":   {config: Config{BackendTimeout: time.Hour}},
+		} {
+			for _, made := range []bool{false, true} {
+				if made && (name == "shutting down" || name == "RequestTimeout") {
+					continue // the call is waited for
+				}
+				t.Run(fmt.Sprintf("SOAP %s, %s, made %t", version, name, made), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						b := &slotBackend{}
+						cfg := tc.config
+						cfg.MaxConcurrentBackendCalls, cfg.StatusCacheTTL = 1, time.Hour
+						h := newTestHandler(t, b.all(), cfg, bubbleClock{})
+						reply(h, getStatusRequestBody("prime"))
+						hang := make(chan struct{})
+						release := func() {}
+						if made {
+							b.setHook(func(method string) {
+								if method == "Write" {
+									<-hang
+								}
+							})
+						} else {
+							release = occupy(h)
+						}
+						body := writeRequestBody("a", "int", "1", false)
+						if tc.deadline {
+							body = strings.Replace(body, `<Options `,
+								`<Options RequestDeadline="`+time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)+`" `, 1)
+						}
+						if version == "1.2" {
+							body = soap12(body)
+						}
+						if name == "shutting down" {
+							time.AfterFunc(time.Second, h.BeginShutdown)
+						}
+						got := reply(h, body)
+						want, not := notReached, open
+						if made {
+							want, not = open, notReached
+						}
+						if !strings.Contains(got, "E_TIMEDOUT") || !strings.Contains(got, want) || strings.Contains(got, not) {
+							t.Errorf("%s", got)
+						}
+						if (version == "1.2") != strings.Contains(got, soap.NS12) {
+							t.Errorf("not in SOAP %s: %s", version, got)
+						}
+						release()
+						close(hang)
+						synctest.Wait()
+						if !made && b.count("Write") != 0 {
+							t.Error("written after all")
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// TestBackendCalls_PanicFreesSlot: a call that panics, or ends its goroutine,
+// has returned, at each of the three places that release a slot.
+func TestBackendCalls_PanicFreesSlot(t *testing.T) {
+	for name, tc := range map[string]struct{ method, body string }{
+		"a request's call":      {"Browse", browseRequestBody()},
+		"a subscription's call": {"Read", subscribeRequestBody("a", "c", true)},
+		"WatchItems":            {"WatchItems", deadbandSubscribeBody("pushed")},
+	} {
+		for how, end := range map[string]func(){"panic": func() { panic("boom") }, "Goexit": runtime.Goexit} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := &slotBackend{}
+					h := newTestHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour}, bubbleClock{})
+					reply(h, getStatusRequestBody("prime"))
+					var done atomic.Bool
+					b.setHook(func(method string) {
+						if method == tc.method && !done.Swap(true) {
+							end()
+						}
+					})
+					reply(h, tc.body)
+					if !done.Load() {
+						t.Fatalf("%s was not called", tc.method)
+					}
+					if got := reply(h, getPropertiesRequestBody("a")); !strings.HasPrefix(got, "200 ") {
+						t.Errorf("no slot is left: %s", got)
+					}
+				})
+			})
+		}
+	}
 }

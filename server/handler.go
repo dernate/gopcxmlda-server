@@ -65,10 +65,14 @@ type Handler struct {
 	// itself timed out and freed its MaxConcurrentRequests slot, so the
 	// leak scaled with the request RATE and nothing bounded it. A channel
 	// send composes with ctx.Done() in one select and costs no goroutine.
-	statusLock  chan struct{}
-	statusVal   backend.ServerStatus
-	statusFresh time.Time
-	statusOK    bool
+	statusLock chan struct{}
+	// statusTicket is that of the fetch for the cache in flight, so that
+	// requests that give it up can tell whether the backend was called; nil
+	// without Config.MaxConcurrentBackendCalls.
+	statusTicket atomic.Pointer[backendslots.Ticket]
+	statusVal    backend.ServerStatus
+	statusFresh  time.Time
+	statusOK     bool
 	// lastCheck is the outcome of the last completed status fetch, failed
 	// ones included; nil before the first. Apart from the cache, so that
 	// Stats can read it while a fetch holds the lock.
@@ -306,7 +310,7 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 	select {
 	case h.statusLock <- struct{}{}:
 	case <-ctx.Done():
-		return backend.ServerStatus{}, ctx.Err()
+		return backend.ServerStatus{}, h.statusGivenUp(ctx)
 	}
 	now := h.clk.Now()
 	if h.statusOK && now.Sub(h.statusFresh) < h.cfg.StatusCacheTTL {
@@ -355,7 +359,10 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		// context is cancelled when it ends, answered or given up.
 		fetchCtx, endFetch := context.WithCancel(context.WithoutCancel(ctx))
 		defer endFetch()
-		f.st, f.err = observeBackend(fetchCtx, h, "GetStatus", h.cfg.BackendTimeout,
+		ticket := h.calls.Ticket()
+		h.statusTicket.Store(ticket)
+		defer h.statusTicket.Store(nil)
+		f.st, f.err = observeTicket(fetchCtx, h, "GetStatus", h.cfg.BackendTimeout, ticket,
 			func(ctx context.Context) (backend.ServerStatus, error) {
 				return h.backend.Status.GetStatus(ctx)
 			})
@@ -372,8 +379,17 @@ func (h *Handler) statusFor(ctx context.Context, opName string) (backend.ServerS
 		}
 		return f.st, nil
 	case <-ctx.Done():
-		return backend.ServerStatus{}, ctx.Err()
+		return backend.ServerStatus{}, h.statusGivenUp(ctx)
 	}
+}
+
+// statusGivenUp is the error of a request that stops waiting for the fetch of
+// the state.
+func (h *Handler) statusGivenUp(ctx context.Context) error {
+	if t := h.statusTicket.Load(); t.Waiting() {
+		return t.NotEntered(ctx.Err())
+	}
+	return ctx.Err()
 }
 
 // statusFetch is the outcome of one GetStatus call.
