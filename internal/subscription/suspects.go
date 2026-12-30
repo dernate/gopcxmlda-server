@@ -186,18 +186,20 @@ func (s *subState) nextTest(now time.Time) (items []*itemState, due time.Time) {
 		// Dead items would only make it hang. They have their turn when no
 		// others are left.
 		for _, it := range q.queue {
-			if !it.dead {
+			if !it.dead && s.tested(it) {
 				items = append(items, it)
 			}
 		}
 		if len(items) == 0 {
-			items = slices.Clone(q.queue)
+			items = slices.DeleteFunc(slices.Clone(q.queue), func(it *itemState) bool { return !s.tested(it) })
 		}
-		return items, latest(now, q.notBefore)
+		if len(items) > 0 {
+			return items, latest(now, q.notBefore)
+		}
 	}
 	var next *itemState
 	for _, it := range q.queue {
-		if possible := repeatPossible || it.returned && running < returnedCalls; !possible {
+		if possible := repeatPossible || it.returned && running < returnedCalls; !possible || !s.tested(it) {
 			continue
 		}
 		at := latest(now, q.notBefore)
@@ -228,6 +230,10 @@ func (s *subState) nextTest(now time.Time) (items []*itemState, due time.Time) {
 	}
 	return []*itemState{next}, due
 }
+
+// tested reports whether the suspect it is to be tested: of a watched item,
+// only while there is something to read it for. s.mu must be held.
+func (s *subState) tested(it *itemState) bool { return !s.pushed || it.wanted }
 
 func latest(t time.Time, others ...time.Time) time.Time {
 	for _, o := range others {

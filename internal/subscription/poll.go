@@ -81,11 +81,11 @@ func (s *subState) nextWake() (time.Time, bool) {
 			next, found = t, true
 		}
 	}
-	if !s.polling {
+	if !s.polling && !s.pushed {
 		return next, false
 	}
 	for _, it := range s.items {
-		if it.reading || it.suspect {
+		if it.reading || it.suspect || s.pushed && !it.wanted {
 			continue
 		}
 		it.mu.Lock()
@@ -224,8 +224,8 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 	var batch []*itemState
 	var again time.Time // when the first item of batch is due the next time
 	for _, it := range s.items {
-		if !it.reading && !it.suspect && it.takeIfDue(now) {
-			it.reading = true
+		if !it.reading && !it.suspect && (!s.pushed || it.wanted) && it.takeIfDue(now) {
+			it.begin()
 			batch = append(batch, it)
 			if next := it.dueAt(); len(batch) == 1 || next.Before(again) {
 				again = next
@@ -234,8 +234,8 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 	}
 	if len(batch) > 0 {
 		for _, it := range s.items {
-			if !it.reading && !it.suspect && it.takeIfAlmostDue(now, again) {
-				it.reading = true
+			if !it.reading && !it.suspect && (!s.pushed || it.wanted) && it.takeIfAlmostDue(now, again) {
+				it.begin()
 				batch = append(batch, it)
 			}
 		}
@@ -329,6 +329,8 @@ func (s *subState) takeTest(now time.Time) []*itemState {
 	s.testing = true
 	for _, it := range items {
 		it.skipTo(now)
+		it.begin()
+		it.reading = false // testing says it
 	}
 	return items
 }
@@ -371,6 +373,7 @@ func (it *itemState) skipTo(now time.Time) {
 // pollItems reads items and records the outcome.
 func (m *Manager) pollItems(s *subState, items []*itemState) {
 	var hung *pendingCall
+	defer m.readOver(s) // last
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -395,7 +398,7 @@ func (m *Manager) pollItems(s *subState, items []*itemState) {
 		hung = nil
 		return
 	}
-	m.applyPoll(s, items, results, err)
+	m.applyRead(s, items, results, err)
 }
 
 // testSuspects reads items to find out whether they answer again. The caller
@@ -412,6 +415,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) {
 		retry = retry || it.dead && !it.returned
 	}
 	s.mu.Unlock()
+	defer m.readOver(s) // last
 	defer func() {
 		s.mu.Lock()
 		s.testing = false
@@ -427,7 +431,7 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) {
 	}
 	// First, so that an item is not read by anybody else until its result
 	// has been recorded.
-	m.applyPoll(s, items, results, err)
+	m.applyRead(s, items, results, err)
 	now := m.clock.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -441,6 +445,19 @@ func (m *Manager) testSuspects(s *subState, items []*itemState) {
 	default:
 		s.testAnswered(items, took)
 	}
+}
+
+// applyRead records the outcome of a read of items, or of a read that was not
+// made (err), in the way of the subscription's mode.
+func (m *Manager) applyRead(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], err error) {
+	s.mu.Lock()
+	pushed := s.pushed
+	s.mu.Unlock()
+	if pushed {
+		m.recordReread(s, items, results, err)
+		return
+	}
+	m.applyPoll(s, items, results, err)
 }
 
 // applyPoll records the outcome of a read of items, or of a read that was

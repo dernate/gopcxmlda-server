@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
-	"github.com/dernate/gopcxmlda-server/clock"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
 )
 
 // startPush begins push-mode refresh for s using cn: exactly one
@@ -126,13 +126,19 @@ func (m *Manager) startPush(ctx context.Context, s *subState, cn backend.ChangeN
 			return
 		}
 		s.setPushed(true)
-		reread := m.startReread(s, items)
+		s.mu.Lock()
+		s.applyCh, s.drainEnded = make(chan func()), make(chan struct{})
+		s.mu.Unlock()
+		s.readAfterWatch(items, m.clock.Now())
+		m.goTracked(func() { m.pollItems(s, items) })
 		if !m.goTracked(func() {
+			defer close(s.drainEnded)
 			defer stopWatch()
 			defer m.recoverBackgroundPanic("drainPush")
-			m.drainPush(s, res.ch, byRef, items, reread)
+			m.drainPush(s, res.ch, byRef, items)
 		}) {
 			stopWatch()
+			close(s.drainEnded)
 		}
 		return
 	case <-timeout.C():
@@ -196,45 +202,17 @@ func discardEvents(ctx context.Context, ch <-chan backend.ChangeEvent) {
 // poll-mode instead of silently going stale forever, the same way a
 // failed initial WatchItems call already does in startPush.
 //
-// Meanwhile it takes rereadWatched's result from reread, for the items the
-// backend has not sent anything about since that read was started: it must
-// not follow an event that may be more recent.
-//
-// After an event that came late, older than a value already known of its item
-// (itemState.arrive), the items are read once more after one sampling period.
-// If the events merely lagged behind or were out of order, that read finds
-// nothing new. If their timestamps are what is wrong — a device whose clock
-// is behind the one that stamps its reads — it delivers what they were
-// about.
-//
-// A read that fails, or is not made, is tried again after a sampling period,
-// for as long as it is needed: until every item has been read once or has had
-// an event in order, so that nothing that fell before the watch is missed for
-// good, and while a late event has not been followed up.
+// It also says which of the watched items are to be read (below), and records
+// the outcome of those reads, between events: so the result of a read never
+// follows an event that has been received while it was being made.
 func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState,
-	items []*itemState, reread <-chan []backend.Result[backend.ItemSample]) {
-	seen := make(map[backend.ItemRef]bool)
-	// unread are the items that have neither been read since the watch began
-	// nor had an event in order: what changed before that may be unknown.
-	unread := make(map[*itemState]bool, len(items))
-	for _, it := range items {
-		unread[it] = true
-	}
-	var verify clock.Timer
-	var verifyAt <-chan time.Time
-	defer func() {
-		if verify != nil {
-			verify.Stop()
-		}
-	}()
-	arm := func() {
-		verify = m.clock.NewTimer(s.minSamplingRate())
-		verifyAt = verify.C()
-	}
+	items []*itemState) {
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
+		case record := <-s.applyCh:
+			record()
 		case ev, ok := <-ch:
 			if !ok {
 				if s.ctx.Err() == nil {
@@ -243,84 +221,149 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 				}
 				return
 			}
-			switch late := m.handlePushEvent(s, ev, byRef); {
-			case !late:
-				if seen != nil {
-					seen[ev.Ref] = true
-				}
-				for _, it := range byRef[ev.Ref] {
-					delete(unread, it)
-				}
-			case verifyAt == nil:
-				arm()
+			if m.handlePushEvent(s, ev, byRef) {
+				s.askRead(items, m.clock.Now().Add(s.minSamplingRate()))
+				m.schedulePoll(s)
+			} else {
+				s.heard(byRef[ev.Ref])
 			}
-		case results := <-reread:
-			again := m.applyReread(s, items, results, seen, unread)
-			reread, seen = nil, nil
-			if again && verifyAt == nil {
-				arm()
-			}
-			s.rereads.Add(1)
-		case <-verifyAt:
-			if reread != nil {
-				arm()
-				continue
-			}
-			verify, verifyAt = nil, nil
-			reread, seen = m.startReread(s, items), make(map[backend.ItemRef]bool)
 		}
 	}
 }
 
-// startReread runs rereadWatched in the background.
-func (m *Manager) startReread(s *subState, items []*itemState) <-chan []backend.Result[backend.ItemSample] {
-	// Buffered, so that the goroutine ends even if drainPush has.
-	results := make(chan []backend.Result[backend.ItemSample], 1)
-	m.goTracked(func() { results <- m.rereadWatched(s, items) })
-	return results
+// The reads of watched items.
+//
+// The items of a pushed subscription are read once after the watch has been set
+// up: a change that fell between Subscribe's initial read and the start of the
+// watch is in neither, and backends are not required to send an initial event.
+// And after an event that came late, older than a value already known of its
+// item (itemState.arrive), they are read once more one sampling period later.
+// If the events merely lagged behind or were out of order, that read finds
+// nothing new. If their timestamps are what is wrong — a device whose clock is
+// behind the one that stamps its reads — it delivers what they were about.
+//
+// The poll engine makes these reads, of the items that are itemState.wanted,
+// and it treats them as it does polled ones: one that does not answer becomes
+// a suspect and is read by itself (suspects.go), and one that fails is read
+// again no sooner than its sampling rate allows. That goes on for as long as
+// the read is needed: until the item has been read once or has had an event in
+// order, and while a late event has not been followed up.
+
+// recordReread has applyReread run on the goroutine of drainPush, or runs it
+// itself if there is none any more.
+func (m *Manager) recordReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], err error) {
+	s.mu.Lock()
+	applyCh, drainEnded := s.applyCh, s.drainEnded
+	s.mu.Unlock()
+	if applyCh == nil {
+		m.applyReread(s, items, results, err)
+		return
+	}
+	done := make(chan struct{})
+	record := func() {
+		defer close(done)
+		defer m.recoverBackgroundPanic("drainPush")
+		m.applyReread(s, items, results, err)
+	}
+	select {
+	case applyCh <- record:
+		<-done
+	case <-drainEnded:
+		if s.ctx.Err() == nil {
+			record()
+		}
+	}
 }
 
-// rereadWatched reads s's items once more after their watch has been set
-// up. A change that fell between Subscribe's initial read and the start of
-// the watch is in neither, and backends are not required to send an
-// initial event; without this read, a value that changed in that gap and
-// then stayed was never delivered.
-func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Result[backend.ItemSample] {
-	release, err := m.pollSlot(s, m.pollSem, 0)
-	if err != nil {
-		return nil // cancelled
+// readAfterWatch marks items, all of a subscription whose watch has just been
+// set up, as being read, for pollItems.
+func (s *subState) readAfterWatch(items []*itemState, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range items {
+		it.wanted, it.unread = true, true
+		it.mu.Lock()
+		it.nextDue = now
+		it.mu.Unlock()
+		it.takeIfDue(now)
+		it.begin()
 	}
-	defer release()
-	results, _, err := m.readForPoll(s, items, false, false)
+}
+
+// begin marks it as part of a read that starts now, after takeIfDue or
+// skipTo. The subState's mu must be held.
+func (it *itemState) begin() {
+	it.reading = true
+	it.askedBefore = it.asked
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	it.eventsBefore, it.notBefore = it.events, it.nextDue
+}
+
+// askRead asks for items to be read at due, those that have failed no sooner
+// than their own rate allows. Suspects keep to their tests' times.
+func (s *subState) askRead(items []*itemState, due time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range items {
+		it.asked++
+		if !it.suspect && (!it.wanted || it.reading) {
+			it.mu.Lock()
+			it.nextDue = due
+			if it.failed {
+				it.nextDue = latest(due, it.notBefore)
+			}
+			it.mu.Unlock()
+		}
+		it.wanted = true
+	}
+}
+
+// heard records that items have had an event in order, so that there is
+// nothing left that a read which fails would have to make up for.
+func (s *subState) heard(items []*itemState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range items {
+		it.unread = false
+		if it.suspect {
+			it.wanted = false
+		}
+	}
+}
+
+// applyReread records the outcome of a read of watched items, or of a read that
+// was not made (err). A failure changes nothing for the client: what the watch
+// says about an item stands.
+func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], err error) {
 	if err == nil && len(results) != len(items) {
 		err = errResultCount
 	}
-	if err != nil {
-		if s.ctx.Err() == nil {
-			// Bounded: it can come back every sampling period, for every
-			// subscription of a device.
-			m.problems.Log(m.clock.Now(), m.log.Warn, "re-read", s.handle.Short(),
-				"subscription: reading the watched items failed",
-				"handle", s.handle.Short(), "error", err.Error())
-		}
-		return nil
+	switch {
+	case err == nil:
+	// Bounded: they can come back every sampling period, for every
+	// subscription of a device.
+	case errors.Is(err, backendslots.ErrNotEntered), errors.Is(err, errCallRefused), errors.Is(err, errNoPollSlot):
+		m.problems.Log(m.clock.Now(), m.log.Warn, "re-read not called", s.handle.Short(),
+			"subscription: Read of the watched items not called", "handle", s.handle.Short(), "error", err.Error())
+	default:
+		m.problems.Log(m.clock.Now(), m.log.Warn, "re-read", s.handle.Short(),
+			"subscription: reading the watched items failed", "handle", s.handle.Short(), "error", err.Error())
 	}
-	return results
-}
 
-// applyReread applies rereadWatched's results to every item not in seen
-// (itemState.reread); results is nil if there are none. It takes the items
-// that have been read out of unread, and reports whether the read has to be
-// made again, because it has failed for an item that is in unread or has had a
-// late event (drainPush).
-func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool, unread map[*itemState]bool) (again bool) {
 	changed := false
 	cmp := comparisons{}
 	for i, it := range items {
-		if results == nil || isFailure(results[i].ResultID) {
-			needed := it.unverified() || unread[it]
-			again = again || needed
-			if needed && results != nil {
+		if err != nil || isFailure(results[i].ResultID) {
+			unverified := it.unverified()
+			s.mu.Lock()
+			needed := unverified || it.unread
+			it.failed, it.wanted = true, needed || it.asked != it.askedBefore
+			it.mu.Lock()
+			it.nextDue = latest(it.nextDue, it.notBefore)
+			it.mu.Unlock()
+			s.mu.Unlock()
+			if needed && err == nil {
 				m.problems.Log(m.clock.Now(), m.log.Warn, "re-read item", it.ref.ItemPath+" "+it.ref.ItemName,
 					"subscription: a watched item could not be read, it is tried again",
 					"handle", s.handle.Short(), "itemPath", it.ref.ItemPath, "itemName", it.ref.ItemName,
@@ -328,12 +371,14 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 			}
 			continue
 		}
-		delete(unread, it)
-		if seen[it.ref] {
-			continue
-		}
-		new, setBack := it.reread(results[i], m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp)
+		s.mu.Lock()
+		since := it.eventsBefore
+		s.mu.Unlock()
+		new, setBack := it.reread(results[i], since, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp)
 		changed = changed || new
+		s.mu.Lock()
+		it.failed, it.unread, it.wanted = false, false, it.asked != it.askedBefore
+		s.mu.Unlock()
 		if !setBack.IsZero() {
 			m.problems.Log(m.clock.Now(), m.log.Warn, "clock set back", it.ref.ItemPath+" "+it.ref.ItemName,
 				"subscription: a read of a watched item is older than a value known of it, the item's time goes back",
@@ -344,7 +389,20 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 	if changed {
 		s.notifyChanged()
 	}
-	return again
+}
+
+// readOver counts a read of watched items once everything about it has been
+// recorded, and arms the timer for what it has left to be read.
+func (m *Manager) readOver(s *subState) {
+	s.mu.Lock()
+	pushed := s.pushed
+	s.mu.Unlock()
+	// Also after a fallback to polling meanwhile, which found the items being
+	// read.
+	m.schedulePoll(s)
+	if pushed {
+		s.rereads.Add(1)
+	}
 }
 
 // handlePushEvent processes one backend-supplied ChangeEvent, recovering

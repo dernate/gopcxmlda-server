@@ -529,7 +529,8 @@ type WatchRequest struct {
 // After an event that is older than a value the server knows of its item, the
 // server reads the subscription's items again, a sampling period later, so that
 // what a dropped event was about is not lost for good. It repeats a read that
-// fails. Such a read can be older than what the server knows of the item. If it
+// fails, of an item no more often than if it polled it (see ChangeNotifier).
+// Such a read can be older than what the server knows of the item. If it
 // is not older than the last of those events, the server takes its time for
 // that of the item from then on, so that a clock that has been set back does not
 // silence the item: the client can then get a value with an older timestamp than
@@ -624,7 +625,10 @@ type SamplingRateReviser interface {
 //
 // The server reads the items itself after WatchItems, and repeats that until
 // each of them has been read or has had an event in order. It reads them again
-// after an event that came late (see ChangeEvent).
+// after an event that came late (see ChangeEvent). For these reads an item is
+// treated like a polled one: one that fails is read again at its sampling rate,
+// and one that keeps a Read from returning is read by itself, less often the
+// longer that lasts.
 type ChangeNotifier interface {
 	// WatchItems is called once per OPC subscription's item set. The
 	// backend pushes on the returned channel and must close it when ctx

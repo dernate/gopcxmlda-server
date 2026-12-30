@@ -93,6 +93,7 @@ func (it *itemState) arrive(sample backend.ItemSample, resultID xmlda.ErrorCode,
 			it.newest = at
 		}
 		it.late = time.Time{}
+		it.events++
 		a.changed = it.apply(sample, resultID, diagnosticInfo, maxBuffer, budget, metrics, cmp)
 		return a
 	}
@@ -185,13 +186,16 @@ func (it *itemState) insert(u, present update, maxBuffer int, budget *sampleBudg
 // times then go back to that of the read, so that it does not stay silent
 // until its clock has caught up; setBack is the time they went back from.
 //
+// An event in order since the read began, when the item had had since of them,
+// says more than the read.
+//
 // Critical conditions are left out, and so are items that have one: reporting
 // them is the watch's business, and nothing would take back one it does not
 // know about.
-func (it *itemState) reread(res backend.Result[backend.ItemSample], maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics, cmp comparisons) (changed bool, setBack time.Time) {
+func (it *itemState) reread(res backend.Result[backend.ItemSample], since uint64, maxBuffer int, budget *sampleBudget, metrics telemetry.Metrics, cmp comparisons) (changed bool, setBack time.Time) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	if it.released || isFailure(it.lastResultID) || isFailure(res.ResultID) {
+	if it.released || it.events != since || isFailure(it.lastResultID) || isFailure(res.ResultID) {
 		return false, setBack
 	}
 	if at := timeOf(res.Value, it.newest); at.Before(it.newest) {

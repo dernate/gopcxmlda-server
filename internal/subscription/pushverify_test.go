@@ -103,7 +103,8 @@ func TestPush_VerificationWithoutASlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &laggingReader{ch: make(chan backend.ChangeEvent), reads: []backend.ItemSample{at(1, 100), at(1, 100), at(2, 105)}}
 		calls := backendslots.New(1)
-		m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, nil, nil, Config{ReapInterval: time.Hour, BackendTimeout: time.Second, Calls: calls})
+		log := newLogCounter()
+		m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, log, nil, Config{ReapInterval: time.Hour, BackendTimeout: time.Second, Calls: calls})
 		defer shutdownManager(t, m)
 		h := createOneItem(t, m, tableRef, time.Second, true)
 		synctest.Wait()
@@ -113,9 +114,14 @@ func TestPush_VerificationWithoutASlot(t *testing.T) {
 		if n := r.count(); n != 2 {
 			t.Errorf("%d reads, want none while there is no slot", n)
 		}
-		// One attempt per period, each waiting for a slot for its timeout.
-		if n := m.subs[h].rereads.Load(); n < 4 || n > 6 {
-			t.Errorf("%d reads given up in 10 s, want about 5", n-1)
+		// At most one attempt per period, as of a polled item, each waiting
+		// for a slot for its timeout.
+		if n := m.subs[h].rereads.Load() - 1; n < 4 || n > 10 {
+			t.Errorf("%d reads given up in 10 s, want 4 to 10", n)
+		}
+		// The log says that it was not made, not that the device failed.
+		if notCalled, failed := log.count("Read of the watched items not called"), log.count("reading the watched items failed"); notCalled != 1 || failed != 0 {
+			t.Errorf("%d warnings that the read was not made and %d that it failed, want 1 and 0", notCalled, failed)
 		}
 		release()
 		time.Sleep(3 * time.Second)

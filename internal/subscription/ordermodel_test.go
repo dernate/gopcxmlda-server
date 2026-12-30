@@ -52,6 +52,8 @@ func (e orderEntry) String() string {
 
 // orderItem is what the rules say about one item.
 type orderItem struct {
+	// wanted says that the next read after a late event includes the item.
+	wanted   bool
 	name     string
 	buffered bool
 	band     int
@@ -521,6 +523,9 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 		drained()
 		if late {
 			armed = true
+			for _, other := range model.items {
+				other.wanted = true
+			}
 			stats["late"]++
 			if recovering {
 				stats["recovered"]++
@@ -550,13 +555,19 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 		}
 		armed = false
 		for _, it := range model.items {
+			if !it.wanted {
+				continue
+			}
 			e := r.items[it.name]
 			note("read %s %d ts %d %s (T %d, late %d)", it.name, e.val, e.ts, e.code.Local, it.T, it.late)
 			if e.code.IsError() {
 				stats["read failed"]++
-				armed = armed || it.late != 0 && !it.present.code.IsError()
+				// Only what still needs it is read again.
+				it.wanted = it.late != 0 && !it.present.code.IsError()
+				armed = armed || it.wanted
 				continue
 			}
+			it.wanted = false
 			n := it.setBacks
 			model.read(it, e.val, e.ts)
 			stats["stepped back"] += it.setBacks - n

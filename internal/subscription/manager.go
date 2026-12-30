@@ -381,7 +381,9 @@ type itemState struct {
 	// item, see order.go. base is the state before the first entry of buffer,
 	// if that is not empty.
 	newest, floor, late time.Time
-	base                update
+	// events counts the pushed events that were not late.
+	events uint64
+	base   update
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.
@@ -420,6 +422,16 @@ type itemState struct {
 	// dead says that a read of only this suspect hung, returned that a hung
 	// read of it has returned, and none of only this item is stuck since.
 	dead, returned bool
+	// For the reads of a watched item (push.go). wanted says that it is to be
+	// read, unread that it has neither been read since the watch began nor had
+	// an event in order, failed that its latest read failed. asked counts the
+	// requests for a read, askedBefore is its value and eventsBefore that of
+	// events when the latest read began, and notBefore is when a polled item
+	// would be read after that one.
+	wanted, unread, failed bool
+	asked, askedBefore     uint32
+	eventsBefore           uint64
+	notBefore              time.Time
 }
 
 // subState is one subscription's full state.
@@ -453,8 +465,12 @@ type subState struct {
 	// unchanged up to now; polling, that this engine reads the items. At
 	// most one is set.
 	pushed, polling bool
-	// rereads counts the results of rereadWatched that have been dealt with.
+	// rereads counts the reads of watched items that have been dealt with.
 	rereads atomic.Int32
+	// applyCh takes what drainPush is to record of a read of watched items,
+	// while drainEnded is open. Both are set once, when the watch begins.
+	applyCh    chan func()
+	drainEnded chan struct{}
 
 	// suspects are the items whose reads hung, testing says that a test of
 	// some is in flight (suspects.go).
