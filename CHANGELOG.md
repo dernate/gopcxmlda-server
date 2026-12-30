@@ -119,6 +119,7 @@ work towards the first beta. Code that uses the library: read
 - `Browse` and `GetProperties` find vendor properties by qualified name and accept standard names without a prefix.
 - Requests from another web origin get 403; OPC clients send no `Origin` and are not affected.
 - A request body that arrives too slowly gets 408.
+- The fault of a `Write` that the server gives up before it calls the backend says that the items were not written: for a `RequestDeadline` that has passed, and for a server state that could not be had.
 
 ### Fixed — data loss and correctness
 
@@ -166,6 +167,7 @@ work towards the first beta. Code that uses the library: read
 - `backendtest` waits at most 30 s for a backend call (longer for large reads), with no setting to change it. With large fixtures or slow devices, give `go test` a longer `-timeout`.
 - The example backend keeps an item's type and range on `Write`, understands DA name filters, answers a `VendorFilter` with `E_INVALIDFILTER`, and falls back to polling when a watcher lags.
 - `xmlda.Value.UnmarshalText`, which always returns an error: decoding into a `Value` fails instead of leaving it empty.
+- `server.Config.MaxConcurrentBackendCalls` bounds how many calls are inside the backend of a `Handler` at once, of all methods together (1 for a device that takes one request at a time). Calls wait in the order of coming, within their own timeouts. Default 0: no bound. With a bound, `ObserveBackendLatency` includes the wait, and a `Write` that got no slot is answered `E_TIMEDOUT` with "The items were not written: the server could not reach the device in time."
 
 ### Performance
 
