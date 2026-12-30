@@ -284,13 +284,14 @@ func TestBackendCalls_WaitingEndsLikeATimeout(t *testing.T) {
 						switch {
 						case limit == 0:
 							// The backend itself does not answer.
-							reached := site.after == ""
+							var reached atomic.Bool // calls can be made at once
+							reached.Store(site.after == "")
 							b.setHook(func(method string) {
 								switch {
-								case method == site.method && reached:
+								case method == site.method && reached.Load():
 									<-hang
 								case method == site.after:
-									reached = true
+									reached.Store(true)
 								}
 							})
 						case site.after == "":
