@@ -145,7 +145,17 @@ func (it *itemState) takeIfDue(now time.Time) bool {
 func (m *Manager) schedulePoll(s *subState) {
 	s.mu.Lock()
 	next, ok := s.nextWake()
-	if !ok || s.ctx.Err() != nil || s.armed && !s.armedFor.After(next) {
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	m.armPoll(s, next)
+}
+
+// armPoll arms s's poll timer for next, unless it is armed for that or an
+// earlier time already. s.mu must be held, and is released.
+func (m *Manager) armPoll(s *subState, next time.Time) {
+	if s.ctx.Err() != nil || s.armed && !s.armedFor.After(next) {
 		s.mu.Unlock()
 		return
 	}
@@ -225,7 +235,7 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 	var again time.Time // when the first item of batch is due the next time
 	for _, it := range s.items {
 		if !it.reading && !it.suspect && (!s.pushed || it.wanted) && it.takeIfDue(now) {
-			it.begin()
+			it.begin(now)
 			batch = append(batch, it)
 			if next := it.dueAt(); len(batch) == 1 || next.Before(again) {
 				again = next
@@ -235,7 +245,7 @@ func (m *Manager) pollTick(s *subState, gen uint64, due time.Time) {
 	if len(batch) > 0 {
 		for _, it := range s.items {
 			if !it.reading && !it.suspect && (!s.pushed || it.wanted) && it.takeIfAlmostDue(now, again) {
-				it.begin()
+				it.begin(now)
 				batch = append(batch, it)
 			}
 		}
@@ -329,7 +339,7 @@ func (s *subState) takeTest(now time.Time) []*itemState {
 	s.testing = true
 	for _, it := range items {
 		it.skipTo(now)
-		it.begin()
+		it.begin(now)
 		it.reading = false // testing says it
 	}
 	return items

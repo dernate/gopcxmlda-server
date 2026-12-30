@@ -52,8 +52,6 @@ func (e orderEntry) String() string {
 
 // orderItem is what the rules say about one item.
 type orderItem struct {
-	// wanted says that the next read after a late event includes the item.
-	wanted   bool
 	name     string
 	buffered bool
 	band     int
@@ -82,6 +80,40 @@ type orderItem struct {
 	lastDated, setBacks int
 
 	dropped int // events that are older than floor
+
+	// When the item is read for late events (R7), in seconds of the server's
+	// clock: wanted says that it is to be, at due; readAt is when it was last
+	// read, verified how often since the last event in order. reading says
+	// that a read is under way, asked that an event has come late since it
+	// began, and began what was known then: the number of events in order,
+	// and late.
+	wanted, reading, asked bool
+	due, readAt, verified  int
+	events                 int
+	began                  struct{ events, late int }
+}
+
+// ask is what a late event does at now to the reading of an item (R7): a read
+// of it, one period (a second here) later. After reads that late events have
+// followed, the next comes no sooner than 2, 4, 8 ... periods after the last,
+// at most a minute.
+func (it *orderItem) ask(now int) {
+	if it.reading {
+		it.asked = true
+	}
+	if !it.wanted || it.reading {
+		it.due = max(now+1, it.readAt+min(60, 1<<min(it.verified, 10)))
+	}
+	it.wanted = true
+}
+
+// heard is what an event in order does: it takes such a read back and ends the
+// growing of the waits.
+func (it *orderItem) heard() {
+	it.verified, it.asked = 0, false
+	if !it.reading {
+		it.wanted = false
+	}
 }
 
 // differs reports whether b is a change after a (rule R5).
@@ -188,6 +220,8 @@ func (m *orderModel) event(it *orderItem, s orderState, ts int) (late bool) {
 			it.T, it.present = at, orderEntry{orderState: s, ts: ts}
 		}
 		it.late = 0
+		it.events++
+		it.heard()
 		m.add(it, it.presentAt())
 		return false
 	}
@@ -239,17 +273,41 @@ func (m *orderModel) event(it *orderItem, s orderState, ts int) (late bool) {
 	return true
 }
 
-// read applies R8 to a read of a watched item.
+// begin is what a read of an item, made at now for a late event, starts with.
+func (it *orderItem) begin(now int) {
+	it.reading, it.asked = true, false
+	it.readAt = now
+	it.verified++
+	it.began.events, it.began.late = it.events, it.late
+}
+
+// readFails is the end of a read of it that has failed at now (R7): it is made
+// again, a period later, if an event that came late has not been followed up.
+func (it *orderItem) readFails(now int) {
+	needed := it.late != 0 && !it.present.code.IsError()
+	it.reading = false
+	it.wanted = needed || it.asked
+	if !it.asked {
+		it.due = now + 1
+	}
+}
+
+// read applies R8 to a read of a watched item that has ended well. A read says
+// nothing if an event in order has come since it began. A late event that has
+// come meanwhile does not count against it, and stays to be followed up.
 func (m *orderModel) read(it *orderItem, val, ts int) {
-	if it.present.code.IsError() {
+	it.reading = false
+	it.wanted = it.asked
+	if it.events != it.began.events || it.present.code.IsError() {
 		return
 	}
 	at := ts
 	if ts < 0 {
 		at = it.T
 	}
+	followedUp := !it.asked
 	if at < it.T {
-		if it.late == 0 || at < it.late {
+		if it.began.late == 0 || at < it.began.late {
 			return
 		}
 		// A step back.
@@ -262,7 +320,10 @@ func (m *orderModel) read(it *orderItem, val, ts int) {
 		it.before.at = min(it.before.at, at)
 		it.setBacks++
 	}
-	it.T, it.late = at, 0
+	it.T = at
+	if followedUp {
+		it.late = 0
+	}
 	it.present = orderEntry{orderState: orderState{val: val}, ts: ts}
 	m.add(it, it.presentAt())
 }
@@ -349,12 +410,23 @@ type orderReader struct {
 	mu    sync.Mutex
 	items map[string]orderEntry // what a read says; a code: it fails
 	ch    chan backend.ChangeEvent
+	// With started set, a read says so once it has its values, and returns
+	// when resume is closed.
+	started, resume chan struct{}
 }
 
 func orderSample(val, ts int) backend.ItemSample { return at(float64(val), ts) }
 
 func (r *orderReader) Read(_ context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
 	r.mu.Lock()
+	started, resume := r.started, r.resume
+	r.started = nil
+	defer func() {
+		if started != nil {
+			close(started)
+			<-resume
+		}
+	}()
 	defer r.mu.Unlock()
 	out := make([]backend.Result[backend.ItemSample], len(items))
 	for i, it := range items {
@@ -419,6 +491,7 @@ func TestPush_OrderModel(t *testing.T) {
 	}
 	t.Logf("%d runs: %v", seeds, stats)
 	for _, k := range []string{"late", "dropped", "recovered", "read", "read failed", "stepped back", "delivered",
+		"during a read", "taken back", "waited",
 		"lost", "reduced", "all items", "overflow", "during a refresh"} {
 		if stats[k] == 0 && seeds >= 40 {
 			t.Errorf("the model never had: %s", k)
@@ -492,7 +565,8 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 	}
 	rereads(1)
 	idle := clk.PendingCount()
-	armed := false // the model's: a read after a late event is due
+	second := 0 // of the server's clock, which only verify moves
+	armed := func() bool { return model.items[0].wanted || model.items[1].wanted }
 	drained := func() { r.ch <- backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "nobody"}} }
 	now := 100 // of the device
 
@@ -517,14 +591,18 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 			ev.Sample = backend.ItemSample{Timestamp: ev.Sample.Timestamp}
 		}
 		recovering, dropped, present := !st.code.IsError() && it.present.code.IsError(), it.dropped, it.T
+		wanted := it.wanted
 		late := model.event(it, st, ts)
+		if wanted && !it.wanted {
+			stats["taken back"]++
+		}
 		note("event %s %v ts %d (T was %d): late %v", it.name, st, ts, present, late)
 		r.ch <- ev
 		drained()
 		if late {
-			armed = true
-			for _, other := range model.items {
-				other.wanted = true
+			it.ask(second)
+			if it.due > second+1 {
+				stats["waited"]++
 			}
 			stats["late"]++
 			if recovering {
@@ -534,8 +612,8 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 		stats["dropped"] += it.dropped - dropped
 	}
 
-	// verify lets the sampling period go by after which a late event is
-	// followed up (R7).
+	// verify lets a sampling period go by, after which the items that are due
+	// are read (R7). Now and then events come while the read is under way.
 	verify := func() {
 		for _, it := range model.items {
 			val, ts := 5*rng.Intn(7), now
@@ -553,29 +631,59 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 			r.items[it.name] = e
 			r.mu.Unlock()
 		}
-		armed = false
+		second++
+		var read []*orderItem
+		var says []orderEntry
 		for _, it := range model.items {
-			if !it.wanted {
-				continue
+			if it.wanted && it.due <= second {
+				it.begin(second)
+				read, says = append(read, it), append(says, r.items[it.name])
 			}
-			e := r.items[it.name]
+		}
+		n := s.rereads.Load()
+		if len(read) == 0 {
+			clk.Advance(time.Second)
+			if s.rereads.Load() != n {
+				fail("a read, of no item that is due")
+			}
+			return
+		}
+		started, resume := make(chan struct{}), make(chan struct{})
+		r.mu.Lock()
+		r.started, r.resume = started, resume
+		r.mu.Unlock()
+		advanced := make(chan struct{})
+		go func() {
+			defer close(advanced)
+			clk.Advance(time.Second)
+		}()
+		select {
+		case <-started:
+		case <-time.After(patience):
+			fail("the read did not come")
+		}
+		if rng.Intn(3) == 0 {
+			for range 1 + rng.Intn(4) {
+				stats["during a read"]++
+				event()
+			}
+		}
+		close(resume)
+		<-advanced
+		rereads(n + 1)
+		for k, it := range read {
+			e := says[k]
 			note("read %s %d ts %d %s (T %d, late %d)", it.name, e.val, e.ts, e.code.Local, it.T, it.late)
 			if e.code.IsError() {
 				stats["read failed"]++
-				// Only what still needs it is read again.
-				it.wanted = it.late != 0 && !it.present.code.IsError()
-				armed = armed || it.wanted
+				it.readFails(second)
 				continue
 			}
-			it.wanted = false
-			n := it.setBacks
+			sb := it.setBacks
 			model.read(it, e.val, e.ts)
-			stats["stepped back"] += it.setBacks - n
+			stats["stepped back"] += it.setBacks - sb
 		}
 		stats["read"]++
-		n := s.rereads.Load()
-		clk.Advance(time.Second)
-		rereads(n + 1)
 	}
 
 	// compare checks the engine's pending changes against the model and the
@@ -624,8 +732,9 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 				fail("%d budget slots, want %d", n, used+sending)
 			}
 		}
-		if want := idle + map[bool]int{true: 1}[armed]; clk.PendingCount() != want {
-			fail("%d timers pending, want %d (a read due: %v)", clk.PendingCount(), want, armed)
+		// A read that has been taken back may leave its timer behind.
+		if n := clk.PendingCount(); n > idle+1 || armed() && n != idle+1 && !model.items[0].reading && !model.items[1].reading {
+			fail("%d timers pending, want %d (a read due: %v)", n, idle+1, armed())
 		}
 	}
 
@@ -701,7 +810,7 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 			}
 			for range rng.Intn(4) {
 				stats["during a refresh"]++
-				if armed && rng.Intn(4) == 0 {
+				if armed() && rng.Intn(4) == 0 {
 					verify()
 				} else {
 					event()
@@ -763,7 +872,7 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 		switch k := rng.Intn(10); {
 		case k < 2:
 			refresh()
-		case k < 4 && armed:
+		case k < 4 && armed():
 			verify()
 		default:
 			event()

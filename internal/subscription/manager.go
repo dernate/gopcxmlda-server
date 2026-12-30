@@ -433,6 +433,10 @@ type itemState struct {
 	wanted, unread, failed bool
 	asked, askedBefore     uint32
 	notBefore              time.Time
+	// readAt is when the latest read began, verified how many reads have been
+	// made for late events since the last event in order (verifyDue).
+	readAt   time.Time
+	verified int
 }
 
 // subState is one subscription's full state.
