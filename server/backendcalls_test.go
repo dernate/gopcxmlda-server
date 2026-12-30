@@ -588,6 +588,43 @@ func TestBackendCalls_LogsIgnoredDeadbands(t *testing.T) {
 	})
 }
 
+// TestBackendCalls_CountsIgnoredDeadbands: of many subscriptions whose
+// deadbands are ignored the first eleven are named, and the others counted.
+func TestBackendCalls_CountsIgnoredDeadbands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h, log := newRecordedHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour})
+		var release func()
+		b.setHook(func(method string) {
+			if method == "ReviseSamplingRates" {
+				release = occupy(h)
+			}
+		})
+		for range 20 {
+			reply(h, deadbandSubscribeBody("polled"))
+			release()
+		}
+		if err := h.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		named, counted := 0, false
+		for _, line := range log.lines {
+			switch {
+			case !strings.Contains(line, "ignoring the deadbands"):
+			case strings.Contains(line, "only counted") && strings.Contains(line, "events that were"):
+				counted = strings.Contains(line, "count9")
+			default:
+				named++
+			}
+		}
+		if named != 11 || !counted {
+			t.Errorf("%d named, count of the others logged: %t\n%s", named, counted, strings.Join(log.lines, "\n"))
+		}
+	})
+}
+
 // TestBackendCalls_LogsPollNotMade is the log of the thirteenth place, the
 // read of a poll.
 func TestBackendCalls_LogsPollNotMade(t *testing.T) {

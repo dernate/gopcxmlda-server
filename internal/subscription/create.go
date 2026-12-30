@@ -479,6 +479,11 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest,
 		}
 		cause, count := err.Error(), len(askedItems)
 		// The handle is not there yet. The ranges are not asked for again.
+		//
+		// The handle is the subject, so of many subscriptions within a
+		// repeated.LogInterval the first repeated.MaxSubjects and one more
+		// are named. The others are in the "count" of a summary, which is
+		// logged with the first problem after the interval, or at shutdown.
 		return bands, func(handle Handle) {
 			m.problems.Log(m.clock.Now(), m.log.Warn, "range not called", handle.Short(),
 				"subscription: GetProperties for the engineering unit ranges was not called, ignoring the deadbands",

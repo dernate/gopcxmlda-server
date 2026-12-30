@@ -303,8 +303,10 @@ type Config struct {
 	//     less, for the engineering unit ranges a Deadband needs, so that a
 	//     Subscribe is not held up by something it can do without: the
 	//     deadbands are ignored for as long as the subscription exists, with a
-	//     warning in the log. With many polls ahead in the queue this is the
-	//     first to run out.
+	//     warning in the log. Of many such subscriptions within an hour the
+	//     warnings name the first eleven, and a later line has the count of the
+	//     others. With many polls ahead in the queue this is the first to run
+	//     out.
 	//
 	// Shutdown and BeginShutdown end all waiting; from then on a call that
 	// finds no slot free fails at once.
