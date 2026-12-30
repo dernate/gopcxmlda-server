@@ -36,7 +36,7 @@ func (s scenario) run(t *testing.T) (got outcome) {
 		d.latency = s.latency
 		c := newWatchingClient(t, d, "a", "b")
 		defer shutdownManager(t, c.m)
-		time.Sleep(100 * time.Millisecond + s.latency)
+		time.Sleep(100*time.Millisecond + s.latency)
 
 		var actions []action
 		add := func(at time.Duration, do func()) { actions = append(actions, action{at, do}) }

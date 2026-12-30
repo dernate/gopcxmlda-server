@@ -93,7 +93,8 @@ func TestWrongResultCount_FailsEveryItem(t *testing.T) {
 		defer shutdownManager(t, m)
 		r := &miscountReader{fakeReader: newFakeReader(), extra: -1}
 		m.backend.Reader = r
-		s := &subState{ctx: context.Background(), callGate: newCallGate("", 24, 18, 0, 0), pushed: true, mgr: m}
+		s := &subState{ctx: context.Background(), callGate: newCallGate("", 24, 18, 0, 0), pushed: true, mgr: m,
+			drainEnded: make(chan struct{})}
 		items := []*itemState{{ref: backend.ItemRef{ItemName: "a"}}, {ref: backend.ItemRef{ItemName: "b"}}}
 		m.pollItems(s, items)
 		for _, it := range items {
