@@ -70,33 +70,38 @@ func TestPush_LaggingEventsStayInOrder(t *testing.T) {
 		// What the client gets for: the re-read, then each event, with a
 		// refresh after every one.
 		want []string
+		// atOnce is what one refresh returns after all of them, buffered, if
+		// that is not the entries of want one after the other: the events are
+		// then put in the order of their times, and nothing older than what
+		// the client has is dropped before it has had anything newer.
+		atOnce string
 	}{
 		{"behind the re-read", []backend.ItemSample{at(1, 0), at(3, 2)},
 			[]backend.ChangeEvent{push(at(2, 1)), push(at(3, 2)), push(at(4, 3)), push(at(2, 4))},
-			[]string{"3, t2", "", "", "4, t3", "2, t4"}},
+			[]string{"3, t2", "", "", "4, t3", "2, t4"}, "2, t1; 3, t2; 4, t3; 2, t4"},
 		{"behind Subscribe's read", []backend.ItemSample{at(3, 2)},
 			[]backend.ChangeEvent{push(at(2, 1)), push(at(3, 2)), push(at(4, 3))},
-			[]string{"", "", "", "4, t3"}},
+			[]string{"", "", "", "4, t3"}, ""},
 		// It is the re-read that lags behind: a cache, for example.
 		{"re-read behind Subscribe's read", []backend.ItemSample{at(3, 2), at(1, 1)},
 			[]backend.ChangeEvent{push(at(4, 3))},
-			[]string{"", "4, t3"}},
+			[]string{"", "4, t3"}, ""},
 		// Neither is known to be the later one. Leaving the event out could
 		// hide the item's present value for good.
 		{"same timestamp, other value", []backend.ItemSample{at(1, 0), at(3, 2)},
 			[]backend.ChangeEvent{push(at(4, 2))},
-			[]string{"3, t2", "4, t2"}},
+			[]string{"3, t2", "4, t2"}, ""},
 		{"no timestamps", []backend.ItemSample{at(1, 0), at(3, 2)},
 			[]backend.ChangeEvent{{Ref: tableRef, Sample: backend.ItemSample{Value: xmlda.NewFloat64(4), Quality: xmlda.NewGoodQuality(), Timestamp: time.Time{}}}},
-			[]string{"3, t2", "4, no time"}},
+			[]string{"3, t2", "4, no time"}, ""},
 		{"old error", []backend.ItemSample{at(1, 0), at(3, 2)},
 			[]backend.ChangeEvent{brokenAt(1), push(at(3, 2))},
-			[]string{"3, t2", "", ""}},
+			[]string{"3, t2", "", ""}, "E_FAIL; 3, t2"},
 		// An error without a time has to be taken as current. The end of it
 		// must then get through as well, with the newest value known.
 		{"undated error, recovery behind the re-read", []backend.ItemSample{at(1, 0), at(3, 2)},
 			[]backend.ChangeEvent{broken, push(at(2, 1)), push(at(4, 3))},
-			[]string{"3, t2", "E_FAIL", "3, t2", "4, t3"}},
+			[]string{"3, t2", "E_FAIL", "3, t2", "4, t3"}, "2, t1; 3, t2; E_FAIL; 3, t2; 4, t3"},
 	} {
 		for _, buffering := range []bool{true, false} {
 			name := tc.name
@@ -145,9 +150,13 @@ func TestPush_LaggingEventsStayInOrder(t *testing.T) {
 						want = append(want, w)
 					}
 				}
+				atOnce := tc.atOnce
+				if atOnce == "" {
+					atOnce = strings.Join(want, "; ")
+				}
 				all := strings.ReplaceAll(refreshAsTable(t, m2, h2, false), "t"+undated, "no time")
-				if all != strings.Join(want, "; ") {
-					t.Errorf("in one refresh: got %q, want %q", all, strings.Join(want, "; "))
+				if all != atOnce {
+					t.Errorf("in one refresh: got %q, want %q", all, atOnce)
 				}
 			})
 		}

@@ -19,7 +19,7 @@ func pushedAndRefreshed(t *testing.T, rate time.Duration, buffering bool, events
 	t.Helper()
 	r := &laggingReader{reads: []backend.ItemSample{at(1, 100)}, ch: make(chan backend.ChangeEvent)}
 	// The clock stands still: no event is a sampling period after another, and
-	// the item is not read again after a drop.
+	// the item is not read again after a late one.
 	m := newTestManager(r, clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
 	t.Cleanup(func() { shutdownManager(t, m) })
 	h := createOneItem(t, m, tableRef, rate, buffering)
@@ -29,26 +29,6 @@ func pushedAndRefreshed(t *testing.T, rate time.Duration, buffering bool, events
 	}
 	drained()
 	return refreshAsTable(t, m, h, false)
-}
-
-// TestPush_Deviation_EventsAreNotPutInOrderOfTime pins a DEVIATION from
-// REQ-BUFFER-002: "The server is required to return values for any particular
-// item in chronological order" (p.18). Pushed events are delivered in the order
-// in which they arrive, whatever their timestamps say. Only one that is older
-// than the server's last read of the item is dropped, and only until one that is
-// not has arrived (admitEvent). Whether to keep it like that is for the owner of
-// the project to decide.
-func TestPush_Deviation_EventsAreNotPutInOrderOfTime(t *testing.T) {
-	got := pushedAndRefreshed(t, time.Second, true,
-		at(2, 50),  // older than the read: dropped
-		at(3, 110), // not older: from here on the read is no floor any more
-		at(4, 105), // older than the one before: delivered after it
-		at(5, 60),  // older than the read, too: delivered now
-		at(6, 100),
-	)
-	if want := "3, t110; 4, t105; 5, t60; 6, t100"; got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
 }
 
 // TestPush_Deviation_EventsAreNotThinnedToTheSamplingRate pins a DEVIATION

@@ -1,0 +1,128 @@
+package subscription
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/dernate/gopcxmlda-server/backend"
+	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/internal/backendslots"
+	"github.com/dernate/gopcxmlda-server/xmlda"
+)
+
+// failingReads is a laggingReader of which the reads after the first two fail
+// while failing is set: all of them, or, with perItem, the item.
+type failingReads struct {
+	*laggingReader
+	failing atomic.Bool
+	perItem bool
+}
+
+func (r *failingReads) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	fail := r.failing.Load()
+	out, err := r.laggingReader.Read(ctx, items)
+	switch {
+	case !fail:
+	case r.perItem:
+		for i := range out {
+			out[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrFail}
+		}
+	default:
+		return nil, errors.New("device not reachable")
+	}
+	return out, err
+}
+
+// TestPush_FailedVerificationIsRepeated: the read after a late event is what
+// the client's having the present value rests on. One that fails is made
+// again, once per sampling period, until one answers or the subscription ends.
+func TestPush_FailedVerificationIsRepeated(t *testing.T) {
+	for name, perItem := range map[string]bool{"the call fails": false, "the item fails": true} {
+		for _, cancelled := range []bool{false, true} {
+			if cancelled {
+				name += ", cancelled"
+			}
+			t.Run(name, func(t *testing.T) {
+				fake := clocktest.New(testEpoch)
+				r := &failingReads{perItem: perItem, laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
+					reads: []backend.ItemSample{at(1, 100), at(1, 100), at(1, 100), at(1, 100), at(2, 105)}}}
+				m := newTestManager(r, fake, Config{ReapInterval: time.Hour})
+				defer shutdownManager(t, m)
+				h := createOneItem(t, m, tableRef, time.Second, true)
+				drained := drainPoint(t, m, h, r.laggingReader)
+				drained()
+				s := m.subs[h]
+				idle := fake.PendingCount()
+
+				r.failing.Store(true)
+				r.ch <- push(at(2, 3))
+				drained()
+				for n := 3; n <= 4; n++ {
+					waitForPending(t, fake, idle+1)
+					if got := r.count(); got != n-1 {
+						t.Fatalf("%d reads, want the next one to wait for a sampling period", got)
+					}
+					fake.Advance(time.Second)
+					eventually(t, patience, "the read", func() bool { return s.rereads.Load() == int32(n-1) })
+				}
+				waitForPending(t, fake, idle+1)
+
+				if cancelled {
+					m.Cancel(h)
+					eventually(t, patience, "the timer to be stopped", func() bool { return fake.PendingCount() == idle })
+					fake.Advance(10 * time.Second)
+					if n := r.count(); n != 4 {
+						t.Errorf("%d reads, want none after the cancellation", n)
+					}
+					return
+				}
+				r.failing.Store(false)
+				fake.Advance(time.Second)
+				got := ""
+				eventually(t, patience, "the changed value", func() bool { got = refreshAsTable(t, m, h, false); return got != "" })
+				if got != "2, t105" {
+					t.Errorf("got %q, want the value of the verifying read", got)
+				}
+				eventually(t, patience, "the read", func() bool { return s.rereads.Load() == 4 })
+				if n := fake.PendingCount(); n != idle {
+					t.Errorf("%d timers pending, want %d: the value has been verified", n, idle)
+				}
+			})
+		}
+	}
+}
+
+// TestPush_VerificationWithoutASlot: a verification that gets no slot
+// (Config.Calls) is not made, and tried again.
+func TestPush_VerificationWithoutASlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &laggingReader{ch: make(chan backend.ChangeEvent), reads: []backend.ItemSample{at(1, 100), at(1, 100), at(2, 105)}}
+		calls := backendslots.New(1)
+		m := NewManager(backend.Backend{Reader: r}, bubbleClock{}, nil, nil, Config{ReapInterval: time.Hour, BackendTimeout: time.Second, Calls: calls})
+		defer shutdownManager(t, m)
+		h := createOneItem(t, m, tableRef, time.Second, true)
+		synctest.Wait()
+		release := occupySlot(calls)
+		r.ch <- push(at(2, 3))
+		time.Sleep(10 * time.Second)
+		if n := r.count(); n != 2 {
+			t.Errorf("%d reads, want none while there is no slot", n)
+		}
+		// One attempt per period, each waiting for a slot for its timeout.
+		if n := m.subs[h].rereads.Load(); n < 4 || n > 6 {
+			t.Errorf("%d reads given up in 10 s, want about 5", n-1)
+		}
+		release()
+		time.Sleep(3 * time.Second)
+		if got := refreshAsTable(t, m, h, false); got != "2, t105" {
+			t.Errorf("got %q, want the value of the verifying read", got)
+		}
+		if n := r.count(); n != 3 {
+			t.Errorf("%d reads, want one after the slot was free", n)
+		}
+	})
+}

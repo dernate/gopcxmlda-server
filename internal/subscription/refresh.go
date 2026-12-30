@@ -375,6 +375,14 @@ func (m *Manager) settle(si sendingItem, delivered bool) {
 			si.updates, si.overflowed, delivered = si.updates[sent:], si.lost() && si.lostLater(), false
 		}
 	}
+	// Nothing that is put back may come after what arrives from now on, also
+	// if the item's time has been set back since it was taken.
+	if !delivered {
+		si.base.notAfter(it.floor)
+		for i := range si.updates {
+			si.updates[i].notAfter(it.floor)
+		}
+	}
 	held := 0 // budget slots of si.updates
 	if it.enableBuffering {
 		held = len(si.updates)

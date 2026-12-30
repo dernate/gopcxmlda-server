@@ -377,15 +377,11 @@ type itemState struct {
 	// ReturnAllItems reports. Its timestamp says when the value was last
 	// checked, not when it last changed (§2.5.5).
 	cached backend.ItemSample
-	// readFloor is set in push mode after a Read: the timestamp it returned,
-	// until the backend's events have caught up with that (admitEvent).
-	readFloor time.Time
-	// newest is the latest timestamp of a value of the item known from
-	// Subscribe, a read or an event; floor, the latest one handed out to the
-	// client. base is the state before the first entry of buffer, if that is
-	// not empty. See order.go.
-	newest, floor time.Time
-	base          update
+	// newest, floor and late are the times that order the changes of a pushed
+	// item, see order.go. base is the state before the first entry of buffer,
+	// if that is not empty.
+	newest, floor, late time.Time
+	base                update
 	// lastDiagnosticInfo accompanies lastResultID, so a ReturnAllItems
 	// reply can report the condition with the same detail a change reply
 	// carries.

@@ -190,12 +190,13 @@ func discardEvents(ctx context.Context, ch <-chan backend.ChangeEvent) {
 // backend has not sent anything about since that read was started: it must
 // not follow an event that may be more recent.
 //
-// The other way round, events that were still on their way when the read
-// was made are dropped (admitEvent), and the items are read once more after
-// one sampling period. If the events merely lagged behind, that read finds
+// After an event that came late, older than a value already known of its item
+// (itemState.arrive), the items are read once more after one sampling period.
+// If the events merely lagged behind or were out of order, that read finds
 // nothing new. If their timestamps are what is wrong — a device whose clock
 // is behind the one that stamps its reads — it delivers what they were
-// about.
+// about. A read that fails, or is not made, is tried again for as long as
+// that is so, at most once per period.
 func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState,
 	items []*itemState, reread <-chan []backend.Result[backend.ItemSample]) {
 	seen := make(map[backend.ItemRef]bool)
@@ -222,8 +223,8 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 				}
 				return
 			}
-			switch dropped := m.handlePushEvent(s, ev, byRef); {
-			case !dropped:
+			switch late := m.handlePushEvent(s, ev, byRef); {
+			case !late:
 				if seen != nil {
 					seen[ev.Ref] = true
 				}
@@ -231,8 +232,11 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 				arm()
 			}
 		case results := <-reread:
-			m.applyReread(s, items, results, seen)
+			again := m.applyReread(s, items, results, seen)
 			reread, seen = nil, nil
+			if again && verifyAt == nil {
+				arm()
+			}
 			s.rereads.Add(1)
 		case <-verifyAt:
 			if reread != nil {
@@ -276,67 +280,34 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 	return results
 }
 
-// applyReread applies rereadWatched's results to every item not in seen.
-// Critical conditions are left out, and so are items that have one:
-// reporting them is the watch's business, and nothing would take back one
-// it does not know about.
-func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) {
+// applyReread applies rereadWatched's results to every item not in seen
+// (itemState.reread); results is nil if there are none. It reports whether
+// the read has to be made again, because it has failed for an item that has
+// had a late event.
+func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) (again bool) {
 	changed := false
 	cmp := comparisons{}
-	for i, res := range results {
-		if seen[items[i].ref] || isFailure(res.ResultID) || !items[i].expectRead(res.Value) {
+	for i, it := range items {
+		if results == nil || isFailure(results[i].ResultID) {
+			again = it.unverified() || again
 			continue
 		}
-		if applyUpdateMetered(items[i], res.Value, res.ResultID, res.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp) {
-			changed = true
+		if seen[it.ref] {
+			continue
+		}
+		new, setBack := it.reread(results[i], m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp)
+		changed = changed || new
+		if !setBack.IsZero() {
+			m.problems.Log(m.clock.Now(), m.log.Warn, "clock set back", it.ref.ItemPath+" "+it.ref.ItemName,
+				"subscription: a read of a watched item is older than a value known of it, the item's time goes back",
+				"handle", s.handle.Short(), "itemPath", it.ref.ItemPath, "itemName", it.ref.ItemName,
+				"readTimestamp", results[i].Value.Timestamp, "previousTimestamp", setBack)
 		}
 	}
 	if changed {
 		s.notifyChanged()
 	}
-}
-
-// expectRead reports whether a sample obtained by reading a watched item
-// may be applied to it, and if so makes admitEvent hold back what is older.
-func (it *itemState) expectRead(sample backend.ItemSample) bool {
-	it.mu.Lock()
-	defer it.mu.Unlock()
-	if isFailure(it.lastResultID) || !sample.Timestamp.IsZero() && sample.Timestamp.Before(it.cached.Timestamp) {
-		return false
-	}
-	it.readFloor = sample.Timestamp
-	return true
-}
-
-// admitEvent decides what becomes of an event for it that sent a sample or,
-// if fails, a critical condition, given that the item has also been read: "values for any specific item must be ordered by time
-// for that item" (§2.5.4, p. 18), but events may lag behind a read.
-//
-// An event older than the last read is dropped. As soon as one is not, the
-// backend has caught up, and the order of its events is its own business
-// again; comparing timestamps any longer would silence an item whose clock
-// is set back. With equal timestamps the event is let through: it may be a
-// later change within the resolution of the clock, and dropping the last
-// one would hide the present value. Without a timestamp there is nothing to
-// go by.
-//
-// floor is the timestamp of the read, for the log, if ok is false.
-//
-// If the item has reported an error in the meantime, even an old event says
-// that this is over. The value then is the one read, which is newer.
-func (it *itemState) admitEvent(sent backend.ItemSample, fails bool) (sample backend.ItemSample, floor time.Time, ok bool) {
-	it.mu.Lock()
-	defer it.mu.Unlock()
-	switch ts := sent.Timestamp; {
-	case it.readFloor.IsZero() || ts.IsZero():
-		return sent, floor, true
-	case !ts.Before(it.readFloor):
-		it.readFloor = time.Time{}
-		return sent, floor, true
-	case !fails && isFailure(it.lastResultID):
-		return it.cached, floor, true
-	}
-	return sent, it.readFloor, false
+	return again
 }
 
 // handlePushEvent processes one backend-supplied ChangeEvent, recovering
@@ -345,8 +316,8 @@ func (it *itemState) admitEvent(sent backend.ItemSample, fails bool) (sample bac
 // no net/http per-request recover around it, so an unrecovered panic here
 // would otherwise crash the whole process rather than just this one event.
 //
-// It reports whether the event was dropped as older than a read.
-func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) (dropped bool) {
+// It reports whether the event came late for an item (arrival.late).
+func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState) (late bool) {
 	defer m.recoverBackgroundPanic("drainPush")
 	its, ok := byRef[ev.Ref]
 	if !ok {
@@ -375,25 +346,21 @@ func (m *Manager) handlePushEvent(s *subState, ev backend.ChangeEvent, byRef map
 	changed := false
 	cmp := comparisons{}
 	for _, it := range its {
-		sample, floor, ok := it.admitEvent(ev.Sample, isFailure(resultID))
-		if !ok {
-			dropped = true
+		a := it.arrive(ev.Sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp)
+		changed, late = changed || a.changed, late || a.late
+		if a.dropped {
 			// The client does not get what the event says, so the operator
 			// has to be able to find out. A backend whose events are stamped
 			// by a clock that is behind that of its Read loses them for as
 			// long as that is so.
 			m.problems.Log(m.clock.Now(), m.log.Warn, "late event", ev.Ref.ItemPath+" "+ev.Ref.ItemName,
-				"subscription: a pushed event was dropped, it is older than a read of the item",
+				"subscription: a pushed event was dropped, it is older than a value already handed out for the item",
 				"handle", s.handle.Short(), "itemPath", ev.Ref.ItemPath, "itemName", ev.Ref.ItemName,
-				"eventTimestamp", ev.Sample.Timestamp, "readTimestamp", floor, "behind", floor.Sub(ev.Sample.Timestamp))
-			continue
-		}
-		if applyUpdateMetered(it, sample, resultID, ev.DiagnosticInfo, m.cfg.MaxBufferedSamplesPerItem, m.budget, m.metrics, cmp) {
-			changed = true
+				"eventTimestamp", ev.Sample.Timestamp, "deliveredTimestamp", a.floor, "behind", a.floor.Sub(ev.Sample.Timestamp))
 		}
 	}
 	if changed {
 		s.notifyChanged()
 	}
-	return dropped
+	return late
 }

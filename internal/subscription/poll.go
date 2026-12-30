@@ -661,6 +661,7 @@ func (it *itemState) oweFirst(first update, since uint64, maxBuffer int, budget 
 		return
 	}
 	it.waitsSince = since
+	first.notAfter(it.floor)
 	switch {
 	case !it.enableBuffering:
 		if len(it.buffer) == 0 {

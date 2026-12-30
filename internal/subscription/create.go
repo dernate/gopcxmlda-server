@@ -203,7 +203,6 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 				haveLast:            true,
 				last:                res.Value,
 				cached:              res.Value,
-				readFloor:           res.Value.Timestamp,
 				newest:              timeOf(res.Value, time.Time{}),
 				floor:               timeOf(res.Value, time.Time{}),
 				// The backend's code, not resultID: S_UNSUPPORTEDRATE
