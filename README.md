@@ -107,8 +107,8 @@ go test -race ./...
 ```
 
 The tests against real clients are in modules of their own, and the schema check of all replies needs
-`xmllint`; see [running the tests](docs/interoperability.md#running-the-tests).
-`go test` runs the fuzz targets over their seeds only; `scripts/fuzz.sh` fuzzes them, as CI does on every push
+`xmllint`; see [running the tests](docs/interoperability.md#running-the-tests). `go test` runs the fuzz
+targets over their seeds only; `scripts/fuzz.sh` fuzzes them, as CI does on every push to `main` and `dev1`
 ([testing strategy](docs/architecture/testing-strategy.md)).
 
 ## The specification

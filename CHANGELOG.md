@@ -191,7 +191,7 @@ work towards the first beta. Code that uses the library: read
 - Every reply the Go tests produce (not those of the Docker suite) is validated with `xmllint` (`go run ./internal/schemacheck`).
 - Fuzz targets cover request parsing, value codecs, namespaces, literals, faults and the HTTP handler.
 - A separate module builds a server from the public packages alone.
-- CI fuzzes every fuzz target for 35 s on each push and pull request (`scripts/fuzz.sh`).
+- CI fuzzes every fuzz target for 35 s on each push and pull request to `main` and `dev1` (`scripts/fuzz.sh`).
 - CI runs Go 1.26.x and 1.27.x, `govulncheck` and a `go mod tidy` check. The minimum Go version is 1.26.0.
 
 ### Documentation

@@ -84,9 +84,11 @@ an input for a hang: 30 s with Go 1.26, where that is 10 s, and 180 s with Go 1.
 CI fuzzes every target for 35 s on each push and pull request to `main` and `dev1`, with Go 1.26: with 1.27 an
 input that hangs would not be reported within 35 s and the job would pass.
 
-A red `fuzz` job is a real bug, also if the push did not bring it in. The log prints the failing input, and
-the job uploads it. Commit it as a seed under `testdata/fuzz/<Target>/` in the package of the target, together
-with the fix; `go test -run '<Target>/<file>' <package>` reproduces it (for a hang add `-timeout 60s`).
+A failing input in a red `fuzz` job is a real bug, also if the push did not bring it in; the job is red as
+well if it ran out of time, a target did not get past its seeds or a package did not compile. The log prints
+the failing input, and the job uploads it. Commit it as a seed under `testdata/fuzz/<Target>/` in the package
+of the target, together with the fix; `go test -run '<Target>/<file>' <package>` reproduces it (for a hang add
+`-timeout 60s`).
 
 This is a smoke test, not a long fuzzing campaign: each target gets a short run from the committed seeds, and
 a hang that is first met in the last 10 s of a target is missed.
