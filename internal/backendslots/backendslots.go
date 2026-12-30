@@ -35,7 +35,8 @@ func (e notEntered) Error() string {
 	text := ErrNotEntered.Error()
 	if waited := e.waited.Round(time.Millisecond); waited > 0 {
 		text += ": no free backend slot within " + waited.String()
-		if e.cause == context.DeadlineExceeded {
+		// Time running out is what "within" says; errClosed says more.
+		if errors.Is(e.cause, context.DeadlineExceeded) && !errors.Is(e.cause, errClosed) {
 			return text
 		}
 	}
