@@ -90,6 +90,9 @@ func TestPush_ReadingAfterLateEvents(t *testing.T) {
 	}{
 		// A device clock that is set back, or one stamp far in the future,
 		// while the item changes faster than a Read answers.
+		{"clock set back, Read takes no time", scenario{every: 100 * ms, changes: 600, latency: 0, setBackAt: 100}, outcome{590, 3, 600}},
+		{"clock set back, Read takes 20 ms", scenario{every: 100 * ms, changes: 600, latency: 20 * ms, setBackAt: 100}, outcome{590, 3, 600}},
+		{"clock set back, Read takes 0.55 s", scenario{every: 100 * ms, changes: 600, latency: 550 * ms, setBackAt: 100}, outcome{585, 3, 600}},
 		{"clock set back", scenario{every: 100 * ms, changes: 600, latency: 150 * ms, setBackAt: 100}, outcome{589, 3, 600}},
 		{"one stamp of 2099", scenario{every: 100 * ms, changes: 600, latency: 150 * ms, stampedAt: 100}, outcome{589, 3, 600}},
 		// One clock, events 1.5 s under way and in order: one of them late,
