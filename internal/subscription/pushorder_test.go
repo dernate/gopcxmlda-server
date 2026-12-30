@@ -40,7 +40,6 @@ type orderRun struct {
 	r       *laggingReader
 	clk     *clocktest.Fake
 	log     *logCounter
-	polled  bool
 	drained func()
 }
 
