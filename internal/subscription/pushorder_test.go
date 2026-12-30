@@ -219,6 +219,10 @@ func TestPush_Order(t *testing.T) {
 		{"23 set back while a reply is lost", setup{reads: read(at(1, 100), at(1, 100), at(2, 102)), dropped: 1, setBack: 1, steps: []orderStep{
 			values(at(2, 200)), lostWhile(func(o *orderRun) { values(at(1, 101))(o); verify(o) }),
 			values(at(4, 104), at(3, 103)), expect("2, t200; 3, t103; 4, t104")}}},
+		// What a late event is compared with, if it comes before all pending
+		// changes, is what was handed out before them.
+		{"24 late before all that is pending", setup{steps: []orderStep{
+			values(at(2, 110)), expect("2, t110"), values(at(2, 130), at(3, 120), at(2, 115)), expect("3, t120; 2, t130")}}},
 		{"21 polled items are left alone", setup{polled: true, reads: read(at(1, 100), at(5, 110), at(6, 108))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
