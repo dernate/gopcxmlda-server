@@ -3,29 +3,27 @@
 #
 # usage: scripts/fuzz.sh [duration [package...]]
 #
-# duration is what each target is fuzzed for, in whole hours, minutes and
-# seconds as go test takes them, such as 90s or 1h30m (default: $FUZZTIME,
-# else the shortest that is allowed, see below). The packages default to ./..., so a new
-# target is fuzzed without a change here. GOMAXPROCS limits the number of
-# fuzzing processes.
+# Each target is fuzzed for duration, in whole h, m and s such as 90s or 1h30m
+# (default: $FUZZTIME, else the shortest allowed). The packages default to
+# ./..., so a new target needs no change here. $FUZZMINIMIZETIME is go test's
+# -fuzzminimizetime (default: 100x; go test's own, 60s for one input, leaves
+# little of a short run for fuzzing).
 #
-# go test's fuzzing takes an input for a hang only after a fixed time: 10s in
-# Go 1.26, 60s in Go 1.27. A run that ends before that passes, and the hang is
-# missed without a word. So the duration must be at least three times that
-# limit, 30s with Go 1.26 and 180s otherwise; a shorter one is refused. A hang
-# first met within the limit of a target's end is still missed.
+# go test takes an input for a hang only after 10s (Go 1.26) or 60s (1.27), and
+# a run that ends before that passes. So a duration below three times that
+# limit is refused. A hang first met within the limit of a target's end is
+# still missed.
 #
-# $FUZZMINIMIZETIME is go test's -fuzzminimizetime (default: 100x). go test's
-# own default lets one input be minimized for up to 60s, which in a run as
-# short as these leaves little of it for fuzzing.
+# A failing target does not stop the others. The exit status is 1 if one has
+# failed or did not get past its seeds, if a package does not compile, or if no
+# target is found. The path and content of a new failing input are printed:
+# commit that file with the fix, go test then runs it as a seed.
 #
-# A target that fails does not stop the others. The exit status is 1 if one
-# has failed, if a package does not compile, or if no target is found at all.
-# A target that does not get past its seeds in the duration has failed, too:
-# nothing of it has been fuzzed.
-# Go writes a new failing input to testdata/fuzz/<Target>/ in the package
-# directory; its path and content are printed. Commit that file with the fix:
-# go test then runs it as a seed.
+# On HUP, INT, PIPE or TERM the script says on stderr which target was running
+# and what the finished ones gave, and exits with 128 + the signal. It ends no
+# process: Ctrl-C reaches the whole foreground group, a CI runner ends the
+# processes of its step, and a go test that is left over ends by itself after
+# its duration.
 
 set -u
 duration=${1:-${FUZZTIME:-}}
@@ -37,7 +35,25 @@ cd "$(dirname "$0")/.." || exit 1
 root=$(pwd -P)
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-trap 'exit 130' HUP INT PIPE TERM
+running=
+total=?
+: >"$tmp/summary"
+
+stopped() { # exit-status
+	# Nothing below may raise the trap again: the output may be closed.
+	trap '' HUP INT PIPE TERM
+	{
+		echo
+		echo "fuzz: stopped${running:+ while running $running}"
+		echo "fuzz: summary of the $(($(wc -l <"$tmp/summary"))) of $total targets that finished"
+		cat "$tmp/summary"
+	} >&2
+	exit "$1"
+}
+trap 'stopped 129' HUP
+trap 'stopped 130' INT
+trap 'stopped 141' PIPE
+trap 'stopped 143' TERM
 tab=$(printf '\t')
 
 # The engine's limit for one input. An unknown version gets the longer one.
@@ -123,61 +139,21 @@ failing_input() { # output-file package-dir
 	done <"$tmp/inputs"
 }
 
-: >"$tmp/summary"
 failed=0
-running=
-
-# End go test and all that it has started. The list of processes is taken once:
-# whatever asks for it starts processes of its own.
-end_children() {
-	ps -A -o pid= -o ppid= >"$tmp/ps"
-	awk -v root=$$ '
-		{ parent[$1] = $2 }
-		END {
-			for (pid in parent) {
-				above = parent[pid]
-				for (depth = 0; depth < 100 && above != root && above in parent; depth++)
-					above = parent[above]
-				if (above == root) print pid
-			}
-		}' "$tmp/ps" >"$tmp/children"
-	while read -r child; do
-		kill "$child" 2>/dev/null
-	done <"$tmp/children"
-}
-
-# Stopped from outside, such as by a time limit: say how far the run got.
-stopped() { # exit-status
-	trap '' INT TERM HUP PIPE
-	end_children
-	echo
-	if [ -n "$running" ]; then
-		echo "fuzz: stopped while running $running; its output is above"
-		if grep -q 'Failing input written to' "$tmp/out"; then
-			failing_input "$tmp/out" "$dir"
-		fi
-	fi
-	echo "fuzz: summary of the $(($(wc -l <"$tmp/summary"))) of $total targets that finished"
-	cat "$tmp/summary"
-	exit "$1"
-}
-trap 'stopped 129' HUP
-trap 'stopped 130' INT
-trap 'stopped 141' PIPE
-trap 'stopped 143' TERM
-
 while IFS=$tab read -r name pkg dir; do
 	echo "fuzz: running $name in $pkg for $duration"
 	running="$name in $pkg"
 	rm -f "$tmp/status"
 	: >"$tmp/out"
 	# The output is shown as it comes, so that it is there even if this
-	# script is killed. In the background and waited for, so that a signal
-	# is handled at once. -fuzz takes exactly one target.
+	# script is killed. In the background and waited for, because a signal
+	# is handled only after a command in the foreground has ended. The exit
+	# status is that of go test, not of tee. -fuzz takes exactly one target.
 	{
 		go test -run '^$' -fuzz "^$name\$" -fuzztime "$duration" \
 			-fuzzminimizetime "$minimize" "$pkg" </dev/null
-		echo $? >"$tmp/status"
+		# The folder is gone if the script has been stopped.
+		echo $? 2>/dev/null >"$tmp/status"
 	} 2>&1 | tee "$tmp/out" &
 	wait $!
 
@@ -196,8 +172,8 @@ while IFS=$tab read -r name pkg dir; do
 	fi
 	[ "$result" = pass ] || failed=$((failed + 1))
 	line="$result $name $pkg duration=$duration $note"
-	echo "$line"
 	echo "$line" >>"$tmp/summary"
+	echo "$line"
 	running=
 done <"$tmp/targets"
 
