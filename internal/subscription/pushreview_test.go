@@ -1,12 +1,15 @@
 package subscription
 
 import (
+	"context"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
+	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
 // What follows are situations in which the reading of watched items after late
@@ -175,5 +178,87 @@ func TestItem_IgnoredReadKeepsTheLaterLateEvent(t *testing.T) {
 	it.begin(testEpoch)
 	if setBack := read(3, 60); setBack.IsZero() {
 		t.Error("the read that began after the late event was ignored")
+	}
+}
+
+// TestPush_ReadWaitsTheItemsOwnPeriod: the read after a late event, and the
+// back-off of those that late events follow, go by the sampling period of the
+// item itself, not by the shortest of its subscription. The back-off ends at
+// verifyCap. An item whose period is longer than that is read one period after
+// each late event: the cap limits only how far the back-off stretches the time
+// from the last read, never the period that passes after an event.
+func TestPush_ReadWaitsTheItemsOwnPeriod(t *testing.T) {
+	const s = time.Second
+	for _, tc := range []struct {
+		name   string
+		period time.Duration
+		// want are the times from the first late event to the first read
+		// made for one, and from each such read to the next.
+		want []time.Duration
+	}{
+		{"10 s beside 1 s", 10 * s, []time.Duration{10 * s, 20 * s, 40 * s, 60 * s, 60 * s}},
+		{"3 min, longer than the cap", 3 * time.Minute, []time.Duration{180 * s, 180 * s, 180 * s}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newCountingDevice()
+				m := NewManager(backend.Backend{Reader: d}, bubbleClock{}, nil, nil, Config{ReapInterval: 100 * time.Hour})
+				defer shutdownManager(t, m)
+				_, err := m.Create(context.Background(), CreateRequest{ReturnValuesOnReply: true, Items: []CreateItemRequest{
+					{Ref: backend.ItemRef{ItemName: "fast"}, ClientItemHandle: "fast", RequestedSamplingRate: s},
+					{Ref: backend.ItemRef{ItemName: "slow"}, ClientItemHandle: "slow", RequestedSamplingRate: tc.period},
+				}})
+				if err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+				time.Sleep(5 * s)
+				before, fast := len(d.readsOf("slow")), len(d.readsOf("fast"))
+				late := func() { d.send("slow", d.sample(0, time.Now().Add(-time.Hour))) }
+
+				last := time.Now()
+				late()
+				var got []time.Duration
+				for seen := before; len(got) < len(tc.want); {
+					time.Sleep(100 * time.Millisecond)
+					if reads := d.readsOf("slow"); len(reads) > seen {
+						got = append(got, reads[seen].Sub(last).Round(s))
+						last, seen = reads[seen], len(reads)
+						late()
+					}
+					if time.Since(last) > time.Hour {
+						t.Fatalf("no further read in an hour, after %v", got)
+					}
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("the reads came after %v, want %v", got, tc.want)
+				}
+				if n := len(d.readsOf("fast")); n != fast {
+					t.Errorf("%d reads of the other item, which had no late event", n-fast)
+				}
+			})
+		})
+	}
+}
+
+// TestPush_PolledSubscriptionKeepsItsTimer: in a subscription that was never
+// watched, the poll timer is pollTick's business alone. The end of a suspect's
+// test (readOver), which arms it for watched items, leaves it as it is.
+func TestPush_PolledSubscriptionKeepsItsTimer(t *testing.T) {
+	r := newFakeReader()
+	r.Set(tableRef, xmlda.NewInt32(1))
+	m := newTestManager(r, clocktest.New(testEpoch), Config{ReapInterval: time.Hour})
+	defer shutdownManager(t, m)
+	h := createOneItem(t, m, tableRef, time.Second, true)
+	m.mu.Lock()
+	s := m.subs[h]
+	m.mu.Unlock()
+	s.mu.Lock()
+	s.armed = false // as between a tick and its end
+	s.mu.Unlock()
+	m.readOver(s)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.armed {
+		t.Error("the end of a suspect's test has armed the poll timer of a subscription that was never watched")
 	}
 }
