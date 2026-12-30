@@ -319,10 +319,14 @@ type Config struct {
 	// does not answer keeps the slot of its poll for PollTimeout, again and
 	// again, which at the defaults, 30 s like RequestTimeout, can make every
 	// client's Read fail. So with a bound of 1 set MaxConcurrentPolls to 1,
-	// PollTimeout to little more than the device's slowest answer, well below
-	// half of RequestTimeout, and BackendTimeout accordingly. The backend
-	// should give up as soon as its context ends, but return only when the
-	// device can take the next request.
+	// and PollTimeout to little more than the device's slowest answer, well
+	// below half of RequestTimeout. BackendTimeout includes the wait behind a
+	// poll, so keep it well above PollTimeout, at least twice as long; the
+	// default will do. The price of a short PollTimeout is that WatchItems,
+	// which has no more time than that to get a slot, is more often not
+	// called, and its subscription is polled. The backend should give up as
+	// soon as its context ends, but return only when the device can take the
+	// next request.
 	MaxConcurrentBackendCalls int
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
