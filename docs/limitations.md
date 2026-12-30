@@ -336,8 +336,8 @@ order is not read for this. While such reads are followed by late events again, 
 so on sampling periods, up to a minute (or one sampling period, if that is longer); only an event in order
 ends this, not time without events. An `E_` condition of an item ends with the next event that reports no
 failure, however old that is. The client ends with the present value of the item, provided that the backend
-keeps its duties: at the latest one minute after the server's last read of the item, or one sampling period if
-that is longer, plus the time of the `Read` and its repeats after a failure.
+keeps its duties: the server's read comes at the latest one minute after the late event, or one sampling
+period of the item if that is longer; the time of the `Read`, and its repeats after a failure, come on top.
 
 What this costs, with a backend that keeps its duties (below). The figures are measurements of single scenarios
 in simulated time, not guarantees; "refresh" is how often the client asks.
