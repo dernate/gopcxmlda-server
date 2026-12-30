@@ -138,9 +138,9 @@ a method that never returns keeps it for ever.
 has anyway. One that gets none in that time is not made and ends as if the backend had not answered:
 `E_TIMEDOUT` for most. A `Write` says that the items were not written, in most cases with "The items were not
 written: the server could not reach the device in time." The log has `the call was not made: no free backend
-slot within …`, for polls that keep failing once; where the request's time was already used up, the line is
-`the call was not made: context deadline exceeded`; not necessarily where the client ended the wait, by its
-`RequestDeadline` or by hanging up. `Shutdown` and `BeginShutdown` end all waiting.
+slot within …`, for polls that keep failing once; not necessarily where the client ended the wait, by its
+`RequestDeadline` or by hanging up. Where the request's time was already used up, the line is `the call was
+not made: context deadline exceeded`. `Shutdown` and `BeginShutdown` end all waiting.
 `telemetry.Metrics.ObserveBackendLatency` includes the wait, also of calls that were never made.
 
 **What it costs.** With a small bound one slow call delays every other, and there is no priority: a client's
