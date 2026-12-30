@@ -283,8 +283,11 @@ type Config struct {
 	// A call that finds no slot free waits, in the order of coming. The wait
 	// counts against the time the call has, and one that gets no slot in that
 	// time ends as if the backend had not answered in it, E_TIMEDOUT for the
-	// most; the method is not called for it, and the log says so. The times a
-	// call can run out of, and what is lost then:
+	// most; the method is not called for it. The log says so, of a poll that
+	// keeps failing once; not necessarily where it was the client that ended
+	// the wait, by its RequestDeadline or by hanging up, nor for the server
+	// state at the end of a long poll, which then is that of its receipt. The
+	// times a call can run out of, and what is lost then:
 	//
 	//   - BackendTimeout, for every call a request makes: the request fails, or,
 	//     for the values read back after a Write, is answered without them. A
