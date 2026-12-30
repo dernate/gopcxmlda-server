@@ -41,9 +41,10 @@ var mayImport = map[string][]string{
 	"clock":               {},
 	"clock/clocktest":     {"clock"},
 	"telemetry":           {},
-	"server": {"backend", "clock", "telemetry", "xmlda", "internal/capture", "internal/element", "internal/quality", "internal/repeated",
+	"server": {"backend", "clock", "telemetry", "xmlda", "internal/backendslots", "internal/capture", "internal/element", "internal/quality", "internal/repeated",
 		"internal/soap", "internal/subscription", "internal/valuecheck", "internal/wire"},
 
+	"internal/backendslots": {},
 	"internal/capture":      {},
 	"internal/element":      {},
 	"internal/layout":       {},
@@ -53,7 +54,7 @@ var mayImport = map[string][]string{
 	"internal/repeated":     {},
 	"internal/schemacheck":  {"internal/capture"},
 	"internal/soap":         {},
-	"internal/subscription": {"backend", "clock", "telemetry", "xmlda", "internal/quality", "internal/repeated", "internal/valuecheck"},
+	"internal/subscription": {"backend", "clock", "telemetry", "xmlda", "internal/backendslots", "internal/quality", "internal/repeated", "internal/valuecheck"},
 	"internal/valuecheck":   {},
 	"internal/wire":         {"xmlda", "internal/element", "internal/lexical", "internal/valuecheck"},
 
