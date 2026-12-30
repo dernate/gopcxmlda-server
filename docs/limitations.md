@@ -327,8 +327,12 @@ unchanged value of a watched item the present time, and a change that arrives la
 And a read of the server's own can show that an item's time has gone back: that value is delivered with its
 older timestamp, and the order starts again from there. A read of a polled item is always delivered as read;
 an older read of a watched item only if it follows a late event and is not older than that event. The time of
-a watched item goes back, with a warning in the log, so that it does not stay silent until its clock has
-caught up.
+a watched item goes back, with a warning in the log, so that it does not stay silent until its clock has caught up.
+
+Why the exceptions: p.18 asks both for this order and that "the values which are returned will always return
+at least the current value for a changed item"; when a device's clock is set back the two cannot both be kept,
+and the server then delivers the current value with its earlier time; the `ReturnAllItems` case follows from
+p.19.
 
 After an event that is older than what the server knows of its item, the server reads that item, one sampling
 period of the item later, unless an event of it that is not late comes first. A backend whose events come in
