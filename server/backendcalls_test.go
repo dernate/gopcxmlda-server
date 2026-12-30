@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -670,6 +671,39 @@ func TestBackendCalls_WriteNotMade(t *testing.T) {
 					})
 				})
 			}
+		}
+	}
+}
+
+// TestBackendCalls_PanicFreesSlot: a call that panics, or ends its goroutine,
+// has returned, at each of the three places that release a slot.
+func TestBackendCalls_PanicFreesSlot(t *testing.T) {
+	for name, tc := range map[string]struct{ method, body string }{
+		"a request's call":      {"Browse", browseRequestBody()},
+		"a subscription's call": {"Read", subscribeRequestBody("a", "c", true)},
+		"WatchItems":            {"WatchItems", deadbandSubscribeBody("pushed")},
+	} {
+		for how, end := range map[string]func(){"panic": func() { panic("boom") }, "Goexit": runtime.Goexit} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := &slotBackend{}
+					h := newTestHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour}, bubbleClock{})
+					reply(h, getStatusRequestBody("prime"))
+					var done atomic.Bool
+					b.setHook(func(method string) {
+						if method == tc.method && !done.Swap(true) {
+							end()
+						}
+					})
+					reply(h, tc.body)
+					if !done.Load() {
+						t.Fatalf("%s was not called", tc.method)
+					}
+					if got := reply(h, getPropertiesRequestBody("a")); !strings.HasPrefix(got, "200 ") {
+						t.Errorf("no slot is left: %s", got)
+					}
+				})
+			})
 		}
 	}
 }
