@@ -622,8 +622,9 @@ type SamplingRateReviser interface {
 // is polled instead (the subscription manager calls Reader.Read on a
 // schedule).
 //
-// The server reads the items itself once after WatchItems, and again after an
-// event that came late (see ChangeEvent).
+// The server reads the items itself after WatchItems, and repeats that until
+// each of them has been read or has had an event in order. It reads them again
+// after an event that came late (see ChangeEvent).
 type ChangeNotifier interface {
 	// WatchItems is called once per OPC subscription's item set. The
 	// backend pushes on the returned channel and must close it when ctx
