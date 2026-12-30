@@ -50,8 +50,9 @@ work towards the first beta. Code that uses the library: read
 - `Browse` returning more than `MaxElementsReturned`: the list is cut, the cursor dropped, an error logged.
 - A `Browse` of an unknown branch, or with an unusable filter or cursor, is expected to return an `*backend.Error`, not an empty result.
 - `runtime.Goexit` in a backend call counts as a panic.
+- `Read` and the events of an item have to take their timestamps from the same clock, and a `Read` must not be behind events already sent; otherwise changes are dropped or a client is left with an old value. The order in which events are sent is free.
 - A `Writer` supports a quality and a timestamp for an item both or neither (§3.4.1, p.52). With a quality other than good the value written is ignored: quality and timestamp are set and the item keeps its value. The example backend does so.
-- The `backendtest` conformance suite checks much more, so a backend that passed before may fail. See *Added*.
+- The `backendtest` conformance suite checks much more, so a backend that passed before may fail. See *Added*. Among other things it is an error if the event for a written value is older than the `Read` made before the `Write`.
 
 ### Changed — behaviour on the wire
 
@@ -104,9 +105,11 @@ work towards the first beta. Code that uses the library: read
 #### Subscriptions, Browse and HTTP
 
 - With `ReturnValuesOnReply="false"` the first polled refresh delivers every initial value.
-- With a `ChangeNotifier`, an event older than a value the server has read meanwhile is dropped, without
-  `DataBufferOverflow`. `Read` and the events of an item have to take their timestamps from the same clock;
-  the first dropped event of an item is logged, later ones are counted.
+- With a `ChangeNotifier`, the server puts the values of an item in the order of their timestamps (p.18),
+  whatever order the events arrive in. An event older than a value already put into a reply is dropped, without
+  `DataBufferOverflow`; the first drop of an item is logged as a warning, later ones are counted.
+- After a late event the server reads that item, one sampling period later, unless an event in order comes
+  first; while late events keep following, at growing intervals of up to one minute.
 - A `SubscribeResponse` lists only items with a condition unless values were asked for. An item whose value the server did not get to is not an error; the value follows with the next refresh (meanwhile `badWaitingForInitialData`, if values were asked for).
 - `Subscribe` rejects with `E_BADTYPE` an item whose value can never be converted to its `ReqType`; if all items are rejected, no subscription is created.
 - An item with a revised sampling rate has `S_UNSUPPORTEDRATE` and is not reported as bad. The list's `RevisedSamplingRate` is that of the fastest item, or the requested list rate if longer.
@@ -163,7 +166,7 @@ work towards the first beta. Code that uses the library: read
 - `server.Server`: `TLSConfig`, `Middleware`, `Serve`, `Stats`, `HealthHandler`. With `TLSConfig`, `ReadHeaderTimeout` also bounds the TLS handshake.
 - `backend`: `LocaleFromContext`, `RequestedLocaleFromContext` (and `ContextWith…` for tests), `ChangeEvent.ResultID`, `Property.QName`, `RateRequest.Default`.
 - `xmlda`: `Value.ConvertTo` with `ConversionError`, `ErrNotConvertible` and `ErrValueOutOfRange`; `NoTimezone`; `CheckEncodable` on `Value` and `OPCQuality`; `ValidText`; `NewNullableStringArray` and `Array.NullableStrings`.
-- `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and `BrowseFilter`, push, cancellation and modified results. Among the checks of writes, `WriteBadQualityKeepsTheValue` and `WriteQualityAndTimestampAlike` check the two rules for a quality and a timestamp, and `WriteKeepsTheItemsType` also sees a type that changes with a write applied up to 2 s late. **It writes to `Fixture.WritableItem`**, also a quality that is not good and a value of the wrong type. It restores value, quality and timestamp only as far as the backend allows, with a `NOTE` where it cannot: run it against a test instance, never a live plant.
+- `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and `BrowseFilter`, push (the clocks of `Read` and of events included, though not a lag shorter than the time since the item last changed), cancellation and modified results. Among the checks of writes, `WriteBadQualityKeepsTheValue` and `WriteQualityAndTimestampAlike` check the two rules for a quality and a timestamp, and `WriteKeepsTheItemsType` also sees a type that changes with a write applied up to 2 s late. **It writes to `Fixture.WritableItem`**, also a quality that is not good and a value of the wrong type. It restores value, quality and timestamp only as far as the backend allows, with a `NOTE` where it cannot: run it against a test instance, never a live plant.
 - `backendtest` waits at most 30 s for a backend call (longer for large reads), with no setting to change it. With large fixtures or slow devices, give `go test` a longer `-timeout`.
 - The example backend keeps an item's type and range on `Write`, understands DA name filters, answers a `VendorFilter` with `E_INVALIDFILTER`, and falls back to polling when a watcher lags.
 - `xmlda.Value.UnmarshalText`, which always returns an error: decoding into a `Value` fails instead of leaving it empty.
