@@ -105,11 +105,20 @@ work towards the first beta. Code that uses the library: read
 #### Subscriptions, Browse and HTTP
 
 - With `ReturnValuesOnReply="false"` the first polled refresh delivers every initial value.
-- With a `ChangeNotifier`, the server puts the values of an item in the order of their timestamps (p.18),
-  whatever order the events arrive in. An event older than a value already put into a reply is dropped, without
-  `DataBufferOverflow`; the first drop of an item is logged as a warning, later ones are counted.
-- After a late event the server reads that item, one sampling period later, unless an event in order comes
-  first; while late events keep following, at growing intervals of up to one minute.
+- With a `ChangeNotifier`, the server delivers the values of an item in the order of their timestamps (p.18),
+  whatever order the events arrive in. An event older than a value of the item already put into a reply, or
+  than the value read at the `Subscribe`, is dropped, without `DataBufferOverflow`; the first drop of an item
+  is logged as a warning, later ones are counted. A client gets an earlier timestamp after a later one in two
+  cases. A refresh with `ReturnAllItems` gives an unchanged value of a watched item the present time, and a
+  change that arrives later can carry an earlier one. And a read of the server's own can show that an item's
+  time has gone back: that value is delivered with its older timestamp, and the order starts again from there.
+  A read of a polled item is always delivered as read; an older read of a watched item only if it follows a
+  late event and is not older than that event. Events that overtake each other by up to a second can cost more
+  than half of the changes with a client that asks ten times a second, and late events older than what a lost
+  reply carried are gone.
+- After a late event the server reads that item, one sampling period of the item later, unless an event in
+  order comes first; while late events keep following, at growing intervals of up to one minute, or the
+  sampling period if that is longer. `Metrics.ObservePollLag` now covers these reads of watched items too.
 - A `SubscribeResponse` lists only items with a condition unless values were asked for. An item whose value the server did not get to is not an error; the value follows with the next refresh (meanwhile `badWaitingForInitialData`, if values were asked for).
 - `Subscribe` rejects with `E_BADTYPE` an item whose value can never be converted to its `ReqType`; if all items are rejected, no subscription is created.
 - An item with a revised sampling rate has `S_UNSUPPORTEDRATE` and is not reported as bad. The list's `RevisedSamplingRate` is that of the fastest item, or the requested list rate if longer.
