@@ -139,8 +139,8 @@ There are two channels, and they are not interchangeable.
   fault. An error of `WatchItems`, `ReviseSamplingRates` or a poll is not a fault; see
   [subscriptions](#subscriptions). Neither is one of the `Read` after a `Write` with `ReturnValuesOnReply`,
   where the write has succeeded and the reply lacks the values, or one of the `GetProperties` for deadbands,
-  after which the deadbands are ignored. If the `Read` of watched items, which the server makes after
-  `WatchItems` and after a dropped event, fails, the items keep what they have. If `GetStatus` fails at the
+  after which the deadbands are ignored. If a `Read` of watched items, which the server makes after
+  `WatchItems` and after a late event, fails, the items keep what they have, and it is made again. If `GetStatus` fails at the
   end of a `SubscriptionPolledRefresh` that was held, the reply is a normal one with the server state of the
   time the request arrived. A `Read` or `Write` that fails after the request's `RequestDeadline` has passed
   gives its items `E_TIMEDOUT` instead.
@@ -364,19 +364,48 @@ A poll is bounded by `Config.PollTimeout`.
 
 **Push** (`ChangeNotifier`): `WatchItems` is called once per subscription with its items and returns a
 channel of `ChangeEvent`s. Close the channel when the context is done, or when the watch cannot go on; the
-server then polls. An error from `WatchItems` also leads to polling. The server reads the items again after
-the watch has started, so that nothing is lost in between.
+server then polls. An error from `WatchItems` also leads to polling.
 
-**`Read` and the events of an item must take their timestamps from the same clock.** An event that is older
-than the value the server last read itself can be dropped, so that it does not replace the newer value;
-`DataBufferOverflow` is not set. If the item has an `E_` condition at that time, an older event that reports
-no failure ends it instead, and the client gets the value that the server holds. Once an event arrives that is
-not older than the read, the order of the events is not looked at until the next read. For a drop the server
-logs a warning, `subscription: a pushed event was dropped, it is older than a read of the item`, whose
-`behind` says how far; for the first drop of an item at once, later ones are counted and reported at most once
-an hour. Only ten items have such lines of their own at a time, all others share one, which names the first of
-them ([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). An event without a
-timestamp is not dropped.
+The server also reads watched items with `Read`. It does so after the watch has started, so that nothing is
+lost in between, and repeats that until each item has been read or has had an event in order. It reads an item
+again after an event of it that came late (below). For these reads an item is treated like a polled one: one
+that fails is read again at its sampling rate, and one that keeps a `Read` from returning is read by itself,
+less often the longer that lasts.
+
+**The server puts your events in the order of their timestamps**, so you may send them in any order. Equal
+timestamps keep the order of arrival, and an event without a timestamp counts as being as late as the latest
+one known of the item. An event that is older than a value of the item that the server has already put into a
+reply is dropped, without `DataBufferOverflow`, and the log has a warning, `subscription: a pushed event was
+dropped, it is older than a value of the item already put into a reply`. What you owe for this:
+
+- **`Read` and the events of an item take their timestamps from the same clock**, with the same resolution.
+- **A `Read` is never behind events already sent**, as one from a cache that has not caught up would be. After
+  a late event, such a `Read` can leave the client with an old value for good.
+- Events should arrive soon: a change that arrives after a newer one has been handed to the client is lost.
+
+Take the timestamp once, and use it for what `Read` returns and for the event:
+
+```go
+// changed records a new value of the device and reports it to the watch.
+func (d *device) changed(ref backend.ItemRef, v float64, events chan<- backend.ChangeEvent) {
+	d.mu.Lock()
+	sample := backend.ItemSample{
+		Value:     xmlda.NewFloat64(v),
+		Quality:   xmlda.NewGoodQuality(),
+		Timestamp: time.Now(),
+	}
+	d.values[ref] = sample // what Read returns from now on
+	d.mu.Unlock()
+	events <- backend.ChangeEvent{Ref: ref, Sample: sample}
+}
+```
+
+With events stamped by a clock that is behind that of `Read`, changes are dropped, and a client can see an
+older value again before it gets the present one. The server then reads the item, at first one sampling period
+after such an event and later at growing intervals, up to a minute. A lag of less than a minute is caught up
+with; further behind, a client gets about one value a minute. The figures of one scenario, and what the order
+costs a backend that keeps its duties, are in
+[limitations](limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).
 
 A `ChangeEvent` has the same meaning as a `Result` of `Read`: `Sample`, `ResultID`, `DiagnosticInfo`. With
 `Err` set it is a failure, whose code is `ResultID` if that is an `E_` code and `ErrorCodeFor(Err)`
@@ -384,11 +413,10 @@ otherwise. Each event replaces the item's previous state, so an item recovers wi
 and no code. The channel's sends are copies; only what `Err` points to must not change.
 
 `WatchRequest.RequestedSamplingRate` is the rate the client was promised and is never zero. **Keeping it is
-the backend's job**: the server does not thin events out to that rate, and it does not sort them: **send the
-events of an item in the order of their timestamps**
-([limitations](limitations.md#pushed-values-are-neither-sorted-nor-thinned)). It does not report an event that
-changes nothing or stays within the deadband, and without `EnableBuffering` it keeps only the latest change
-until the next refresh.
+the backend's job**: the server does not thin events out to that rate
+([limitations](limitations.md#pushed-values-are-not-thinned)). It does not report an event that changes nothing
+or stays within the deadband, and without `EnableBuffering` it keeps only the latest change until the next
+refresh.
 
 **Deadband** is a percentage of the item's engineering unit range, `highEU - lowEU` (§3.5.1, p.57). The
 server asks for those two properties of an item subscribed with a deadband, and for an item without both it
@@ -466,7 +494,10 @@ The function is called once for each check. Only `ReadableItem` is required. `Wr
 belong together. `BrowseRoot` is the level a Browse starts at, and `Cleanup` runs after the checks. A check
 that needs what the fixture does not describe is skipped.
 
-A backend that passed an earlier conformance kit of this library may fail this one.
+A backend that passed an earlier conformance kit of this library may fail this one. So does, for example, a
+`ChangeNotifier` whose event for a written value has an older `Timestamp` than the `Read` made before the
+`Write`: that is an error now, since `Read` and events have to use one clock. The check does not find a lag
+that is shorter than the time since the item last changed, nor a `Read` that is behind events already sent.
 
 **Cost and limits.** About eleven checks write to `WritableItem`, and each takes about a second to see that the
 item keeps the value written back, or 5 to 6 seconds if its value changes by itself. With several calls of

@@ -50,7 +50,7 @@ reply for long (see `ResponseWriteTimeout`); where clients are not trusted to re
 | --- | --- | --- | --- |
 | `MaxConcurrentRequests` | 1024 | off | Requests in flight. The next one is refused with a fault `E_OUTOFMEMORY`, not queued |
 | `MaxConcurrentPolledRefresh` | 3/4 of `MaxConcurrentRequests` | no separate limit | `SubscriptionPolledRefresh` calls in flight, so that long polls leave room for other operations. Has to be below `MaxConcurrentRequests` |
-| `MaxConcurrentPolls` | 32 | refused | Reads for polled subscriptions that run at once, see [device load](#device-load) |
+| `MaxConcurrentPolls` | 32 | refused | Reads for polled subscriptions and of watched items that run at once, see [device load](#device-load) |
 | `MaxConcurrentBackendCalls` | no bound (`WithDefaults` gives -1) | no bound | Calls inside the backend of one `Handler`, of all methods together, see [one bound for all backend calls](#one-bound-for-all-backend-calls) |
 
 Size `MaxConcurrentRequests` for the waiting long polls you expect; other requests occupy a slot only
@@ -84,7 +84,7 @@ item. Without a `SamplingRateReviser` such items are read ten times a second.
 | --- | --- | --- | --- |
 | `RequestTimeout` | 30 s | refused | Processing of every operation except `SubscriptionPolledRefresh`; the deadline of the backend's context |
 | `BackendTimeout` | `RequestTimeout` + 5 s | the calls of `Read`, `Write`, `Browse`, `GetProperties` and `GetStatus` are waited for until they return, see below | A second bound on the wait for one call, see below |
-| `PollTimeout` | 30 s | refused | One read for a polled subscription; `BackendTimeout` lowers it if that is shorter |
+| `PollTimeout` | 30 s | refused | One read for a polled subscription or of watched items; `BackendTimeout` lowers it if that is shorter |
 | `StatusCacheTTL` | 250 ms | no caching | How long a status is reused for the state check of other requests. `GetStatus` always asks |
 | `ContinuationPointTTL` | 10 min | no expiry | Lifetime of a `Browse` continuation point. None survives a restart |
 
@@ -113,8 +113,8 @@ The server cancels the context of a call that it gives up, and that of the fetch
 ends: a backend that honours its context leaves nothing behind. Go cannot stop a call, so one that ignores its
 context keeps running, and the following counts such calls.
 
-- `MaxConcurrentPolls` counts reads of polled subscriptions. While reads run into their timeout, up to three
-  times as many run. For a device that takes *n* requests at once, set `MaxConcurrentBackendCalls` to *n*, see
+- `MaxConcurrentPolls` counts reads of polled subscriptions and of watched items (`ChangeNotifier`). While
+  reads run into their timeout, up to three times as many run. For a device that takes *n* requests at once, set `MaxConcurrentBackendCalls` to *n*, see
   below.
 - Reads of subscriptions that go on after their context has ended come on top: up to 24 for one
   subscription, and altogether 4096 or 128 times `MaxConcurrentPolls`, whichever is more.

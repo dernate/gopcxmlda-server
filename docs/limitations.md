@@ -134,43 +134,15 @@ locale and gets the invariant one, the reply has `RevisedLocaleID=""`. A backend
 `SupportedLocaleIDs` is only logged, and the `GetStatus` reply then has no such element, although at least one
 is asked for (§3.2.2, p.45).
 
-### Pushed values are neither sorted nor thinned
+### Pushed values are not thinned
 
-With a `ChangeNotifier` the server hands the events of an item to the client in the order in which they arrive,
-without sorting them: events stamped :10, :05, :08 and :03 are returned in this order. §2.5.4 (p.18) says: "The
-server is required to return values for any particular item in chronological order. Values from different items
-may be interspersed but values for any specific item must be ordered by time for that item."
-
-Why it does not sort: the order of a backend's events is its own business, and comparing the timestamps of one
-event with the next would silence an item whose clock is set back. Why it compares with a `Read` at all: events
-may lag behind a read, and the client would then get an older value after a newer one.
-
-The one comparison is with what the server has read itself with `Read`: for the `Subscribe`, and once more
-after the watch has started. Until an event arrives that is not older than the value read, an older event is
-dropped, without `DataBufferOverflow`; this also holds for one that reports an error. (If the item has an
-error at that moment and the older event reports none, the value that the server holds for the item takes its
-place: the one read, unless an event without a timestamp has come since.) An event with the same timestamp, or
-with none, is not dropped. After dropping an event the server reads the items again, a sampling period later
-(the shortest of the subscription). The server logs the warning `subscription: a pushed event was dropped, it
-is older than a read of the item`, with the item, both timestamps and how far the event is `behind`: for the
-first drop of an item at once, further ones are only counted and reported at most once an hour (with the next
-such warning after the hour, or at shutdown); ten items at a time have lines of their own, all others share
-one, which names the first of them. The read after a drop gives the present value only. So if a backend stamps
-its events behind the clock of its `Read`, a change whose timestamp falls before that of the last read is
-dropped, and is lost if another follows before the item is read again. Each drop leads to a new read, which
-sets the bar anew, so this can go on for as long as the clocks differ.
-
-The server does not thin events out to the sampling rate either: with `EnableBuffering`, four changes within
-milliseconds are all delivered for an item whose rate is 60 s. §2.5.3 (p.16) says: "the client should only
-expect values at the negotiated SamplingRate." Why: the sampling rate says how often the server looks at an
-item that it polls; of a backend that reports changes itself the server has no samples to space, and dropping
-reported changes would lose values that a client asked to have buffered. A backend that wants fewer values
-reports fewer: `WatchRequest` carries the rate.
-
-**What to do:** a backend takes the timestamps of `Read` and of the events from the same clock, or sends events
-without a timestamp (a change is then delivered without one); it sends the events of an item in
-chronological order and keeps to `WatchRequest.RequestedSamplingRate` itself. A client that may talk to any
-backend orders the values of an item by their timestamps.
+With a `ChangeNotifier` the server does not thin events out to the sampling rate: with `EnableBuffering`, four
+changes within milliseconds are all delivered for an item whose rate is 60 s. §2.5.3 (p.16) says: "the client
+should only expect values at the negotiated SamplingRate." Why: the sampling rate says how often the server
+looks at an item that it polls; of a backend that reports changes itself the server has no samples to space,
+and dropping reported changes would lose values that a client asked to have buffered. **What to do:** a backend
+that wants fewer values reports fewer; `WatchRequest` carries the rate. Their order is another matter, see
+[pushed values in order of time](#pushed-values-are-put-in-order-of-time-at-a-price).
 
 ### The revised rate of a list is the fastest rate granted
 
@@ -332,6 +304,73 @@ longer. **What to do:** ask for a rate, or subscribe with `ReturnValuesOnReply="
 - In a `SubscribeResponse`, an item whose value the server did not look at, because values that cannot be
   sent had taken too much work, has no error. With `ReturnValuesOnReply="true"` it is listed with the quality
   `badWaitingForInitialData`; the value comes with the first refresh.
+
+### Pushed values are put in order of time, at a price
+
+"The server is required to return values for any particular item in chronological order" (§2.5.4, p.18). The
+server therefore puts the changes that a `ChangeNotifier` reports in the order of their timestamps, whatever
+order they arrive in. Equal timestamps keep the order of arrival, and an event without a timestamp counts as
+being as late as the latest one known of the item. A change that arrives late takes its place among the changes
+that are not yet collected. If it is older than a value of the item that the server has already put into a
+reply, of the `Subscribe` or of a refresh, it is dropped, and the client never gets it. This holds also if the
+reply was lost, and for the value of the `Subscribe` also with `ReturnValuesOnReply="false"`.
+`DataBufferOverflow` is not set for a dropped change. The log has a warning, `subscription: a pushed event was
+dropped, it is older than a value of the item already put into a reply`, whose `behind` says how far; the first
+drop of an item is logged at once, later ones are counted and reported at most once an hour, and only ten items
+at a time have lines of their own.
+
+There are two cases in which a client does get an earlier timestamp after a later one:
+
+- A refresh with `ReturnAllItems` gives an unchanged value of a watched item the present time, as p.19 asks. A
+  change that arrives afterwards can carry an earlier one.
+- A value that the server has read itself can be older than what the client has, after a device clock was set
+  back. A polled item is delivered as it is read. Of a watched item such a read is ignored, unless an event of
+  the item had come late before the read began and the read is not older than that event: then the item's time
+  goes back to that of the read, with a warning in the log, so that the item does not stay silent until its
+  clock has caught up.
+
+After an event that is older than what the server knows of its item, the server reads that item, one sampling
+period of the item later, unless an event of it that is not late comes first. While such reads are followed by
+late events again, the next one waits 2, 4, 8 and so on sampling periods, up to a minute (or one sampling
+period, if that is longer); an event in order ends this. An `E_` condition of an item ends with the next event
+that reports no failure, however old that is.
+
+What this costs, with a backend that keeps its duties (below). The figures are measurements of single scenarios
+in simulated time, not guarantees; "refresh" is how often the client asks.
+
+- **Events that overtake each other are lost** if a refresh has meanwhile taken a newer value. An item that
+  changed ten times a second, sampled at 1 s, with each event delayed by a random time of up to 1 s: of 600
+  changes, 283 arrived with a refresh every 0.1 s, 490 with one every second; of 6000, 2742 and 4866. With
+  delays of up to 5 s it was 114 of 600. With delays of up to 100 ms, too short to overtake, all arrived. The
+  client ended with the present value in each run.
+- **After a lost reply**, late events older than the newest value in it are gone, although the client never saw
+  that value. Only the log says so.
+- **Slow delivery.** After a late event of its own, an item whose events are under way for a long time can lose a
+  few changes until the waits between the reads are longer than that time: with a change every 2 s for 10
+  minutes, 281 of 300 arrived with events 20 s under way, and 251 with 50 s.
+- **More reads.** A late event can cost a `Read` of its item. With 100 items and one late event every 10 s, a
+  correct backend got 360 reads in an hour; with one every second 3601, at sampling rates of 0.1 s and 1 s.
+  Without late events it got 2.
+- **A device clock set back**, or one timestamp far in the future: changes are missing for about a sampling
+  period, and the next value has an older timestamp than one before it.
+- **A client's `Write` with an old `Timestamp`** that the backend takes over makes the event late; the value
+  arrives with the read one sampling period later.
+
+**The backend's duty.** `Read` and the events of an item take their timestamps from the same clock, with the
+same resolution, and a `Read` is never behind events already sent, as one from a cache that has not caught up
+would be; after a late event such a `Read` can leave the client with an old value for good. The order in which
+events are sent is no duty. If the clock of the events is behind that of `Read`, changes are dropped, and a
+client can see an older value again before it gets the present one. An item that changed ten times a second for
+ten minutes, sampled and refreshed every second, delivered of 6000 changes:
+
+| Events behind `Read` by | 0.5 s | 3 s | 10 s | 30 s | 55 s | 65 s or 1 h |
+|---|---|---|---|---|---|---|
+| Changes delivered | 5997 | 5941 | 5753 | 5394 | 4825 | 15 |
+
+Below a minute the server catches up with the lag, and the client's value is about as old as the lag until then.
+Further behind, the client gets about one value a minute. A burst is hit harder: of 60 changes within 6 s, with
+events a minute behind, 4 arrived. **What to do:** keep the duty; `backendtest` finds part of the breaches
+([backend guide](backend-implementation.md)). Watch the log for the warnings above.
 
 ## Requests
 
