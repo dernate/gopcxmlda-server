@@ -25,6 +25,33 @@ type deadReader struct {
 	dead         int
 	alive        bool
 	release      chan struct{} // ends the stuck calls
+	guard        spinGuard
+}
+
+// spinGuard notices reads that follow each other without any time passing, as
+// they do when a failed item is due at once. Such an engine would read for ever
+// and the test end at its time limit, which names no cause. So the reader of a
+// test that asks a spinGuard answers well once it is told to, which ends the
+// run of reads, and the test fails with repeatRule.
+type spinGuard struct {
+	at   time.Time
+	n    int
+	spun bool
+}
+
+const repeatRule = "a failed read was repeated at once, again and again; the rule: a failing item is read " +
+	"no sooner than its sampling period after its last read"
+
+// spins counts a read made at now and reports whether there have been too many
+// in the same millisecond. (A bubble's clock moves on by a nanosecond for a
+// timer that is due at once.)
+func (g *spinGuard) spins(now time.Time) bool {
+	if now.Sub(g.at) >= time.Millisecond {
+		g.at, g.n = now, 0
+	}
+	g.n++
+	g.spun = g.spun || g.n > 10
+	return g.n > 10
 }
 
 func (r *deadReader) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
@@ -48,8 +75,9 @@ func (r *deadReader) Read(ctx context.Context, items []backend.ReadRequestItem) 
 	if has {
 		r.dead++
 	}
+	spins := r.guard.spins(time.Now())
 	r.mu.Unlock()
-	if !has || alive || early {
+	if !has || alive || early || spins {
 		return out, nil
 	}
 	switch r.how {
@@ -131,6 +159,13 @@ func TestPush_ItemThatCannotBeRead(t *testing.T) {
 				Config{ReapInterval: 100 * hour, PollTimeout: timeout})
 			defer shutdownManager(t, m)
 			defer close(dead.release)
+			defer func() {
+				dead.mu.Lock()
+				defer dead.mu.Unlock()
+				if dead.guard.spun {
+					t.Error(repeatRule)
+				}
+			}()
 
 			var reqs []CreateItemRequest
 			for _, name := range []string{"one", "dead", "two"} {

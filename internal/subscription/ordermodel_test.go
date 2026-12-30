@@ -413,6 +413,8 @@ type orderReader struct {
 	// With started set, a read says so once it has its values, and returns
 	// when resume is closed.
 	started, resume chan struct{}
+	now             func() time.Time
+	guard           spinGuard
 }
 
 func orderSample(val, ts int) backend.ItemSample { return at(float64(val), ts) }
@@ -429,8 +431,12 @@ func (r *orderReader) Read(_ context.Context, items []backend.ReadRequestItem) (
 	}()
 	defer r.mu.Unlock()
 	out := make([]backend.Result[backend.ItemSample], len(items))
+	spins := r.guard.spins(r.now())
 	for i, it := range items {
 		e := r.items[it.Ref.ItemName]
+		if spins {
+			e.code = xmlda.ErrorCode{}
+		}
 		if out[i].ResultID = e.code; !e.code.IsError() {
 			out[i].Value = orderSample(e.val, e.ts)
 		}
@@ -505,7 +511,14 @@ func runOrderModel(t *testing.T, seed int64, steps int, stats map[string]int) {
 	// (ReturnAllItems) can be told apart.
 	const serverStart = 1_000_000
 	clk := clocktest.New(testEpoch.Add(serverStart * time.Second))
-	r := &orderReader{items: map[string]orderEntry{}, ch: make(chan backend.ChangeEvent)}
+	r := &orderReader{items: map[string]orderEntry{}, ch: make(chan backend.ChangeEvent), now: clk.Now}
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.guard.spun {
+			t.Error(repeatRule)
+		}
+	}()
 	log := &lateCounter{Logger: telemetry.NoopLogger(), count: map[string]int{}}
 	model := &orderModel{maxPer: []int{1, 2, 3, 100}[rng.Intn(4)], budget: []int{0, 0, 3}[rng.Intn(3)]}
 	cfg := Config{ReapInterval: 1000 * time.Hour, MaxBufferedSamplesPerItem: model.maxPer, MaxTotalBufferedSamples: model.budget}
