@@ -458,12 +458,17 @@ func (m *Manager) applyReread(s *subState, items []*itemState, results []backend
 	}
 }
 
-// readOver counts a read of watched items once everything about it has been
-// recorded, and arms the timer for what it has left to be read.
+// readOver ends a read of items of a subscription that has been watched: it
+// counts it, once everything about it has been recorded, and arms the timer for
+// what it has left to be read. A subscription that has never been watched is
+// left alone, its timer is pollTick's business.
 func (m *Manager) readOver(s *subState) {
 	s.mu.Lock()
-	pushed := s.pushed
+	watched, pushed := s.drainEnded != nil, s.pushed
 	s.mu.Unlock()
+	if !watched {
+		return
+	}
 	// Also after a fallback to polling meanwhile, which found the items being
 	// read.
 	m.schedulePoll(s)
