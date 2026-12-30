@@ -2,6 +2,7 @@ package server
 
 import (
 	"go/ast"
+	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -37,6 +38,12 @@ func TestBackendCalls_EverySite(t *testing.T) {
 		"subscription/push.go startPush ChangeNotifier.WatchItems",
 	}
 	fset := token.NewFileSet()
+	// The importer type-checks from source. With cgo it would run the C
+	// compiler for net and others, which need not be there and leaves files in
+	// the temporary folder; it reads build.Default, which is put back.
+	cgo := build.Default.CgoEnabled
+	build.Default.CgoEnabled = false
+	t.Cleanup(func() { build.Default.CgoEnabled = cgo })
 	imp := importer.ForCompiler(fset, "source", nil)
 	// The methods of package backend's interfaces, by name.
 	backendPkg, err := imp.Import("github.com/dernate/gopcxmlda-server/backend")

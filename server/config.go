@@ -283,8 +283,11 @@ type Config struct {
 	// A call that finds no slot free waits, in the order of coming. The wait
 	// counts against the time the call has, and one that gets no slot in that
 	// time ends as if the backend had not answered in it, E_TIMEDOUT for the
-	// most; the method is not called for it, and the log says so. The times a
-	// call can run out of, and what is lost then:
+	// most; the method is not called for it. The log says so, of a poll that
+	// keeps failing once; not necessarily where it was the client that ended
+	// the wait, by its RequestDeadline or by hanging up, nor for the server
+	// state at the end of a long poll, which then is that of its receipt. The
+	// times a call can run out of, and what is lost then:
 	//
 	//   - BackendTimeout, for every call a request makes: the request fails, or,
 	//     for the values read back after a Write, is answered without them. A
@@ -300,8 +303,10 @@ type Config struct {
 	//     less, for the engineering unit ranges a Deadband needs, so that a
 	//     Subscribe is not held up by something it can do without: the
 	//     deadbands are ignored for as long as the subscription exists, with a
-	//     warning in the log. With many polls ahead in the queue this is the
-	//     first to run out.
+	//     warning in the log. Of many such subscriptions within an hour the
+	//     warnings name the first eleven, and a later line has the count of the
+	//     others. With many polls ahead in the queue this is the first to run
+	//     out.
 	//
 	// Shutdown and BeginShutdown end all waiting; from then on a call that
 	// finds no slot free fails at once.
@@ -319,10 +324,14 @@ type Config struct {
 	// does not answer keeps the slot of its poll for PollTimeout, again and
 	// again, which at the defaults, 30 s like RequestTimeout, can make every
 	// client's Read fail. So with a bound of 1 set MaxConcurrentPolls to 1,
-	// PollTimeout to little more than the device's slowest answer, well below
-	// half of RequestTimeout, and BackendTimeout accordingly. The backend
-	// should give up as soon as its context ends, but return only when the
-	// device can take the next request.
+	// and PollTimeout to little more than the device's slowest answer, well
+	// below half of RequestTimeout. BackendTimeout includes the wait behind a
+	// poll, so keep it well above PollTimeout, at least twice as long; the
+	// default will do. The price of a short PollTimeout is that WatchItems,
+	// which has no more time than that to get a slot, is more often not
+	// called, and its subscription is polled. The backend should give up as
+	// soon as its context ends, but return only when the device can take the
+	// next request.
 	MaxConcurrentBackendCalls int
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a

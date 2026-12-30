@@ -881,7 +881,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	opts := optionsBeforeDecoding(opName, doc)
 	if deadlinePassed(opts, rcvTime) {
 		h.metrics.IncRequestError(opName, "deadline_exceeded")
-		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		writeFault(w, version, timedOutBeforeCall(opName))
 		return
 	}
 	if opName == "SubscriptionPolledRefresh" {
@@ -893,7 +893,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errRequestDeadline) {
 		h.log.Debug("RequestDeadline passed while the server state was fetched", "operation", opName)
 		h.metrics.IncRequestError(opName, "deadline_exceeded")
-		writeFault(w, version, fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		writeFault(w, version, timedOutBeforeCall(opName))
+		return
+	}
+	if err != nil && opName == "Write" {
+		h.writeFailedBeforeCall(w, version, err)
 		return
 	}
 	if err != nil {

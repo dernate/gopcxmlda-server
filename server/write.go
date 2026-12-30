@@ -39,7 +39,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 
 	if deadlinePassed(req.Options, oc.rcvTime) {
 		h.metrics.IncRequestError("Write", "deadline_exceeded")
-		writeFault(w, soapVersion(doc), fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut)))
+		writeFault(w, soapVersion(doc), timedOutBeforeCall("Write"))
 		return
 	}
 	// The schema permits an empty list only for the sake of code
@@ -194,8 +194,7 @@ func (h *Handler) handleWrite(ctx context.Context, w http.ResponseWriter, doc *w
 		// that, and the texts tell them apart. If the deadline passed
 		// before the backend was called, nothing was written, and nor was
 		// anything if the call got no slot in time, whatever ended the
-		// wait. If it passed
-		// during the call, the device may have been written to, now or even
+		// wait. If it passed during the call, the device may have been written to, now or even
 		// after this reply, because a call cannot be taken back; the client
 		// has to read the item to find out. The same is unknown if one of
 		// the server's own timeouts ended the call, or the backend gave up
@@ -535,4 +534,30 @@ func (r writeReply) keepRoomForResults(w http.ResponseWriter, version soap.Versi
 	needed := out.buf.capacity()
 	out.buf.discard()
 	return mem.keep(needed)
+}
+
+// timedOutBeforeCall is the fault of a request whose time ran out before the
+// backend was called for its operation. Of a Write it says that nothing was
+// written, which a client cannot otherwise know from E_TIMEDOUT.
+func timedOutBeforeCall(opName string) *soap.Fault {
+	f := fault(xmlda.ErrTimedOut, xmlda.StandardErrorText(xmlda.ErrTimedOut))
+	if opName == "Write" {
+		f.Text += " " + writeNotStarted
+	}
+	return f
+}
+
+// writeFailedBeforeCall is backendFailed for a Write that failed before
+// Writer.Write was called, as when the state of the server could not be had.
+// Whatever the failure, the items were not written, and the reply says so.
+func (h *Handler) writeFailedBeforeCall(w http.ResponseWriter, version soap.Version, err error) {
+	h.noteBackendFailure("Write", err)
+	h.noteCode(backend.ErrorCodeFor(err))
+	f := h.backendErrorFault("Write", err)
+	if errors.Is(err, backendslots.ErrNotEntered) {
+		f.Text = writeNotReached
+	} else {
+		f.Text += " " + writeNotStarted
+	}
+	writeFault(w, version, f)
 }
