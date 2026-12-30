@@ -704,10 +704,10 @@ func ErrorCodeFor(err error) xmlda.ErrorCode {
 // feature-detection signal (e.g. a nil Writer means read-only), not an
 // error condition callers must special-case beyond a nil check.
 //
-// Their methods are called from several goroutines at once, also the same
-// method, unless server.Config.MaxConcurrentBackendCalls is 1: that field
-// bounds how many calls are inside them at once. The package comment says who may change what is passed between them
-// and the server.
+// Their methods are called from several goroutines, also the same method, and
+// at once. server.Config.MaxConcurrentBackendCalls bounds how many calls are
+// inside them at a time; with 1 they come one after the other. The package
+// comment says who may change what is passed between them and the server.
 type Backend struct {
 	Status     StatusProvider
 	Reader     Reader

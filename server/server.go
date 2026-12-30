@@ -380,6 +380,9 @@ func closedIsNil(err error) error {
 // client's requested Hold+Wait window. See
 // docs/architecture/architecture.md.
 //
+// Requests that wait for a slot of Config.MaxConcurrentBackendCalls fail at
+// once; those inside the backend are waited for.
+//
 // It may be called more than once, also concurrently. A Server that was
 // shut down cannot be started again.
 //
