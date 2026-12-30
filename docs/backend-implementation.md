@@ -409,8 +409,10 @@ of its content), keep it, compare it with `Equal`, return it from `Read`, and pu
 `xsd:anyType`. `xmlda.NewNil` with its name says that there is none.
 
 **A backend cannot construct such a value with content**, change its content, or rebuild it after a restart
-from stored bytes. This is not supported in the first public beta. `xml.Unmarshal` into an `xmlda.Value`
-yields no value and no error, and `xml.Marshal` of one writes an empty element.
+from stored bytes. This is not supported in the first public beta. Stored bytes cannot be turned back:
+`xml.Unmarshal` and `json.Unmarshal` into an `xmlda.Value` return an error
+([limitations](limitations.md#values-and-types)), and `xml.Marshal` of one writes an empty element,
+`json.Marshal` `{}`.
 
 ## The conformance kit
 

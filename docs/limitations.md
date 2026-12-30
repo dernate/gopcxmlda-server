@@ -294,8 +294,12 @@ longer. **What to do:** ask for a rate, or subscribe with `ReturnValuesOnReply="
   kept and returned, but a backend cannot make one with content, change it, or restore it after a restart.
   Why: a constructor would have to check the content that the backend supplies, so that no reply can become
   ill-formed XML; that check is planned for after the first public beta.
-- **`xml.Unmarshal` into an `xmlda.Value` does not work**: it yields no value and no error, and `xml.Marshal`
-  writes an empty element. Only the server reads and writes the message form.
+- **A `Value` cannot be decoded** from XML or JSON: `xml.Unmarshal` returns the error of
+  `Value.UnmarshalText`, and `json.Unmarshal` returns it for a string and an error of its own for every other
+  value but `null`, which changes nothing; a field tagged `,innerxml` stays empty without an error. A struct
+  that embeds a `Value` cannot be decoded as a whole; give the `Value` a field name. `xml.Marshal` of a
+  `Value` writes an empty element and `json.Marshal` `{}`, without an error. Why: only the server reads and
+  writes the message form, and the method is there so that decoding does not end in an empty value unnoticed.
 - **Writing a quality or a timestamp without a value** is `E_NOTSUPPORTED` (§3.4.1, p.52).
 - **The server passes a written value on whatever the quality.** That the value of a write is ignored if the
   quality is not good (§3.4.1, p.52), and that an item takes a quality and a timestamp both or neither, is up

@@ -27,7 +27,7 @@ work towards the first beta. Code that uses the library: read
 
 #### Compiles, but behaves differently
 
-- `xml.Unmarshal` into an `xmlda.Value` returns no error and leaves the value invalid; `Value` and `OPCQuality` no longer have XML methods.
+- `Value` and `OPCQuality` no longer have XML methods. Decoding into an `xmlda.Value` with `encoding/xml` or `encoding/json` is an error (`Value.UnmarshalText` always returns one), so a struct that embeds a `Value` cannot be decoded as a whole; `xml.Marshal` of a `Value` writes an empty element and returns no error.
 - A backend cannot construct a value of a vendor's type. It can receive one in `Write`, keep it and return it; `Value.Raw` returns a copy.
 - `RateRequest.RequestedSamplingRate` can be 0, meaning "the fastest practical rate". `RateRequest.Default` says that the client named no rate.
 - Without a `SamplingRateReviser`, a requested rate of 0 means `Config.MinSamplingRate` (100 ms) instead of `DefaultSamplingRate` (1 s). Clients send 0 when no rate is set (gopcxmlda v1.4.0 does for every item whose caller sets none); with a polling backend and default settings such items are read ten times as often.
@@ -165,6 +165,7 @@ work towards the first beta. Code that uses the library: read
 - `backendtest` checks result order, codes, encodable values, writes, `Browse` paging and `BrowseFilter`, push, cancellation and modified results. Among the checks of writes, `WriteBadQualityKeepsTheValue` and `WriteQualityAndTimestampAlike` check the two rules for a quality and a timestamp, and `WriteKeepsTheItemsType` also sees a type that changes with a write applied up to 2 s late. **It writes to `Fixture.WritableItem`**, also a quality that is not good and a value of the wrong type. It restores value, quality and timestamp only as far as the backend allows, with a `NOTE` where it cannot: run it against a test instance, never a live plant.
 - `backendtest` waits at most 30 s for a backend call (longer for large reads), with no setting to change it. With large fixtures or slow devices, give `go test` a longer `-timeout`.
 - The example backend keeps an item's type and range on `Write`, understands DA name filters, answers a `VendorFilter` with `E_INVALIDFILTER`, and falls back to polling when a watcher lags.
+- `xmlda.Value.UnmarshalText`, which always returns an error: decoding into a `Value` fails instead of leaving it empty.
 
 ### Performance
 

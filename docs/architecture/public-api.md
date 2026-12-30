@@ -90,5 +90,6 @@ A `Value` cannot be changed after it is made: constructors copy slices, and acce
   `Kind`, `TypeName` and `Raw`, keep it, compare it and return it; `NewNil` makes a nil one. It cannot make
   one with content, so it cannot restore one that it stored outside the process. `CheckEncodable` can promise
   that a value can be sent because such content has always come through the server's decoder.
-- **XML marshalling of `xmlda.Value`.** The type has no methods for `encoding/xml`. `xml.Unmarshal` into a
-  `Value` returns no error and leaves it invalid; `xml.Marshal` of one writes an empty element.
+- **XML marshalling of `xmlda.Value`.** The type has no methods that write or read XML. Its one method for
+  decoding, `UnmarshalText`, only returns an error, so that `xml.Unmarshal` and `json.Unmarshal` do not leave
+  an empty `Value` unnoticed; `xml.Marshal` of one writes an empty element.
