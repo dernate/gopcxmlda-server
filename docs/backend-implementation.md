@@ -395,8 +395,9 @@ What you owe for this:
 Take the timestamp once, and use it for what `Read` returns and for the event:
 
 ```go
-// changed records a new value of the device and reports it to the watch.
-func (d *device) changed(ref backend.ItemRef, v float64, events chan<- backend.ChangeEvent) {
+// changed records a new value of the device and reports it to the watch, whose
+// WatchItems was given ctx.
+func (d *device) changed(ctx context.Context, ref backend.ItemRef, v float64, events chan<- backend.ChangeEvent) {
 	d.mu.Lock()
 	sample := backend.ItemSample{
 		Value:     xmlda.NewFloat64(v),
@@ -405,9 +406,14 @@ func (d *device) changed(ref backend.ItemRef, v float64, events chan<- backend.C
 	}
 	d.values[ref] = sample // what Read returns from now on
 	d.mu.Unlock()
-	events <- backend.ChangeEvent{Ref: ref, Sample: sample}
+	select {
+	case events <- backend.ChangeEvent{Ref: ref, Sample: sample}:
+	case <-ctx.Done(): // nobody receives any more
+	}
 }
 ```
+
+Close the channel only when no `changed` can still be sending: a send on a closed channel panics.
 
 With events stamped by a clock that is behind that of `Read`, changes are dropped, and a client can see an
 older value again. The server then reads the item, at first one sampling period of the item after such an
