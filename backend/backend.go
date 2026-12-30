@@ -541,9 +541,11 @@ type WatchRequest struct {
 // read that fails is made again, of an item no more often than if it were
 // polled (see ChangeNotifier). Such a read can be older than what the server
 // knows of the item. If it is not older than the last late event that had come
-// when it began, the server takes its time for that of the item from then on, so
-// that a clock that has been set back does not silence the item: the client can
-// then get a value with an older timestamp than one it already has.
+// when it began, the server takes its time for that of the item from then on,
+// so that a clock that has been set back does not silence the item: the client
+// can then get a value with an older timestamp than one it already has. It can
+// also after a refresh with ReturnAllItems, which gives an unchanged value the
+// present time: a change that arrives later can carry an earlier one.
 //
 // What a backend owes for all this: Read and the events of an item take their
 // timestamps from the same clock, with the same resolution, and a Read is never
@@ -677,11 +679,12 @@ type ChangeNotifier interface {
 // E_TIMEDOUT instead. If the Read after a Write with ReturnValuesOnReply fails,
 // the Write has succeeded and the reply lacks the values; if the GetProperties
 // for the engineering unit ranges of a Deadband fails, the Deadband is ignored.
-// If the Read of watched items, which the server makes after WatchItems and
-// after a dropped event, fails, the items keep what they have. If GetStatus
-// fails at the end of a SubscriptionPolledRefresh that was held, the reply is a
-// normal one with the server state of the time the request arrived. An error of
-// WatchItems or ReviseSamplingRates does not reach the client.
+// If a Read of watched items, which the server makes after WatchItems and after
+// an event that came late, fails, the items keep what they have, and it is made
+// again. If GetStatus fails at the end of a SubscriptionPolledRefresh that was
+// held, the reply is a normal one with the server state of the time the request
+// arrived. An error of WatchItems or ReviseSamplingRates does not reach the
+// client.
 //
 // The specification names these codes for the faults of the operations,
 // besides E_FAIL and E_OUTOFMEMORY, which fit all of them. E_SERVERSTATE and
