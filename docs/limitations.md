@@ -346,8 +346,9 @@ in simulated time, not guarantees; "refresh" is how often the client asks.
   up to a second and a client that asks ten times a second, more than half of the changes can be lost this
   way. An item that changed ten times a second, sampled at 1 s, with each event delayed by a random time of up
   to 1 s: of 600 changes, 283 arrived with a refresh every 0.1 s, 490 with one every second; of 6000, 2742 and
-  4866. With delays of up to 5 s it was 114 of 600. With delays of up to 100 ms, too short to overtake, all
-  arrived. The client ended with the present value in each run.
+  4866. With delays of up to 5 s it was 114 of 600 with a refresh every 0.1 s and 168 with one every second.
+  With delays of up to 100 ms, too short to overtake, all arrived. The client ended with the present value in
+  each run.
 - **After a lost reply**, late events older than the newest value in it are gone, although the client never saw
   that value. Only the log says so.
 - **Slow delivery.** After a late event of its own, an item whose events are under way for a long time can lose a
@@ -377,10 +378,11 @@ read on top. A lag of less than a minute is caught up with after about two to th
 item keeps changing. Further behind, an item that keeps changing gives about one value a minute, or one a
 sampling period if that is longer; one that changes rarely can lose nothing.
 
-A short burst arrives thinned while the clock is behind: of 60 changes within 6 s, 32 arrived with events 1.5
-s behind and 4 with events a minute behind. The client still ends with the present value, and time without
-events does not end the waits between the reads. **What to do:** keep the duty; `backendtest` finds part of
-the breaches ([backend guide](backend-implementation.md)). Watch the log for the warnings above.
+A short burst arrives thinned while the clock is behind. An item sampled at 0.5 s and refreshed every second,
+60 changes within 6 s: 32 arrived with events 1.5 s behind and 4 with events a minute behind; at a sampling
+rate of 10 s it was 46 and 1. The client still ends with the present value, and time without events does not
+end the waits between the reads. **What to do:** keep the duty; `backendtest` finds part of the breaches
+([backend guide](backend-implementation.md)). Watch the log for the warnings above.
 
 ## Requests
 
