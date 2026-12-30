@@ -707,3 +707,92 @@ func TestBackendCalls_PanicFreesSlot(t *testing.T) {
 		}
 	}
 }
+
+// TestBackendCalls_GivenUpBeforeTheCall: a request that is given up before the
+// backend was called for its operation is answered E_TIMEDOUT; a Write says
+// that nothing was written, and no other operation speaks of writing.
+func TestBackendCalls_GivenUpBeforeTheCall(t *testing.T) {
+	deadline := func(body string, in time.Duration) string {
+		return strings.Replace(body, `<Options `,
+			`<Options RequestDeadline="`+time.Now().Add(in).UTC().Format(time.RFC3339Nano)+`" `, 1)
+	}
+	write := func() string { return writeRequestBody("a", "int", "1", false) }
+	for _, version := range []string{"1.1", "1.2"} {
+		for name, tc := range map[string]struct {
+			config Config
+			// unprimed: the server has no state yet; hangs: GetStatus hangs,
+			// without a bound, instead of the slot being taken.
+			unprimed, hangs, shutdown bool
+			deadline                  time.Duration
+			// notReached is whether the Write reply is writeNotReached.
+			notReached bool
+		}{
+			"state, no slot within BackendTimeout": {config: Config{BackendTimeout: time.Second}, notReached: true},
+			// The defaults of the two the other way round, as in the review.
+			"state, no slot within RequestTimeout": {config: Config{RequestTimeout: 15 * time.Second}, notReached: true},
+			"state, shutting down":                 {config: Config{BackendTimeout: time.Hour}, shutdown: true, notReached: true},
+			"state hangs":                          {config: Config{BackendTimeout: time.Second}, hangs: true},
+			"state, RequestDeadline, none known":   {unprimed: true, deadline: time.Second},
+			"RequestDeadline passed on arrival":    {deadline: -time.Second},
+		} {
+			for op, body := range map[string]func() string{
+				"Write":     write,
+				"Read":      func() string { return readRequestBody([]string{"a"}) },
+				"Subscribe": func() string { return subscribeRequestBody("a", "c", false) },
+			} {
+				t.Run("SOAP "+version+", "+name+", "+op, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						b := &slotBackend{}
+						cfg := tc.config
+						if !tc.hangs {
+							cfg.MaxConcurrentBackendCalls = 1
+						}
+						h := newTestHandler(t, b.all(), cfg, bubbleClock{})
+						if !tc.unprimed {
+							reply(h, getStatusRequestBody("prime"))
+							time.Sleep(time.Second) // the state is no longer fresh
+						}
+						hang := make(chan struct{})
+						release := func() {}
+						if tc.hangs {
+							b.setHook(func(string) { <-hang })
+						} else {
+							release = occupy(h)
+						}
+						request := body()
+						if tc.deadline != 0 {
+							request = deadline(request, tc.deadline)
+						}
+						if version == "1.2" {
+							request = strings.ReplaceAll(request, soap.NS11, soap.NS12)
+						}
+						if tc.shutdown {
+							time.AfterFunc(time.Second, h.BeginShutdown)
+						}
+						before := b.count("Write") + b.count("Read")
+						got := reply(h, request)
+						if !strings.Contains(got, "E_TIMEDOUT") || strings.Contains(got, "may or may not") {
+							t.Errorf("%s", got)
+						}
+						want := ""
+						if op == "Write" {
+							want = writeNotStarted
+							if tc.notReached {
+								want = writeNotReached
+							}
+						}
+						if want == "" && strings.Contains(got, "written") || !strings.Contains(got, want) {
+							t.Errorf("want %q: %s", want, got)
+						}
+						release()
+						close(hang)
+						synctest.Wait()
+						if n := b.count("Write") + b.count("Read") - before; n != 0 {
+							t.Errorf("%d calls made", n)
+						}
+					})
+				})
+			}
+		}
+	}
+}
