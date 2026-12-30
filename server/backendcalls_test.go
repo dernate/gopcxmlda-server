@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -399,10 +400,10 @@ func TestBackendCalls_GivenUpCallKeepsItsSlot(t *testing.T) {
 		h := newTestHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour}, bubbleClock{})
 		reply(h, getStatusRequestBody("prime"))
 		device := make(chan struct{})
-		var once sync.Once
+		var hung atomic.Bool // only the first; a Once would hold up the others, too
 		b.setHook(func(method string) {
-			if method == "Read" {
-				once.Do(func() { <-device }) // ignores its context
+			if method == "Read" && !hung.Swap(true) {
+				<-device // ignores its context
 			}
 		})
 		for i := range 3 {
