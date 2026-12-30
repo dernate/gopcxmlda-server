@@ -92,6 +92,8 @@ jobs:
   # empty build cache (measured locally, on a busy machine). The step has a
   # time limit of its own, below the job's: a step that runs out of time
   # fails, and the upload still runs, while a job that does is cancelled.
+  # On 2 cores the largest set of seeds (FuzzValueCodec) took 8s of its
+  # 35s; a target that does not get past its seeds fails.
   # Raise both limits as targets are added, or lower FUZZTIME, which cannot
   # go below 30s.
   #

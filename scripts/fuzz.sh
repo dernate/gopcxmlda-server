@@ -21,6 +21,8 @@
 #
 # A target that fails does not stop the others. The exit status is 1 if one
 # has failed, if a package does not compile, or if no target is found at all.
+# A target that does not get past its seeds in the duration has failed, too:
+# nothing of it has been fuzzed.
 # Go writes a new failing input to testdata/fuzz/<Target>/ in the package
 # directory; its path and content are printed. Commit that file with the fix:
 # go test then runs it as a seed.
@@ -76,7 +78,6 @@ if [ "$length" -lt "$least" ]; then
 	echo "fuzz: give at least ${least}s, or run with GOTOOLCHAIN=go1.26.<patch> (30s)." >&2
 	exit 1
 fi
-
 
 # Every target is found before the first one is run.
 if ! go list -f "{{.ImportPath}}$tab{{.Dir}}" "$@" >"$tmp/packages"; then
@@ -181,13 +182,20 @@ while IFS=$tab read -r name pkg dir; do
 	wait $!
 
 	execs=$(sed -n 's/^fuzz: .*execs: \([0-9][0-9]*\).*/\1/p' "$tmp/out" | tail -n 1)
+	note="execs=${execs:-unknown}"
 	result=pass
 	if [ "$(cat "$tmp/status" 2>/dev/null)" != 0 ]; then
 		result=FAIL
 		failing_input "$tmp/out" "$dir"
+	elif grep -Eq '(gathering baseline coverage|testing seed corpus):' "$tmp/out" &&
+		! grep -q 'now fuzzing with' "$tmp/out"; then
+		# go test passes, but nothing has been fuzzed.
+		result=FAIL
+		seeds=$(sed -n 's/^fuzz: .*: \([0-9][0-9]*\/[0-9][0-9]*\) completed.*/\1/p' "$tmp/out" | tail -n 1)
+		note="not fuzzed, still on the seeds (${seeds:-?}): give it more time"
 	fi
 	[ "$result" = pass ] || failed=$((failed + 1))
-	line="$result $name $pkg duration=$duration execs=${execs:-unknown}"
+	line="$result $name $pkg duration=$duration $note"
 	echo "$line"
 	echo "$line" >>"$tmp/summary"
 	running=
