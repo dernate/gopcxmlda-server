@@ -195,11 +195,21 @@ func discardEvents(ctx context.Context, ch <-chan backend.ChangeEvent) {
 // If the events merely lagged behind or were out of order, that read finds
 // nothing new. If their timestamps are what is wrong — a device whose clock
 // is behind the one that stamps its reads — it delivers what they were
-// about. A read that fails, or is not made, is tried again for as long as
-// that is so, at most once per period.
+// about.
+//
+// A read that fails, or is not made, is tried again after a sampling period,
+// for as long as it is needed: until every item has been read once or has had
+// an event in order, so that nothing that fell before the watch is missed for
+// good, and while a late event has not been followed up.
 func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef map[backend.ItemRef][]*itemState,
 	items []*itemState, reread <-chan []backend.Result[backend.ItemSample]) {
 	seen := make(map[backend.ItemRef]bool)
+	// unread are the items that have neither been read since the watch began
+	// nor had an event in order: what changed before that may be unknown.
+	unread := make(map[*itemState]bool, len(items))
+	for _, it := range items {
+		unread[it] = true
+	}
 	var verify clock.Timer
 	var verifyAt <-chan time.Time
 	defer func() {
@@ -228,11 +238,14 @@ func (m *Manager) drainPush(s *subState, ch <-chan backend.ChangeEvent, byRef ma
 				if seen != nil {
 					seen[ev.Ref] = true
 				}
+				for _, it := range byRef[ev.Ref] {
+					delete(unread, it)
+				}
 			case verifyAt == nil:
 				arm()
 			}
 		case results := <-reread:
-			again := m.applyReread(s, items, results, seen)
+			again := m.applyReread(s, items, results, seen, unread)
 			reread, seen = nil, nil
 			if again && verifyAt == nil {
 				arm()
@@ -270,28 +283,42 @@ func (m *Manager) rereadWatched(s *subState, items []*itemState) []backend.Resul
 	defer release()
 	results, _, err := m.readForPoll(s, items, false, false)
 	if err == nil && len(results) != len(items) {
-		m.logResultCount(opPoll, len(items), len(results))
-		return nil
+		err = errResultCount
 	}
 	if err != nil {
-		m.log.Debug("subscription: reading the watched items failed", "handle", s.handle.Short(), "error", err.Error())
+		if s.ctx.Err() == nil {
+			// Bounded: it can come back every sampling period, for every
+			// subscription of a device.
+			m.problems.Log(m.clock.Now(), m.log.Warn, "re-read", s.handle.Short(),
+				"subscription: reading the watched items failed",
+				"handle", s.handle.Short(), "error", err.Error())
+		}
 		return nil
 	}
 	return results
 }
 
 // applyReread applies rereadWatched's results to every item not in seen
-// (itemState.reread); results is nil if there are none. It reports whether
-// the read has to be made again, because it has failed for an item that has
-// had a late event.
-func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool) (again bool) {
+// (itemState.reread); results is nil if there are none. It takes the items
+// that have been read out of unread, and reports whether the read has to be
+// made again, because it has failed for an item that is in unread or has had a
+// late event (drainPush).
+func (m *Manager) applyReread(s *subState, items []*itemState, results []backend.Result[backend.ItemSample], seen map[backend.ItemRef]bool, unread map[*itemState]bool) (again bool) {
 	changed := false
 	cmp := comparisons{}
 	for i, it := range items {
 		if results == nil || isFailure(results[i].ResultID) {
-			again = it.unverified() || again
+			needed := it.unverified() || unread[it]
+			again = again || needed
+			if needed && results != nil {
+				m.problems.Log(m.clock.Now(), m.log.Warn, "re-read item", it.ref.ItemPath+" "+it.ref.ItemName,
+					"subscription: a watched item could not be read, it is tried again",
+					"handle", s.handle.Short(), "itemPath", it.ref.ItemPath, "itemName", it.ref.ItemName,
+					"resultID", results[i].ResultID.Local)
+			}
 			continue
 		}
+		delete(unread, it)
 		if seen[it.ref] {
 			continue
 		}

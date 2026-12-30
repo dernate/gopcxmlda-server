@@ -11,6 +11,7 @@ import (
 	"github.com/dernate/gopcxmlda-server/backend"
 	"github.com/dernate/gopcxmlda-server/clock/clocktest"
 	"github.com/dernate/gopcxmlda-server/internal/backendslots"
+	"github.com/dernate/gopcxmlda-server/telemetry"
 	"github.com/dernate/gopcxmlda-server/xmlda"
 )
 
@@ -125,4 +126,96 @@ func TestPush_VerificationWithoutASlot(t *testing.T) {
 			t.Errorf("%d reads, want one after the slot was free", n)
 		}
 	})
+}
+
+// firstReadsFail is a laggingReader of which the reads after Subscribe's fail
+// until answers is set.
+type firstReadsFail struct {
+	*laggingReader
+	answers atomic.Bool
+	perItem bool
+}
+
+func (r *firstReadsFail) Read(ctx context.Context, items []backend.ReadRequestItem) ([]backend.Result[backend.ItemSample], error) {
+	first := r.count() == 0
+	out, err := r.laggingReader.Read(ctx, items)
+	switch {
+	case first || r.answers.Load():
+	case r.perItem:
+		for i := range out {
+			out[i] = backend.Result[backend.ItemSample]{ResultID: xmlda.ErrFail}
+		}
+	default:
+		return nil, errors.New("device not reachable")
+	}
+	return out, err
+}
+
+// TestPush_ReadAfterTheWatchIsRepeated: the read that finds what changed
+// before the watch was in place (TestPush_ChangeBeforeTheWatchIsNotLost) is
+// tried again, once per sampling period, until it answers, or an event in
+// order has told of the item, or the subscription ends.
+func TestPush_ReadAfterTheWatchIsRepeated(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		perItem bool
+		then    string // what ends it
+		want    string
+	}{
+		{"the call fails", false, "answer", "2, t105"},
+		{"the item fails", true, "answer", "2, t105"},
+		{"an event tells", false, "event", "3, t101"},
+		{"cancelled", false, "cancel", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(testEpoch)
+			log := newLogCounter()
+			r := &firstReadsFail{perItem: tc.perItem, laggingReader: &laggingReader{ch: make(chan backend.ChangeEvent),
+				reads: []backend.ItemSample{at(1, 100), at(2, 105), at(2, 105), at(2, 105)}}}
+			m := NewManager(backend.Backend{Reader: r}, fake, log, telemetry.NoopMetrics(), Config{ReapInterval: time.Hour})
+			defer shutdownManager(t, m)
+			idle := 1 // the reaper's
+			h := createOneItem(t, m, tableRef, time.Second, true)
+			s := m.subs[h]
+			drained := func() { r.ch <- backend.ChangeEvent{Ref: backend.ItemRef{ItemName: "nobody"}} }
+			for n := 1; n <= 3; n++ {
+				eventually(t, patience, "the read", func() bool { return s.rereads.Load() == int32(n) })
+				waitForPending(t, fake, idle+1)
+				if got := r.count(); got != n+1 {
+					t.Fatalf("%d reads, want the next one to wait for a sampling period", got)
+				}
+				if n < 3 {
+					fake.Advance(time.Second)
+				}
+			}
+			if n := log.count("reading the watched items failed") + log.count("watched item could not be read"); n != 1 {
+				t.Errorf("%d warnings for three failures, want 1", n)
+			}
+
+			switch tc.then {
+			case "cancel":
+				m.Cancel(h)
+				eventually(t, patience, "the timer to be stopped", func() bool { return fake.PendingCount() == idle })
+				fake.Advance(10 * time.Second)
+				if n := r.count(); n != 4 {
+					t.Errorf("%d reads, want none after the cancellation", n)
+				}
+				return
+			case "event":
+				r.ch <- push(at(3, 101))
+				drained()
+			case "answer":
+				r.answers.Store(true)
+			}
+			fake.Advance(time.Second)
+			eventually(t, patience, "the last read", func() bool { return s.rereads.Load() == 4 })
+			if got := refreshAsTable(t, m, h, false); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			// Nothing is left to find out.
+			if n := fake.PendingCount(); n != idle {
+				t.Errorf("%d timers pending, want %d", n, idle)
+			}
+		})
+	}
 }

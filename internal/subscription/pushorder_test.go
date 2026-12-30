@@ -212,6 +212,13 @@ func TestPush_Order(t *testing.T) {
 		// one does not tell where that is. A late one does.
 		{"20 nor for a late event that follows", setup{start: 200 * time.Second, steps: []orderStep{
 			expectRefresh(true, "1, t200"), values(at(3, 150), at(2, 120)), expect("2, t120; 3, t150")}}},
+		// What is pending when the time is set back must not stay ordered by
+		// the old time. The read says nothing new here.
+		{"22 set back with a change pending, then late", setup{reads: read(at(1, 100), at(1, 100), at(2, 102)), setBack: 1, steps: []orderStep{
+			values(at(2, 200), at(1, 101)), verify, values(at(4, 104), at(3, 103)), expect("2, t200; 3, t103; 4, t104")}}},
+		{"23 set back while a reply is lost", setup{reads: read(at(1, 100), at(1, 100), at(2, 102)), dropped: 1, setBack: 1, steps: []orderStep{
+			values(at(2, 200)), lostWhile(func(o *orderRun) { values(at(1, 101))(o); verify(o) }),
+			values(at(4, 104), at(3, 103)), expect("2, t200; 3, t103; 4, t104")}}},
 		{"21 polled items are left alone", setup{polled: true, reads: read(at(1, 100), at(5, 110), at(6, 108))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
