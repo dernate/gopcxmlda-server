@@ -559,6 +559,34 @@ func TestBackendCalls_NotCalledAfterGivingUp(t *testing.T) {
 	})
 }
 
+// TestBackendCalls_LogsIgnoredDeadbands: a deadband that is ignored for want of
+// a slot is warned of, naming the subscription and its items.
+func TestBackendCalls_LogsIgnoredDeadbands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h, log := newRecordedHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour})
+		release := func() {}
+		var once sync.Once
+		b.setHook(func(method string) {
+			if method == "ReviseSamplingRates" {
+				once.Do(func() { release = occupy(h) })
+			}
+		})
+		got := reply(h, deadbandSubscribeBody("pushed"))
+		release()
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		found := false
+		for _, line := range log.lines {
+			found = found || strings.HasPrefix(line, "WARN ") && strings.Contains(line, "ignoring the deadbands") &&
+				strings.Contains(line, `"pushed"`) && strings.Contains(line, "handle")
+		}
+		if !found || !strings.HasPrefix(got, "200 ") {
+			t.Errorf("%s\n%s", got, strings.Join(log.lines, "\n"))
+		}
+	})
+}
+
 // TestBackendCalls_LogsPollNotMade is the log of the thirteenth place, the
 // read of a poll.
 func TestBackendCalls_LogsPollNotMade(t *testing.T) {

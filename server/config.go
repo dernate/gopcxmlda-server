@@ -280,13 +280,28 @@ type Config struct {
 	// slot for ever, and with a bound of 1 nothing is called any more.
 	//
 	// A call that finds no slot free waits, in the order of coming. The wait
-	// counts against the time the call has: BackendTimeout, the request's
-	// deadline or PollTimeout, as they apply to it. One that gets no slot in
-	// time ends as if the backend had not answered in time, E_TIMEDOUT for
-	// the most, and the method is not called for it. What can be done without
-	// is then done without, as after a timeout: Subscribe keeps the requested
-	// sampling rates or ignores deadbands, and polls instead of watching. A
-	// poll that was not made does not make its items suspects of hanging.
+	// counts against the time the call has, and one that gets no slot in that
+	// time ends as if the backend had not answered in it, E_TIMEDOUT for the
+	// most; the method is not called for it, and the log says so. The times a
+	// call can run out of, and what is lost then:
+	//
+	//   - BackendTimeout, for every call a request makes: the request fails, or,
+	//     for the values read back after a Write, is answered without them. A
+	//     Write that was not made says that nothing was written. A Subscribe
+	//     does without what it can: it keeps the requested sampling rates, and
+	//     without WatchItems polls the subscription for as long as it exists.
+	//   - the request's deadline (RequestTimeout or RequestDeadline), likewise;
+	//     nothing is left for the calls after the one that ran into it.
+	//   - PollTimeout, or BackendTimeout if that is less, for polls and
+	//     WatchItems: the items of a poll report E_TIMEDOUT until a later one
+	//     gets through, without being taken for items that hang.
+	//   - 2 seconds, or a quarter of the time the request has left if that is
+	//     less, for the engineering unit ranges a Deadband needs, so that a
+	//     Subscribe is not held up by something it can do without: the
+	//     deadbands are ignored for as long as the subscription exists, with a
+	//     warning in the log. With many polls ahead in the queue this is the
+	//     first to run out.
+	//
 	// Shutdown and BeginShutdown end all waiting; from then on a call that
 	// finds no slot free fails at once.
 	//

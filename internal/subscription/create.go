@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dernate/gopcxmlda-server/backend"
@@ -158,7 +160,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 
 	rates := m.negotiateSamplingRates(ctx, req.Items)
 
-	bands := m.deadbands(ctx, req.Items, results)
+	bands, rangesNotAsked := m.deadbands(ctx, req.Items, results)
 
 	var items []*itemState
 	out := CreateResult{Items: make([]CreateItemResult, len(req.Items))}
@@ -296,6 +298,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (CreateResult, 
 	m.totalItems += len(items)
 	m.mu.Unlock()
 	m.metrics.SetActiveSubscriptions(m.count())
+	if rangesNotAsked != nil {
+		rangesNotAsked(s.handle)
+	}
 
 	if !req.ReturnValuesOnReply {
 		// The client does not have these values yet. Were the item to keep
@@ -430,10 +435,14 @@ func (m *Manager) reviseSamplingRates(ctx context.Context, items []CreateItemReq
 // A Subscribe does not wait long for them, and leaves time for the calls that
 // come after this one: without a range it only reports more, but if its request
 // ends before WatchItems has answered, the subscription is never pushed.
-func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read []backend.Result[backend.ItemSample]) []float64 {
-	bands := make([]float64, len(items))
+//
+// If GetProperties got no slot of Config.MaxConcurrentBackendCalls, notAsked
+// logs that, for the subscription made of items; else it is nil.
+func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest,
+	read []backend.Result[backend.ItemSample]) (bands []float64, notAsked func(Handle)) {
+	bands = make([]float64, len(items))
 	if m.backend.Properties == nil {
-		return bands
+		return bands, nil
 	}
 	high, low := xmlda.QName{Space: xmlda.Namespace, Local: "highEU"}, xmlda.QName{Space: xmlda.Namespace, Local: "lowEU"}
 	var asked []int
@@ -446,7 +455,7 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read
 		}
 	}
 	if len(asked) == 0 {
-		return bands
+		return bands, nil
 	}
 	wait := maxRangeWait
 	if deadline, ok := ctx.Deadline(); ok {
@@ -464,21 +473,29 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read
 	}
 	switch {
 	case errors.Is(err, backendslots.ErrNotEntered):
-		problem("range not called", "subscription: GetProperties for the engineering unit ranges was not called, ignoring the deadbands",
-			"error", err.Error())
-		return bands
+		var names []string
+		for _, it := range askedItems[:min(len(askedItems), namedItems)] {
+			names = append(names, shortName(it.Ref))
+		}
+		cause, count := err.Error(), len(askedItems)
+		// The handle is not there yet. The ranges are not asked for again.
+		return bands, func(handle Handle) {
+			m.problems.Log(m.clock.Now(), m.log.Warn, "range not called", handle.Short(),
+				"subscription: GetProperties for the engineering unit ranges was not called, ignoring the deadbands",
+				"handle", handle.Short(), "items", count, "first", strings.Join(names, ", "), "error", cause)
+		}
 	case errors.Is(err, context.DeadlineExceeded):
 		problem("range timeout", "subscription: GetProperties did not return the engineering unit ranges in time, ignoring the deadbands",
 			"error", err.Error())
-		return bands
+		return bands, nil
 	case err != nil:
 		problem("range error", "subscription: GetProperties for the engineering unit ranges failed, ignoring the deadbands",
 			"error", err.Error())
-		return bands
+		return bands, nil
 	case len(results) != len(reqs):
 		problem("range count", "subscription: GetProperties returned the wrong number of results, ignoring the deadbands",
 			"requested", len(reqs), "returned", len(results))
-		return bands
+		return bands, nil
 	}
 	for n, i := range asked {
 		limits := map[xmlda.QName]float64{}
@@ -493,5 +510,21 @@ func (m *Manager) deadbands(ctx context.Context, items []CreateItemRequest, read
 			bands[i] = items[i].Deadband / 100 * size
 		}
 	}
-	return bands
+	return bands, nil
+}
+
+// namedItems is how many items a log line about several names.
+const namedItems = 5
+
+// shortName is an item's name, with its path, for a log line.
+func shortName(ref backend.ItemRef) string {
+	const most = 100
+	name := ref.ItemName
+	if ref.ItemPath != "" {
+		name = ref.ItemPath + " " + name
+	}
+	if len(name) > most {
+		name = name[:most] + "..."
+	}
+	return strconv.QuoteToASCII(name)
 }
