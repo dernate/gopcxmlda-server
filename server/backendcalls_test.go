@@ -460,3 +460,39 @@ func TestBackendCalls_ShutdownEndsWaiting(t *testing.T) {
 		}
 	})
 }
+
+// writingRecorder runs onWrite when the reply is written.
+type writingRecorder struct {
+	*httptest.ResponseRecorder
+	onWrite func()
+}
+
+func (w writingRecorder) Write(p []byte) (int, error) {
+	w.onWrite()
+	return w.ResponseRecorder.Write(p)
+}
+
+// TestBackendCalls_NotCalledAfterGivingUp: the request lives on after the
+// server has given up a call, for as long as its reply takes the client. A
+// slot that comes free meanwhile is not used for that call.
+func TestBackendCalls_NotCalledAfterGivingUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &slotBackend{}
+		h := newTestHandler(t, b.all(), Config{MaxConcurrentBackendCalls: 1, BackendTimeout: time.Second, StatusCacheTTL: time.Hour}, bubbleClock{})
+		reply(h, getStatusRequestBody("prime"))
+		release := occupy(h)
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(readRequestBody([]string{"a"})))
+		req.Header.Set("Content-Type", "text/xml; charset=utf-8")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(writingRecorder{rec, func() {
+			release()
+			synctest.Wait()
+		}}, req)
+		if !strings.Contains(rec.Body.String(), "E_TIMEDOUT") {
+			t.Error(rec.Body)
+		}
+		if n := b.count("Read"); n != 0 {
+			t.Errorf("Read was called %d times after it had been given up", n)
+		}
+	})
+}
