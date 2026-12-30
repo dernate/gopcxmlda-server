@@ -523,9 +523,11 @@ type WatchRequest struct {
 // without a timestamp counts as being as late as the latest one known of the
 // item, and so does one with an E_ code that is not older than that: the time of
 // a condition makes no other event come too late. An event that is older than a
-// value of the item that the server has already put into a reply, of the
-// Subscribe or of a refresh, comes too late. It is dropped, and the client does
-// not get it, also if that reply never reached it.
+// value of the item already put into a reply, or than the value read at the
+// Subscribe, whether or not a reply carried that one, comes too late. It is
+// dropped, and the client does not get it, also if the reply that had the newer
+// value never reached it. Once the server has set the item's time back (below),
+// the value that did so counts in place of those before it.
 // An event without an E_ code ends an E_ condition of the item whatever its
 // timestamp, also one that is dropped; the client then gets the latest value the
 // server knows.
@@ -549,8 +551,10 @@ type WatchRequest struct {
 // be. After a late event, such a Read can leave the client with an old value
 // for good. With events stamped by a clock that is behind that of Read, changes
 // are lost, and a client can see an older value again before it gets the
-// present one. An item whose events are further behind than a minute gives the
-// client about one value a minute.
+// present one. Its value can then be up to a minute old, or a sampling period if
+// that is longer, and the time of a read on top. An item that keeps changing and
+// whose events are further behind than a minute gives the client about one value
+// a minute, or one a sampling period if that is longer.
 //
 // The server logs a warning for the first event of an item that it drops and, at
 // most once an hour, how many followed. Only ten items have such lines of their
