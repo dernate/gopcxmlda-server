@@ -208,6 +208,10 @@ func TestPush_Order(t *testing.T) {
 			values(at(2, 110)), lostWhile(values(at(3, 105), at(4, 120))), expect("2, t110; 4, t120")}}},
 		{"20 the server's own stamp is no floor", setup{start: 200 * time.Second, steps: []orderStep{
 			expectRefresh(true, "1, t200"), values(at(2, 199)), expect("2, t199")}}},
+		// An event in order does not look at the floor, so the case before this
+		// one does not tell where that is. A late one does.
+		{"20 nor for a late event that follows", setup{start: 200 * time.Second, steps: []orderStep{
+			expectRefresh(true, "1, t200"), values(at(3, 150), at(2, 120)), expect("2, t120; 3, t150")}}},
 		{"21 polled items are left alone", setup{polled: true, reads: read(at(1, 100), at(5, 110), at(6, 108))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
