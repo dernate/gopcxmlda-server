@@ -105,7 +105,7 @@ internal/wire/           one file per operation, dispatch.go doc.go namespace.go
                          opcerrors.go clienttext.go
 internal/soap/           envelope.go fault.go
 internal/backendslots/   backendslots.go
-internal/subscription/   manager.go create.go poll.go suspects.go calls.go push.go refresh.go
+internal/subscription/   manager.go create.go poll.go suspects.go calls.go push.go order.go refresh.go
                          reduce.go reaper.go
 xmlda/                   value.go checked.go encodable.go convert.go quality.go errors.go qname.go
                          property.go browsefilter.go serverstate.go doc.go

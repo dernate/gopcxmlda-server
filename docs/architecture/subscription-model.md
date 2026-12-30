@@ -15,6 +15,7 @@ or in `server` for names marked with †. The defaults of the fields of `server.
 | `create.go` | `Subscribe`: initial read, sampling rates, deadbands; cancel |
 | `poll.go` | Scheduling of polls, change detection, buffering |
 | `push.go` | `ChangeNotifier`: watch, events, fallback to polling |
+| `order.go` | The order of pushed values: late events, what is dropped, the outcome of reads of watched items |
 | `calls.go` | Every backend call of the engine: timeouts, panics, limits |
 | `suspects.go` | Items whose read hung |
 | `refresh.go` | `SubscriptionPolledRefresh`: waiting, taking the changes, delivery |
