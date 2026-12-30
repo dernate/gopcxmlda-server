@@ -409,7 +409,8 @@ func callBounded[T any](ctx context.Context, timeout time.Duration, ticket *back
 		gaveUp, cause = fmt.Errorf("%w: the backend did not return within %s", context.DeadlineExceeded, timeout), context.DeadlineExceeded
 	}
 	// A call still waiting for its slot is not to be made, and the backend is
-	// not the one to blame for it.
+	// not the one to blame for it. One that got its slot just before the time
+	// was up counts as the backend's, although the backend had little of it.
 	if ticket.Abandon() {
 		gaveUp = ticket.NotEntered(cause)
 	}
