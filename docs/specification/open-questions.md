@@ -137,10 +137,14 @@ judge ([ADR-023](../architecture/decisions/023-writing-qualifiers.md)).
 ### OQ-30: The order of pushed values
 
 "The server is required to return values for any particular item in chronological order" (§2.5.4, p. 18).
-**Decision:** the server does not sort pushed events; it returns them in the order in which it got them. It
-compares them only with what it has read itself with `Read`: an older event can be dropped, without
-`DataBufferOverflow`, until one arrives that is not older. Both depart from the text and are in
-[limitations](../limitations.md#pushed-values-are-neither-sorted-nor-thinned).
+The text does not say what becomes of a change that a backend reports after a newer one has been returned.
+
+**Decision** (decided for the first public beta): the server puts pushed changes in the order of their
+timestamps. One that is older than a value already taken for a reply is dropped, without
+`DataBufferOverflow`, and logged; after a late event the server reads the item. The costs: changes that
+overtake each other across a refresh are lost, as are late ones after a lost reply, late events cause further
+reads, and a backend whose events are stamped behind its `Read` loses changes. Exceptions and figures are in
+[limitations](../limitations.md#pushed-values-are-put-in-order-of-time-at-a-price).
 
 ### OQ-31: The revised sampling rate of a list
 
