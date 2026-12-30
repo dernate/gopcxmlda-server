@@ -271,8 +271,9 @@ type Config struct {
 	// it at the same time, of all methods together: GetStatus, Read, Write,
 	// Browse, GetProperties, ReviseSamplingRates and WatchItems, whether a
 	// request makes them or a subscription. Of WatchItems it is the call that
-	// counts, not the watch or its events. 1 is the setting for a device that
-	// takes one request at a time.
+	// counts, not the watch or its events. It holds for one Handler: two over
+	// one device have a bound each. 1 is the setting for a device that takes
+	// one request at a time, together with the settings below.
 	//
 	// A call keeps its slot until the method has returned, also if the server
 	// has given it up by then: at a timeout, or with its request or
@@ -311,9 +312,17 @@ type Config struct {
 	// The other limits hold as well, and the tighter one applies.
 	// MaxConcurrentRequests counts requests, those waiting here included, and
 	// MaxConcurrentPolls the reads of polling, those waiting here included.
-	// There is no priority: with a busy device, about MaxConcurrentPolls polls
-	// are ahead of a client's call in the queue. So keep that low, too, 1 for
-	// a device that takes one request at a time.
+	//
+	// With a small bound, one slow call delays every other, and there is no
+	// priority: a client's call waits behind about MaxConcurrentPolls polls,
+	// and a Read waits twice, for the state and for the values. An item that
+	// does not answer keeps the slot of its poll for PollTimeout, again and
+	// again, which at the defaults, 30 s like RequestTimeout, can make every
+	// client's Read fail. So with a bound of 1 set MaxConcurrentPolls to 1,
+	// PollTimeout to little more than the device's slowest answer, well below
+	// half of RequestTimeout, and BackendTimeout accordingly. The backend
+	// should give up as soon as its context ends, but return only when the
+	// device can take the next request.
 	MaxConcurrentBackendCalls int
 	// ReapInterval is how often abandoned subscriptions are looked for,
 	// and ReapGraceMultiplier how many times its SubscriptionPingRate a
